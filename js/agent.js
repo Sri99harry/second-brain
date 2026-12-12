@@ -14,7 +14,14 @@ import { isMediaType } from "./catalog.js";
 
 export const REQUIRED_SETTING = "geminiKey";
 export const MODEL = "gemini-3.8-flash";
-export const ENDPOINT = `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`;
+// The free tier allows 20 requests a day per model, so a used-up 3.8 Flash quota
+// would otherwise leave the agent dead until the daily reset. gemini-2.5-flash
+// is no longer open to this key (404) and 3.7 Flash sits at its own quota, so the
+// backup is 3.6 Flash, which this key can open.
+export const FALLBACK_MODEL = "gemini-3.6-flash";
+export const endpointFor = (model) =>
+  `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+export const ENDPOINT = endpointFor(MODEL);
 
 export const CONTEXT_LIMIT = 18;
 export const SNIPPET_CHARS = 360;
@@ -238,6 +245,9 @@ export function agentError(code, detail = "") {
 // the very first question of a session. Two retries turn that into a wait.
 export const RETRY_DELAYS_MS = [700, 2000];
 const TRANSIENT_STATUS = new Set([429, 500, 502, 503, 504]);
+// A used-up quota or a model this key cannot open is worth answering on the
+// backup model; a network failure, a blocked prompt or a bad key is not.
+const SWITCH_MODEL = new Set(["rate-limited", "model-missing"]);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export const ERROR_COPY = {
@@ -322,17 +332,34 @@ export async function askGemini({
 
   const { body, context } = buildRequest({ question: trimmed, nodes, history, limit });
 
+  let failure = null;
+  for (const model of [MODEL, FALLBACK_MODEL]) {
+    const outcome = await callModel({ model, body, key, fetchImpl });
+    if (outcome.ok) {
+      const text = extractText(outcome.data);
+      if (!text) throw agentError("empty");
+      return { text, cited: citationsIn(text), context, used: context.nodes.length, model };
+    }
+    failure = outcome.error;
+    if (!SWITCH_MODEL.has(failure.code) || model === FALLBACK_MODEL) throw failure;
+  }
+  throw failure ?? agentError("unknown");
+}
+
+// One model, with the retries a busy 3.8 Flash needs. Resolves to either the
+// parsed reply or the error the caller may answer with the next model.
+async function callModel({ model, body, key, fetchImpl }) {
   let response = null;
   let data = null;
   for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt += 1) {
     try {
-      response = await fetchImpl(ENDPOINT, {
+      response = await fetchImpl(endpointFor(model), {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-goog-api-key": String(key).trim() },
         body: JSON.stringify(body),
       });
     } catch (error) {
-      throw agentError("network", error?.message ?? "");
+      return { ok: false, error: agentError("network", error?.message ?? "") };
     }
 
     try {
@@ -345,12 +372,9 @@ export async function askGemini({
     await sleep(RETRY_DELAYS_MS[attempt]);
   }
 
-  if (!response.ok) throw agentError(codeForStatus(response.status, data));
-  if (data?.promptFeedback?.blockReason) throw agentError("blocked");
-
-  const text = extractText(data);
-  if (!text) throw agentError("empty");
-  return { text, cited: citationsIn(text), context, used: context.nodes.length };
+  if (!response.ok) return { ok: false, error: agentError(codeForStatus(response.status, data)) };
+  if (data?.promptFeedback?.blockReason) return { ok: false, error: agentError("blocked") };
+  return { ok: true, data };
 }
 
 export function citationsIn(text) {
