@@ -799,6 +799,47 @@
   margin-bottom: var(--s3);
 }
 
+/* The eight content types as tappable chips above the Type field. */
+.cinema-row > .field-wide {
+  grid-column: 1 / -1;
+}
+
+.type-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: var(--s2);
+}
+
+.type-chip {
+  min-height: 34px;
+  padding: 0 var(--s3);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-1);
+  font-weight: 550;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.type-chip:hover {
+  border-color: rgba(94, 234, 212, 0.45);
+}
+
+.type-chip[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.type-chip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 /* ---------- cinema: type badge, directory, TMDB ---------- */
 
 /* The Notion Type on every poster: Movie, Web Series, Mini Series, … */
@@ -1162,7 +1203,7 @@
 /* Cinema is the one shelf that uses the whole window; every other view keeps the
    reading column (see `.view` in app.css). */
 .view-wide {
-  max-width: 1440px;
+  max-width: none;
 }
 
 .cinema-head {
@@ -1663,6 +1704,18 @@
   .cinema-row {
     transition: none;
   }
+  .hub-card {
+    transition: none;
+  }
+  .hub-card:hover {
+    transform: none;
+  }
+  .hub-art img {
+    transition: none;
+  }
+  .hub-card:hover .hub-art img {
+    transform: none;
+  }
 }
 
 /* ---------- cinema hub: one search, then category cards ---------- */
@@ -1691,7 +1744,7 @@
   display: flex;
   align-items: baseline;
   gap: var(--s2);
-  margin-bottom: var(--s2);
+  margin-bottom: var(--s3);
 }
 
 .hub-head h3 {
@@ -1703,32 +1756,80 @@
   text-transform: uppercase;
 }
 
+.hub-more {
+  margin-left: auto;
+  min-height: 32px;
+  padding: 0 var(--s3);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: var(--fs-1);
+  font-weight: 550;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.hub-more:hover {
+  border-color: rgba(94, 234, 212, 0.45);
+  background: var(--accent-soft);
+}
+
+.hub-more:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Three card sizes: types are the hero row, status the middle, languages and
+   genres the compact grid. The grids fill the window (`.view-wide` has no cap). */
 .hub-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
-  gap: var(--s2);
+  gap: var(--s3);
 }
 
+.hub-grid[data-layout="featured"] {
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: var(--s4);
+}
+
+.hub-grid[data-layout="medium"] {
+  grid-template-columns: repeat(auto-fill, minmax(176px, 1fr));
+}
+
+/* The card is one link: a poster collage under a gradient, the name and count
+   pinned to the bottom. Every image is decorative, so the link's own text is the
+   accessible name. */
 .hub-card {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--s2);
-  min-height: 52px;
-  padding: var(--s2) var(--s3);
+  position: relative;
+  display: grid;
+  align-content: end;
+  aspect-ratio: 16 / 10;
+  min-height: 112px;
+  overflow: hidden;
   border: 1px solid var(--border);
   border-radius: var(--r-md);
   background: var(--surface);
-  color: var(--text);
-  font-size: var(--fs-2);
+  color: var(--heading);
   text-decoration: none;
-  transition: border-color var(--t-fast) var(--ease), background var(--t-fast) var(--ease),
-    transform var(--t-fast) var(--ease);
+  isolation: isolate;
+  transition: border-color var(--t-fast) var(--ease), transform var(--t-fast) var(--ease),
+    box-shadow var(--t-fast) var(--ease);
+}
+
+.hub-card[data-layout="featured"] {
+  aspect-ratio: 3 / 2;
+}
+
+.hub-card[data-layout="compact"] {
+  aspect-ratio: 4 / 3;
 }
 
 .hub-card:hover {
   border-color: rgba(94, 234, 212, 0.45);
-  background: var(--surface-2);
+  box-shadow: var(--shadow-2);
+  transform: translateY(-2px);
 }
 
 .hub-card:focus-visible {
@@ -1737,21 +1838,103 @@
 }
 
 .hub-card:active {
-  transform: translateY(1px);
+  transform: translateY(0);
+}
+
+.hub-art {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  background: linear-gradient(140deg, var(--surface-3), var(--surface));
+}
+
+.hub-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform var(--t-slow) var(--ease);
+}
+
+.hub-card:hover .hub-art img {
+  transform: scale(1.04);
+}
+
+.hub-art.is-collage {
+  grid-template-columns: repeat(3, 1fr);
+  gap: 2px;
+}
+
+/* No poster anywhere in the category: a clean gradient per axis, so the card
+   still reads as part of its own section. */
+.hub-art.is-blank {
+  background: linear-gradient(140deg, var(--surface-3), var(--surface));
+}
+
+.hub-card[data-axis="type"] .hub-art.is-blank {
+  background: linear-gradient(140deg, rgba(94, 234, 212, 0.22), var(--surface-2) 62%);
+}
+
+.hub-card[data-axis="status"] .hub-art.is-blank {
+  background: linear-gradient(140deg, rgba(129, 140, 248, 0.2), var(--surface-2) 62%);
+}
+
+.hub-card[data-axis="language"] .hub-art.is-blank {
+  background: linear-gradient(140deg, rgba(251, 191, 36, 0.16), var(--surface-2) 62%);
+}
+
+.hub-card[data-axis="genre"] .hub-art.is-blank {
+  background: linear-gradient(140deg, rgba(244, 114, 182, 0.16), var(--surface-2) 62%);
+}
+
+/* Two stops of black over the art, so the name stays legible on a bright poster. */
+.hub-shade {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    to top,
+    rgba(4, 6, 10, 0.92) 0%,
+    rgba(4, 6, 10, 0.72) 34%,
+    rgba(4, 6, 10, 0) 78%
+  );
+}
+
+.hub-body {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--s2);
+  padding: var(--s3);
 }
 
 .hub-name {
   min-width: 0;
-  font-weight: 550;
+  color: #f8fafc;
+  font-size: var(--fs-2);
+  font-weight: 600;
+  line-height: 1.25;
   overflow-wrap: anywhere;
+  text-shadow: 0 1px 12px rgba(0, 0, 0, 0.6);
 }
 
 .hub-count {
   flex: none;
-  color: var(--muted);
+  padding: 2px var(--s2);
+  border-radius: 999px;
+  background: rgba(6, 9, 14, 0.72);
+  color: #f1f5f9;
   font-family: var(--font-mono);
   font-size: var(--fs-1);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* Compact cards are ~150px wide: the name and its count stack instead of
+   squeezing "English" onto two lines. */
+.hub-card[data-layout="compact"] .hub-body {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
 }
 
 /* ---------- cinema category page: back link, search, sort, layout ---------- */
@@ -1813,14 +1996,32 @@
   .cinema-subbar .cinema-search {
     grid-column: 1 / -1;
   }
-
-  .hub-grid {
-    grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
-  }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .hub-card {
-    transition: none;
+/* The hub at phone width: two columns, and every card size flattened to 4:3.
+   This lives last in the file so the per-axis desktop track sizes above cannot
+   win on equal specificity. */
+@media (max-width: 640px) {
+  .hub-grid,
+  .hub-grid[data-layout="featured"],
+  .hub-grid[data-layout="medium"],
+  .hub-grid[data-layout="compact"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--s2);
+  }
+
+  .hub-card,
+  .hub-card[data-layout="featured"],
+  .hub-card[data-layout="medium"],
+  .hub-card[data-layout="compact"] {
+    aspect-ratio: 4 / 3;
+  }
+
+  .hub-name {
+    font-size: var(--fs-1);
+  }
+
+  .hub-body {
+    padding: var(--s2);
   }
 }

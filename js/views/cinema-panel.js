@@ -5,6 +5,8 @@ import {
   CINEMA_STATUS_DEFAULT,
   CINEMA_STATUS_GROUPS,
   CINEMA_TYPE_VALUES,
+  cinemaContentType,
+  cinemaSubtypeFor,
   isCinemaType,
 } from "../catalog.js";
 import { esc, fmtDay, toast } from "../util.js";
@@ -314,17 +316,30 @@ export function editorCinemaSection(node) {
         </div>
       </div>
       <div class="cinema-row">
-        <div class="field">
+        <div class="field field-wide">
           <label class="label" for="ed-c-types">Type</label>
+          <div class="type-chips" role="group" aria-label="Pick a type">${CINEMA_TYPE_VALUES.map(
+            (value) =>
+              `<button class="type-chip" type="button" data-type-value="${esc(value)}" aria-pressed="${hasType(
+                meta.types,
+                value,
+              )}">${esc(value)}</button>`,
+          ).join("")}</div>
           <input class="input" id="ed-c-types" type="text" list="ed-c-type-values" value="${esc(
             listValue("types"),
           )}" placeholder="${CINEMA_TYPE_VALUES.join(", ")}" />
           ${datalist("ed-c-type-values", CINEMA_TYPE_VALUES)}
-          <span class="hint">Comma separated.</span>
+          <span class="hint">Tap any of the eight, or type your own. Comma separated.</span>
         </div>
+      </div>
+      <div class="cinema-row">
         <div class="field">
           <label class="label" for="ed-c-genres">Genres</label>
           <input class="input" id="ed-c-genres" type="text" value="${esc(listValue("genres"))}" />
+        </div>
+        <div class="field">
+          <label class="label" for="ed-c-runtime">Episode / run time</label>
+          <input class="input" id="ed-c-runtime" type="text" maxlength="40" value="${esc(meta.runTime ?? "")}" placeholder="2h 15m" />
         </div>
       </div>
       <div class="cinema-row">
@@ -359,8 +374,11 @@ export function editorCinemaSection(node) {
           <input class="input" id="ed-c-series" type="text" value="${esc(meta.movieSeries ?? "")}" />
         </div>
         <div class="field">
-          <label class="label" for="ed-c-runtime">Run time</label>
-          <input class="input" id="ed-c-runtime" type="text" maxlength="40" value="${esc(meta.runTime ?? "")}" placeholder="2h 15m" />
+          <label class="label" for="ed-c-seasons">Seasons</label>
+          <input class="input" id="ed-c-seasons" type="text" maxlength="20" inputmode="numeric" value="${esc(
+            meta.seasons ?? "",
+          )}" placeholder="1" />
+          <span class="hint">One season plus “Miniseries” as the type marks a limited series.</span>
         </div>
       </div>
       <div class="cinema-row">
@@ -408,6 +426,7 @@ export function readCinemaMeta(view) {
     languages: splitList(value("ed-c-lang")),
     whereToWatch: splitList(value("ed-c-where")),
     movieSeries: value("ed-c-series"),
+    seasons: value("ed-c-seasons"),
     runTime: value("ed-c-runtime"),
     rewatch: value("ed-c-rewatch"),
     watchedOn: value("ed-c-watched"),
@@ -427,6 +446,30 @@ export function wireCinemaEditor(view, typeSelect, node = null) {
   if (!section || !typeSelect) return;
   typeSelect.addEventListener("change", () => {
     section.hidden = !isCinemaType(typeSelect.value);
+  });
+
+  // The eight type chips are a keyboard-friendly way to fill the comma-separated
+  // Type field: each one toggles its own value, and typing in the field keeps
+  // them in step.
+  const typesInput = view.querySelector("#ed-c-types");
+  const chips = [...section.querySelectorAll("[data-type-value]")];
+  const syncChips = () => {
+    const chosen = splitList(typesInput?.value);
+    for (const chip of chips) {
+      const value = chip.dataset.typeValue;
+      chip.setAttribute("aria-pressed", String(chosen.some((entry) => cinemaContentType(entry) === value)));
+    }
+  };
+  typesInput?.addEventListener("input", syncChips);
+  section.addEventListener("click", (event) => {
+    const chip = event.target.closest?.("[data-type-value]");
+    if (!chip || !typesInput) return;
+    const value = chip.dataset.typeValue;
+    const chosen = splitList(typesInput.value);
+    const exists = chosen.some((entry) => cinemaContentType(entry) === value);
+    const next = exists ? chosen.filter((entry) => cinemaContentType(entry) !== value) : [...chosen, value];
+    typesInput.value = next.join(", ");
+    syncChips();
   });
 
   const button = view.querySelector("[data-tmdb-editor-fill]");
@@ -466,12 +509,24 @@ export function wireCinemaEditor(view, typeSelect, node = null) {
         return true;
       };
       const filled = [];
-      if (setIfEmpty("ed-c-types", details.typeLabel)) filled.push("Type");
+      const tmdbType =
+        cinemaSubtypeFor(details.type, {
+          genres: details.genres,
+          runTime: details.runTime,
+          tvType: details.tvType,
+          seasons: details.seasons,
+        }) || details.typeLabel;
+      if (setIfEmpty("ed-c-types", tmdbType)) filled.push("Type");
       if (setIfEmpty("ed-c-genres", details.genres.join(", "))) filled.push("Genres");
       if (setIfEmpty("ed-c-directors", details.directors.join(", "))) filled.push("Directors");
       if (setIfEmpty("ed-c-actors", details.actors.join(", "))) filled.push("Actors");
       if (setIfEmpty("ed-c-lang", details.languages.join(", "))) filled.push("Languages");
       if (setIfEmpty("ed-c-runtime", details.runTime)) filled.push("Run time");
+      if (details.seasons && !text(view.querySelector("#ed-c-seasons")?.value)) {
+        view.querySelector("#ed-c-seasons").value = String(details.seasons);
+        filled.push("Seasons");
+      }
+      syncChips();
       if (!text(view.querySelector("#ed-c-types")?.value)) typeSelect.value = details.type;
       note(
         filled.length

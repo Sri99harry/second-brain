@@ -1,10 +1,12 @@
 import {
   CINEMA_CONTENT_TYPES,
+  CINEMA_GENERIC_TYPES,
   CINEMA_SORTS,
   CINEMA_STATUS_BUCKETS,
   MEDIA_CATALOG,
   cinemaBucketKeys,
   cinemaContentType,
+  cinemaSubtypeOf,
   isCinemaType,
 } from "./catalog.js";
 
@@ -23,32 +25,45 @@ function listOf(value) {
     .filter(Boolean);
 }
 
-// The Notion Type on a card: the saved values first, folded onto the eight
-// content types; a title with none still reads as a Film or a TV Series.
-export function contentTypeOf(node) {
-  const saved = listOf(node?.meta?.types)
+function savedTypes(node) {
+  return listOf(node?.meta?.types)
     .map(cinemaContentType)
     .filter((type) => CINEMA_CONTENT_TYPES.includes(type));
-  if (saved.length) return saved[0];
+}
+
+function fallbackType(node) {
   if (node?.type === "movie") return "Movie";
   if (node?.type === "series") return "TV Series";
   return MEDIA_CATALOG[node?.type]?.label ?? "Title";
 }
 
+// Every bucket a title browses under. A title tagged by hand with a narrower
+// type keeps exactly what was saved; one carrying only `Movie`/`TV Series` also
+// gains the subtype its own metadata proves (a 22-minute comedy series is a
+// Sitcom), and keeps the umbrella so "Movie" still lists every film.
 export function contentTypesOf(node) {
-  const saved = listOf(node?.meta?.types)
-    .map(cinemaContentType)
-    .filter((type) => CINEMA_CONTENT_TYPES.includes(type));
-  return saved.length ? [...new Set(saved)] : [contentTypeOf(node)];
+  const saved = savedTypes(node);
+  const specific = saved.filter((type) => !CINEMA_GENERIC_TYPES.includes(type));
+  if (specific.length) return [...new Set(saved)];
+  const base = saved.length ? saved : [fallbackType(node)];
+  const derived = cinemaSubtypeOf(node);
+  return derived ? [...new Set([derived, ...base])] : [...new Set(base)];
+}
+
+// What a card or badge shows: the narrowest type the title earns.
+export function contentTypeOf(node) {
+  return contentTypesOf(node)[0];
 }
 
 // ── the hub's categories ──────────────────────────────────────────────────
 // One section per axis, each a grid of cards that links to `#/cinema/<path>/<slug>`.
+// `layout` picks the card size on the hub: types are the hero row, status sits
+// in the middle, languages and genres are the compact grid.
 export const CINEMA_HUB_SECTIONS = [
-  { key: "type", path: "type", label: "Types of Pictures" },
-  { key: "language", path: "language", label: "Languages" },
-  { key: "genre", path: "genre", label: "Genres" },
-  { key: "status", path: "status", label: "Status" },
+  { key: "type", path: "type", label: "Types of Pictures", layout: "featured", cap: Infinity },
+  { key: "language", path: "language", label: "Languages", layout: "compact", cap: 8 },
+  { key: "genre", path: "genre", label: "Genres", layout: "compact", cap: 8 },
+  { key: "status", path: "status", label: "Status", layout: "medium", cap: Infinity },
 ];
 
 export function cinemaSlug(value) {
@@ -78,6 +93,8 @@ function counted(nodes, read) {
 
 // Every card carries the value it filters by, a slug for the URL and a count of
 // the whole shelf — counts never move when a search is running on a sub-page.
+// Types always come back all eight, so a type nothing is tagged with still has
+// a card (count 0) to open.
 export function hubCards(nodes, kind) {
   const shelf = nodes.filter((node) => isCinemaType(node.type));
 
@@ -115,11 +132,40 @@ export function hubCards(nodes, kind) {
     .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
 }
 
-export function hubSections(nodes) {
-  return CINEMA_HUB_SECTIONS.map((section) => ({
-    ...section,
-    cards: hubCards(nodes, section.key).filter((card) => card.count > 0),
-  }));
+// Up to three posters from the titles behind a card, newest first, for the cover
+// collage. No artwork is fine: the card falls back to a gradient.
+export function hubCardArt(nodes, kind, card, limit = 3) {
+  const shelf = sortCinema(
+    nodes.filter((node) => isCinemaType(node.type) && matchesCategory(node, kind, card?.value ?? "")),
+    "added",
+  );
+  const seen = new Set();
+  const art = [];
+  for (const node of shelf) {
+    const poster = String(node.meta?.poster ?? "").trim();
+    if (!poster || seen.has(poster)) continue;
+    seen.add(poster);
+    art.push(poster);
+    if (art.length >= limit) break;
+  }
+  return art;
+}
+
+// What the hub draws, per axis: the cards with their artwork, how many there are
+// in total, and whether a "Show all" button is needed (languages and genres keep
+// the eight biggest until it is pressed).
+export function hubSections(nodes, { expanded = {} } = {}) {
+  return CINEMA_HUB_SECTIONS.map((section) => {
+    const all = hubCards(nodes, section.key).map((card) => ({
+      ...card,
+      art: hubCardArt(nodes, section.key, card),
+    }));
+    const kept = section.key === "type" ? all : all.filter((card) => card.count > 0);
+    const total = kept.length;
+    const showAll = Boolean(expanded[section.key]);
+    const cards = Number.isFinite(section.cap) && !showAll ? kept.slice(0, section.cap) : kept;
+    return { ...section, cards, total, expandable: total > cards.length, expanded: showAll };
+  });
 }
 
 // A sub-page is the card the URL names, resolved back against the live shelf so

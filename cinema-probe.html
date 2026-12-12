@@ -20,10 +20,14 @@
         font-size: 12px;
       }
       .view { padding: var(--s5) var(--s4) calc(var(--s6) * 2); }
+      /* The app's desktop shell is a 248px rail column plus the view. This fixture
+         has no rail, so it gives the view the whole window instead of letting it
+         land in the rail's 248px. */
+      .app { grid-template-columns: minmax(0, 1fr); }
     </style>
   </head>
   <body>
-    <p class="probe-banner">Test fixture · 10 sample titles · your own shelf is put back when you leave this page</p>
+    <p class="probe-banner">Test fixture · 14 sample titles · your own shelf is put back when you leave this page</p>
     <main class="app"><div class="view view-wide" id="view"></div></main>
     <script type="module">
       // Draws the real Cinema view from the app's own modules against a fixed
@@ -58,17 +62,29 @@
         tags: [], links: [], meta,
       });
 
+      // Offline stand-in posters: an SVG gradient as a data URI, so the hub's
+      // cover cards have real artwork to lay out without any network.
+      const poster = (from, to) =>
+        `data:image/svg+xml;utf8,${encodeURIComponent(
+          `<svg xmlns="http://www.w3.org/2000/svg" width="300" height="450"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${from}"/><stop offset="1" stop-color="${to}"/></linearGradient></defs><rect width="300" height="450" fill="url(#g)"/></svg>`,
+        )}`;
+
       const nodes = [
-        film("c1", "Nightcrawler", "movie", { status: "Completed", types: ["Movie"], genres: ["Thriller", "Drama"], languages: ["English"], year: 2014, directors: ["Dan Gilroy"], actors: ["Jake Gyllenhaal"], ratingLabel: "8/10" }, 1),
-        film("c2", "The Long Night", "series", { status: "Completed", types: ["TV Series"], genres: ["Drama", "Horror"], languages: ["English"], year: 2020, directors: [], actors: [] }, 2),
-        film("c3", "Night on Earth", "series", { status: "Completed", types: ["Docuseries"], genres: ["Documentary"], languages: ["English"], year: 1991, directors: ["Jim Jarmusch"], actors: [] }, 3),
-        film("c4", "Vedam", "movie", { status: "Completed", types: ["Movie"], genres: ["Drama"], languages: ["Telugu"], year: 2010, directors: ["Krish"], actors: ["Allu Arjun"], ratingLabel: "9/10" }, 4),
-        film("c5", "Aranyaka", "movie", { status: "Completed", types: ["Movie"], genres: ["Drama"], languages: ["Telugu"], year: 2022, directors: [], actors: [] }, 5),
-        film("c6", "Panchayat", "series", { status: "Watching now", types: ["TV Series"], genres: ["Comedy"], languages: ["Hindi"], year: 2020, directors: [], actors: [] }, 6),
+        film("c1", "Nightcrawler", "movie", { status: "Completed", types: ["Movie"], genres: ["Thriller", "Drama", "Crime"], languages: ["English"], year: 2014, directors: ["Dan Gilroy"], actors: ["Jake Gyllenhaal"], ratingLabel: "8/10", poster: poster("#1e3a5f", "#0b0e14") }, 1),
+        film("c2", "The Long Night", "series", { status: "Completed", types: ["TV Series"], genres: ["Drama", "Horror", "Mystery"], languages: ["English"], year: 2020, directors: [], actors: [], poster: poster("#3b1f4d", "#0b0e14") }, 2),
+        film("c3", "Night on Earth", "series", { status: "Completed", types: ["Docuseries"], genres: ["Documentary"], languages: ["English"], year: 1991, directors: ["Jim Jarmusch"], actors: [], poster: poster("#144d3e", "#0b0e14") }, 3),
+        film("c4", "Vedam", "movie", { status: "Completed", types: ["Movie"], genres: ["Drama", "Romance"], languages: ["Telugu"], year: 2010, directors: ["Krish"], actors: ["Allu Arjun"], ratingLabel: "9/10", poster: poster("#5f2a1e", "#0b0e14") }, 4),
+        film("c5", "Aranyaka", "movie", { status: "Completed", types: ["Movie"], genres: ["Drama"], languages: ["Telugu"], year: 2022, directors: [], actors: [], poster: poster("#4d4314", "#0b0e14") }, 5),
+        film("c6", "Panchayat", "series", { status: "Watching now", types: ["TV Series"], genres: ["Comedy"], languages: ["Hindi"], year: 2020, directors: [], actors: [], poster: poster("#2a3f1e", "#0b0e14") }, 6),
         film("c7", "Heeramandi", "series", { status: "On Hold", types: ["TV Series"], genres: ["Drama"], languages: ["Hindi"], year: 2024, directors: [], actors: [] }, 7),
-        film("c8", "The Killer", "movie", { status: "Not started", types: ["Movie"], genres: ["Thriller"], languages: ["English"], year: 2024, directors: ["David Fincher"], actors: [] }, 8),
+        film("c8", "The Killer", "movie", { status: "Not started", types: ["Movie"], genres: ["Thriller", "Crime"], languages: ["English"], year: 2024, directors: ["David Fincher"], actors: [], poster: poster("#2b1e3f", "#0b0e14") }, 8),
         film("c9", "Chitha", "movie", { status: "Dropped", types: ["Movie"], genres: ["Comedy"], languages: ["Telugu"], year: 2023, directors: [], actors: [] }, 9),
-        film("c10", "Rome", "series", { status: "Done", types: ["TV Series"], genres: ["Drama"], languages: ["English"], year: 2005, directors: [], actors: [], rewatch: "Yes" }, 10),
+        film("c10", "Rome", "series", { status: "Done", types: ["TV Series"], genres: ["Drama", "History", "Action"], languages: ["English"], year: 2005, directors: [], actors: [], rewatch: "Yes" }, 10),
+        // Umbrella-typed titles the classifier narrows on its own.
+        film("c11", "Planet Earth", "series", { status: "Completed", types: ["TV Series"], genres: ["Documentary"], languages: ["English"], year: 2006, directors: [], actors: [] }, 11),
+        film("c12", "The Neighbours' Window", "movie", { status: "Not started", types: ["Movie"], genres: ["Drama"], languages: ["English"], year: 2021, runTime: "22 min", directors: [], actors: [] }, 12),
+        film("c13", "Office Hours", "series", { status: "Watching now", types: ["TV Series"], genres: ["Comedy"], languages: ["English"], year: 2023, runTime: "22 min", directors: [], actors: [] }, 13),
+        film("c14", "Chernobyl", "series", { status: "Completed", types: ["TV Series"], genres: ["Drama"], languages: ["English"], year: 2019, tvType: "Miniseries", seasons: 1, directors: [], actors: [] }, 14),
       ];
 
       localStorage.setItem(NODES_KEY, JSON.stringify(nodes));
@@ -90,6 +106,12 @@
         const all = [...document.querySelectorAll("body *")].filter((el) => {
           if (el.id === "geom" || el.id === "geom-detail") return false;
           if (el.closest("[hidden]")) return false;
+          // Decorative layers (a card's poster collage and its gradient) sit under
+          // the text on purpose; they are aria-hidden, so they are not overlaps.
+          if (el.closest("[aria-hidden='true']")) return false;
+          // The Type badge is absolutely placed on its own poster (media.css:846),
+          // so its box always meets the artwork under it; that pair is not a clash.
+          if (el.classList.contains("type-badge")) return false;
           const rect = el.getBoundingClientRect();
           return rect.width > 1 && rect.height > 1;
         });
@@ -116,8 +138,10 @@
       const measure = () => {
         const list = overlaps();
         const width = document.documentElement.scrollWidth;
+        const box = (sel) => Math.round(document.querySelector(sel)?.getBoundingClientRect().width ?? -1);
+        const cols = (sel) => getComputedStyle(document.querySelector(sel) ?? document.body).gridTemplateColumns;
         report.textContent = list.length || width > window.innerWidth + 1 ? "GEOM BAD" : "GEOM OK";
-        detail.textContent = `GEOM detail n=${list.length} width=${width}/${window.innerWidth} ${list.slice(0, 3).join(" | ")}`;
+        detail.textContent = `GEOM detail n=${list.length} width=${width}/${window.innerWidth} view=${box("#view")} body=${box("#cinema-body")} section=${box(".hub-section")} grid=${box(".hub-grid")} cols=${cols(".hub-grid")} card=${box(".hub-card")} ${list.slice(0, 3).join(" | ")}`;
       };
       measure();
       setInterval(measure, 250);

@@ -266,10 +266,10 @@ export function cinemaBucketKeys(node) {
 export const CINEMA_CONTENT_TYPES = [
   "Movie",
   "TV Series",
+  "Sitcom",
   "Miniseries",
   "Docuseries",
   "Documentary",
-  "Sitcom",
   "Short Film",
   "Special",
 ];
@@ -307,6 +307,82 @@ export function cinemaContentType(value) {
 
 // Kept for the reader/editor datalists: they offer the eight canonical values.
 export const CINEMA_TYPE_VALUES = CINEMA_CONTENT_TYPES;
+
+// The two umbrella types. A title tagged with one of these and nothing narrower
+// is a candidate for auto-classification; a title the user tagged by hand is
+// left exactly as it was saved.
+export const CINEMA_GENERIC_TYPES = ["Movie", "TV Series"];
+
+export const CINEMA_SHORT_FILM_MAX = 40;
+export const CINEMA_SITCOM_MAX = 35;
+
+const tagsOf = (node) => [node?.tags ?? [], node?.meta?.tags ?? []].flat(Infinity).map((tag) => String(tag ?? "").trim()).filter(Boolean);
+const metaList = (value) => [value ?? []].flat(Infinity).map((entry) => String(entry ?? "").trim()).filter(Boolean);
+
+function hasGenre(node, pattern) {
+  return metaList(node?.meta?.genres).some((genre) => pattern.test(genre));
+}
+
+function hasTag(node, pattern) {
+  return tagsOf(node).some((tag) => pattern.test(tag));
+}
+
+// "2h 15m", "135 min", "48" or a number all become minutes. Anything unreadable
+// is null, so a guessed run time never decides a subtype.
+export function runtimeMinutes(value) {
+  if (typeof value === "number") return Number.isFinite(value) && value > 0 ? Math.round(value) : null;
+  const raw = String(value ?? "").trim().toLowerCase();
+  if (!raw) return null;
+  const bare = /^\d+(?:\.\d+)?$/.exec(raw);
+  if (bare) return Math.max(1, Math.round(Number(raw)));
+  const hours = /(\d+)\s*(?:h|hr|hrs|hour|hours)\b/.exec(raw);
+  const mins = /(\d+)\s*(?:m|min|mins|minute|minutes)\b/.exec(raw);
+  const total = (hours ? Number(hours[1]) * 60 : 0) + (mins ? Number(mins[1]) : 0);
+  return total > 0 ? total : null;
+}
+
+// A series TMDB files under "Miniseries", or one the user flagged or tagged as a
+// limited series, is a Miniseries. A single season on its own is not enough —
+// most one-season shows are not limited.
+export function cinemaIsLimitedSeries(node) {
+  const flag = String(node?.meta?.tvType ?? "").trim().toLowerCase();
+  if (flag === "miniseries" || flag === "mini series") return true;
+  const limited = node?.meta?.limitedSeries ?? node?.meta?.limited;
+  if (limited === true) return true;
+  if (typeof limited === "string" && /^(yes|true|y|1)$/i.test(limited.trim())) return true;
+  return hasTag(node, /^(mini[- ]?series|limited series)$/i);
+}
+
+// Same rule, for metadata that is not a saved node yet (a TMDB result).
+export function cinemaSubtypeFor(kind, meta = {}, tags = []) {
+  return cinemaSubtypeOf({ type: kind, meta, tags });
+}
+
+// The subtype a title earns from what is already stored on it. Only umbrella
+// types are classified, and only into one of the six narrower types.
+export function cinemaSubtypeOf(node) {
+  const base = String(node?.type ?? "");
+  const genres = metaList(node?.meta?.genres);
+  const doc = genres.some((genre) => /^documentar/i.test(genre)) || hasTag(node, /^documentar/i);
+  const minutes = runtimeMinutes(node?.meta?.runTime ?? node?.meta?.runtime ?? node?.meta?.episodeRuntime);
+
+  if (base === "movie") {
+    if (doc) return "Documentary";
+    if (minutes && minutes >= 1 && minutes <= CINEMA_SHORT_FILM_MAX) return "Short Film";
+    return "";
+  }
+
+  if (base === "series") {
+    if (doc) return "Docuseries";
+    if (cinemaIsLimitedSeries(node)) return "Miniseries";
+    const comedy = genres.some((genre) => /^comedy/i.test(genre)) || hasTag(node, /^sitcom$/i);
+    if (comedy && minutes && minutes <= CINEMA_SITCOM_MAX) return "Sitcom";
+    if (hasTag(node, /^special$/i)) return "Special";
+    return "";
+  }
+
+  return "";
+}
 
 export const CINEMA_SORTS = [
   { key: "added", label: "Recently added" },

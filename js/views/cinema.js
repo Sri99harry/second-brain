@@ -2,11 +2,10 @@ import { all } from "../store.js";
 import { TYPE_MARK } from "../parser.js";
 import { CINEMA_SORTS, CINEMA_STATUS_DEFAULT, cinemaGroupFor } from "../catalog.js";
 import {
-  CINEMA_HUB_SECTIONS,
   contentTypeOf,
   countLabel,
-  hubCards,
   hubSearch,
+  hubSections,
   readSubState,
   subHref,
   subPage,
@@ -119,42 +118,64 @@ function addButton() {
   return `<button class="btn btn-quiet" type="button" data-open-media data-open-media-group="screen">+ Add</button>`;
 }
 
-function hubCardsHtml(nodes) {
-  const sections = CINEMA_HUB_SECTIONS.map((section) => ({
-    ...section,
-    cards: hubCards(nodes, section.key).filter((entry) => entry.count > 0),
-  })).filter((section) => section.cards.length);
+function hubCardHtml(section, entry) {
+  const art = entry.art ?? [];
+  const artHtml = art.length
+    ? `<span class="hub-art${art.length > 1 ? " is-collage" : " is-single"}" aria-hidden="true">${art
+        .map(
+          (src) =>
+            `<img src="${esc(src)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" />`,
+        )
+        .join("")}</span>`
+    : `<span class="hub-art is-blank" aria-hidden="true"></span>`;
+  return `<a class="hub-card" href="${esc(subHref(section.key, entry.slug))}" data-axis="${esc(
+    section.key,
+  )}" data-layout="${esc(section.layout ?? "compact")}">
+      ${artHtml}
+      <span class="hub-shade" aria-hidden="true"></span>
+      <span class="hub-body">
+        <span class="hub-name">${esc(entry.name)}</span>
+        <span class="hub-count">${titleCount(entry.count)}</span>
+      </span>
+    </a>`;
+}
 
-  if (!sections.length) {
+function hubSectionHtml(section) {
+  const more = section.expandable || section.expanded
+    ? `<button class="hub-more" type="button" data-hub-more="${esc(section.key)}" aria-expanded="${section.expanded}">${
+        section.expanded ? "Show less" : `Show all (${section.total})`
+      }</button>`
+    : "";
+  return `<section class="hub-section" aria-labelledby="hub-${esc(section.key)}" data-axis="${esc(section.key)}">
+      <div class="hub-head">
+        <h3 id="hub-${esc(section.key)}">${esc(section.label)}</h3>
+        <span class="count">${section.total}</span>
+        ${more}
+      </div>
+      <div class="hub-grid" data-layout="${esc(section.layout ?? "compact")}">${section.cards
+        .map((entry) => hubCardHtml(section, entry))
+        .join("")}</div>
+    </section>`;
+}
+
+function hubCardsHtml(nodes, expanded) {
+  if (!nodes.length) {
     return emptyHtml({
       title: "No films or series yet",
       body: "Your shelf is empty. Add one title, or run the Notion import in Settings to bring your library across.",
     });
   }
 
-  return sections
-    .map(
-      (section) => `<section class="hub-section" aria-labelledby="hub-${esc(section.key)}">
-        <div class="hub-head">
-          <h3 id="hub-${esc(section.key)}">${esc(section.label)}</h3>
-          <span class="count">${section.cards.length}</span>
-        </div>
-        <div class="hub-grid">${section.cards
-          .map(
-            (entry) => `<a class="hub-card" href="${esc(subHref(section.key, entry.slug))}">
-              <span class="hub-name">${esc(entry.name)}</span>
-              <span class="hub-count">${entry.count}</span>
-            </a>`,
-          )
-          .join("")}</div>
-      </section>`,
-    )
+  return hubSections(nodes, { expanded })
+    .filter((section) => section.cards.length)
+    .map(hubSectionHtml)
     .join("");
 }
 
 function renderHub(view, route) {
   const nodes = all().filter((node) => node.type === "movie" || node.type === "series");
   const state = readSubState(route.query);
+  const expanded = {};
 
   view.innerHTML = `
     <header class="cinema-head">
@@ -173,7 +194,7 @@ function renderHub(view, route) {
   const draw = () => {
     const shown = state.q ? hubSearch(nodes, state.q) : [];
     if (!state.q) {
-      body.innerHTML = hubCardsHtml(nodes);
+      body.innerHTML = hubCardsHtml(nodes, expanded);
       return;
     }
     body.innerHTML = shown.length
@@ -185,6 +206,15 @@ function renderHub(view, route) {
           body: `No film or series matches “${state.q}”. Try a director, a language or a year.`,
         });
   };
+
+  body.addEventListener("click", (event) => {
+    const button = event.target.closest?.("[data-hub-more]");
+    if (!button) return;
+    const key = button.dataset.hubMore;
+    expanded[key] = !expanded[key];
+    body.innerHTML = hubCardsHtml(nodes, expanded);
+    body.querySelector(`[data-hub-more="${key}"]`)?.focus();
+  });
 
   input.addEventListener("input", () => {
     state.q = input.value.trim();

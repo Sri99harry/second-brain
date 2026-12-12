@@ -221,6 +221,10 @@ export function detailFromTmdb(data, pick = {}) {
     directors: unique(directors).slice(0, 4),
     actors: unique((data.credits?.cast ?? []).slice(0, 6).map((person) => person.name)),
     runTime: kind === "tv" ? formatRuntime((data.episode_run_time ?? [])[0]) : formatRuntime(data.runtime),
+    // TMDB files a limited series under type "Miniseries"; the season count lets
+    // the classifier tell it from an ordinary one-season show.
+    tvType: kind === "tv" ? String(data.type ?? "") : "",
+    seasons: kind === "tv" && Number.isFinite(Number(data.number_of_seasons)) ? Number(data.number_of_seasons) : "",
   };
 }
 
