@@ -229,6 +229,16 @@ function hrefFor(tab, active) {
   return `#/cinema${query ? `?${query}` : ""}`;
 }
 
+// Opening a directory tab drops that directory's own filter: the tiles are the
+// way back into it, so keeping the filter would land on results with no tiles.
+function tabHref(key, active) {
+  const tab = CINEMA_TABS.find((entry) => entry.key === key);
+  const directory = CINEMA_DIRECTORY.find((entry) => entry.key === tab?.directory);
+  const next = { ...active };
+  if (directory) delete next[directory.filter];
+  return hrefFor(key, next);
+}
+
 function filterValues(nodes, filter) {
   const seen = new Map();
   for (const node of nodes) {
@@ -259,10 +269,13 @@ export function renderCinema(view, route) {
     .filter((node) => isCinemaType(node.type))
     .sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
 
-  const inTab = (key) =>
-    tabFilter(films, key).filter((node) => matches(node, active));
+  // Tab and directory counts describe the whole shelf, so they are taken before
+  // the active filter is applied: picking one genre must not shrink the other
+  // tiles out of reach.
+  const inTab = (key) => tabFilter(films, key);
+  const filteredTab = (key) => inTab(key).filter((node) => matches(node, active));
 
-  const shown = inTab(tab);
+  const shown = filteredTab(tab);
   const filtered = Object.values(active).some(Boolean);
 
   const directory = CINEMA_DIRECTORY.find((item) => item.key === tab);
@@ -272,7 +285,7 @@ export function renderCinema(view, route) {
     const entry = CINEMA_DIRECTORY.find((candidate) => candidate.key === item.directory);
     const count = entry ? directoryEntries(inTab(item.key), entry).length : inTab(item.key).length;
     const current = item.key === tab;
-    return `<a class="chip${current ? " is-active" : ""}" href="${hrefFor(item.key, active)}"${
+    return `<a class="chip${current ? " is-active" : ""}" href="${tabHref(item.key, active)}"${
       current ? ' aria-current="true"' : ""
     }>${esc(item.label)}<span class="n">${count}</span></a>`;
   }).join("");
@@ -306,7 +319,7 @@ export function renderCinema(view, route) {
 
   const body =
     directory && !directoryFiltered
-      ? directoryGrid(shown, directory, tab, active, films)
+      ? directoryGrid(inTab(tab), directory, tab, active, films)
       : GROUP_TABS.has(tab)
         ? grouped(shown, CINEMA_TABS.find((item) => item.key === tab).groupBy, empty)
         : tab === "adapted"
@@ -315,11 +328,15 @@ export function renderCinema(view, route) {
 
   const fill = fillCardHtml({ compact: true });
 
+  // The header count follows what is on screen: the whole shelf while a
+  // directory is open, otherwise the filtered result.
+  const listed = directory && !directoryFiltered ? films.length : shown.length;
+
   view.innerHTML = `
     <div class="shelf-head">
       <div class="section-head">
         <h1 class="page-title">Cinema</h1>
-        <span class="count">${films.length} ${films.length === 1 ? "title" : "titles"}</span>
+        <span class="count">${listed} ${listed === 1 ? "title" : "titles"}</span>
       </div>
       <button class="btn btn-primary" type="button" data-open-media data-open-media-group="screen">+ Add a film or series</button>
     </div>
