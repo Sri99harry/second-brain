@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Second Brain">
+  <rect width="512" height="512" rx="112" fill="#0B0E14"/>
+  <circle cx="256" cy="256" r="118" fill="none" stroke="#5EEAD4" stroke-width="22"/>
+  <circle cx="256" cy="256" r="34" fill="#5EEAD4"/>
+  <circle cx="256" cy="86" r="16" fill="#5EEAD4" opacity="0.55"/>
+  <circle cx="256" cy="426" r="16" fill="#5EEAD4" opacity="0.55"/>
+</svg>

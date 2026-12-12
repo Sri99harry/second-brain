@@ -1,0 +1,279 @@
+import { extractLinks, extractTags, resolveLinks, TYPES } from "./parser.js";
+import { seedNodes } from "./seed.js";
+import { titleKey } from "./util.js";
+
+const NODES_KEY = "sb:v1:nodes";
+const SETTINGS_KEY = "sb:v1:settings";
+const SEEDED_KEY = "sb:v1:seeded";
+
+const DEFAULT_SETTINGS = {
+  geminiKey: "",
+  tmdbKey: "",
+  theme: "dark",
+};
+
+let nodes = [];
+let settings = { ...DEFAULT_SETTINGS };
+let storageState = "ok";
+const subscribers = new Set();
+
+export function subscribe(fn) {
+  subscribers.add(fn);
+  return () => subscribers.delete(fn);
+}
+
+function emit() {
+  subscribers.forEach((fn) => fn());
+}
+
+function readJSON(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function persistNodes() {
+  try {
+    localStorage.setItem(NODES_KEY, JSON.stringify(nodes));
+    storageState = "ok";
+  } catch {
+    storageState = "error";
+  }
+}
+
+function persistSettings() {
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+  } catch {
+    storageState = "error";
+  }
+}
+
+export function newId() {
+  return `n_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function normalise(raw) {
+  const now = new Date().toISOString();
+  const type = TYPES.includes(raw.type) ? raw.type : "thought";
+  return {
+    id: String(raw.id || newId()),
+    title: String(raw.title || "Untitled").trim() || "Untitled",
+    type,
+    content: String(raw.content ?? ""),
+    createdAt: raw.createdAt || now,
+    updatedAt: raw.updatedAt || raw.createdAt || now,
+    tags: Array.isArray(raw.tags) ? raw.tags.map((t) => String(t).toLowerCase()) : [],
+    links: Array.isArray(raw.links) ? raw.links : [],
+    meta: raw.meta && typeof raw.meta === "object" ? raw.meta : {},
+  };
+}
+
+function titleMap(extra) {
+  const map = new Map();
+  for (const node of nodes) map.set(titleKey(node.title), node);
+  if (extra) map.set(titleKey(extra.title), extra);
+  return map;
+}
+
+function reindexAll() {
+  for (const node of nodes) {
+    const map = titleMap(node);
+    node.links = resolveLinks(extractLinks(node.content), map);
+    node.tags = [...new Set([...node.tags, ...extractTags(node.content), ...extractTags(node.title)])];
+  }
+}
+
+export function boot() {
+  const stored = readJSON(NODES_KEY, null);
+  settings = { ...DEFAULT_SETTINGS, ...readJSON(SETTINGS_KEY, {}) };
+
+  if (Array.isArray(stored) && stored.length) {
+    nodes = stored.map(normalise);
+  } else if (!localStorage.getItem(SEEDED_KEY)) {
+    nodes = seedNodes().map(normalise);
+    try {
+      localStorage.setItem(SEEDED_KEY, "1");
+    } catch {
+      storageState = "error";
+    }
+    persistNodes();
+  } else {
+    nodes = [];
+  }
+
+  reindexAll();
+  if (storageState === "ok") persistNodes();
+  return { nodes: all(), settings: getSettings(), storage: storageState };
+}
+
+export function all() {
+  return [...nodes].sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
+}
+
+export function allByCreated() {
+  return [...nodes].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+}
+
+export function get(id) {
+  return nodes.find((node) => node.id === id) ?? null;
+}
+
+export function findByTitle(title) {
+  return nodes.find((node) => titleKey(node.title) === titleKey(title)) ?? null;
+}
+
+export function save(input) {
+  const now = new Date().toISOString();
+  const existing = input.id ? get(input.id) : null;
+  const base = normalise({
+    ...(existing ?? {}),
+    ...input,
+    id: existing ? existing.id : input.id || newId(),
+    createdAt: existing ? existing.createdAt : input.createdAt || now,
+    updatedAt: now,
+  });
+
+  const map = titleMap(base);
+  base.links = resolveLinks(extractLinks(base.content), map);
+  base.tags = [...new Set([...base.tags, ...extractTags(base.content), ...extractTags(base.title)])];
+
+  const index = nodes.findIndex((node) => node.id === base.id);
+  if (index >= 0) nodes[index] = base;
+  else nodes.unshift(base);
+
+  persistNodes();
+  emit();
+  return base;
+}
+
+export function remove(id) {
+  const before = nodes.length;
+  nodes = nodes.filter((node) => node.id !== id);
+  if (nodes.length !== before) {
+    persistNodes();
+    emit();
+  }
+}
+
+export function backlinksOf(node) {
+  if (!node) return [];
+  const key = titleKey(node.title);
+  return nodes.filter((other) => {
+    if (other.id === node.id) return false;
+    return other.links.some(
+      (link) => link.id === node.id || (link.id === null && titleKey(link.title) === key),
+    );
+  });
+}
+
+export function outgoingLinks(node) {
+  if (!node) return [];
+  return node.links.map((link) => ({
+    ...link,
+    node: link.id ? get(link.id) : findByTitle(link.title),
+  }));
+}
+
+export function danglingLinks() {
+  const seen = new Map();
+  for (const node of nodes) {
+    for (const link of node.links) {
+      if (link.id) continue;
+      const key = titleKey(link.title);
+      if (!seen.has(key)) seen.set(key, { title: link.title, from: [] });
+      seen.get(key).from.push(node.id);
+    }
+  }
+  return [...seen.values()];
+}
+
+export function stats() {
+  const tags = new Set();
+  let links = 0;
+  const byType = Object.fromEntries(TYPES.map((type) => [type, 0]));
+  for (const node of nodes) {
+    node.tags.forEach((tag) => tags.add(tag));
+    links += node.links.length;
+    byType[node.type] = (byType[node.type] ?? 0) + 1;
+  }
+  return { nodes: nodes.length, tags: tags.size, links, byType };
+}
+
+export function getSettings() {
+  return { ...settings };
+}
+
+export function setSettings(patch) {
+  settings = { ...settings, ...patch };
+  persistSettings();
+  emit();
+  return getSettings();
+}
+
+export function hasKey(name) {
+  return Boolean(String(settings[name] ?? "").trim());
+}
+
+export function storageStatus() {
+  return storageState;
+}
+
+export function exportData({ includeKeys = false } = {}) {
+  const payload = {
+    app: "second-brain",
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    nodes,
+  };
+  if (includeKeys) payload.settings = { ...settings };
+  return payload;
+}
+
+export function importData(payload, { mode = "replace" } = {}) {
+  const incoming = Array.isArray(payload) ? payload : payload?.nodes;
+  if (!Array.isArray(incoming)) {
+    throw new Error("That file has no nodes array.");
+  }
+  const clean = incoming.map(normalise);
+
+  if (mode === "replace") {
+    nodes = clean;
+  } else {
+    const byId = new Map(nodes.map((node) => [node.id, node]));
+    for (const node of clean) {
+      byId.set(node.id, node);
+    }
+    nodes = [...byId.values()];
+  }
+
+  reindexAll();
+  persistNodes();
+  if (payload?.settings && typeof payload.settings === "object") {
+    settings = { ...settings, ...payload.settings };
+    persistSettings();
+  }
+  try {
+    localStorage.setItem(SEEDED_KEY, "1");
+  } catch {
+    /* storage full — reported through storageState */
+  }
+  emit();
+  return nodes.length;
+}
+
+export function clearAll() {
+  nodes = [];
+  persistNodes();
+  try {
+    localStorage.setItem(SEEDED_KEY, "1");
+  } catch {
+    /* ignore */
+  }
+  emit();
+}
+
+export { TYPES };

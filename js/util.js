@@ -1,0 +1,104 @@
+const ENTITIES = {
+  "&": "&amp;",
+  "<": "&lt;",
+  ">": "&gt;",
+  '"': "&quot;",
+  "'": "&#39;",
+};
+
+export function esc(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (ch) => ENTITIES[ch]);
+}
+
+export function fmtDate(iso) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "—";
+  return d.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+}
+
+export function fmtDateTime(iso) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "—";
+  return d.toLocaleString(undefined, {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+export function fmtRelative(iso) {
+  const d = new Date(iso).getTime();
+  if (Number.isNaN(d)) return "—";
+  const diff = Date.now() - d;
+  const min = Math.round(diff / 60000);
+  if (min < 1) return "just now";
+  if (min < 60) return `${min}m ago`;
+  const hours = Math.round(min / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.round(hours / 24);
+  if (days < 7) return `${days}d ago`;
+  return fmtDate(iso);
+}
+
+export function go(hash) {
+  if (location.hash === hash) {
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+    return;
+  }
+  location.hash = hash;
+}
+
+let toastTimer = null;
+
+export function toast(message, action) {
+  const el = document.getElementById("toast");
+  if (!el) return;
+  el.innerHTML = `<span class="toast-dot" aria-hidden="true"></span><span>${esc(message)}</span>`;
+  if (action) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.textContent = action.label;
+    btn.addEventListener("click", () => {
+      hideToast();
+      action.run();
+    });
+    el.appendChild(btn);
+  }
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(hideToast, action ? 5200 : 2600);
+}
+
+export function hideToast() {
+  const el = document.getElementById("toast");
+  if (el) el.hidden = true;
+}
+
+export function debounce(fn, ms = 150) {
+  let t;
+  return (...args) => {
+    clearTimeout(t);
+    t = setTimeout(() => fn(...args), ms);
+  };
+}
+
+export function truncate(text, length = 120) {
+  const flat = String(text).replace(/\s+/g, " ").trim();
+  return flat.length > length ? `${flat.slice(0, length - 1)}…` : flat;
+}
+
+export function titleKey(title) {
+  return String(title).trim().toLowerCase();
+}
+
+export function uniqueBy(list, keyFn) {
+  const seen = new Set();
+  return list.filter((item) => {
+    const key = keyFn(item);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}

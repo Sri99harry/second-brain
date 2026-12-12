@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Second Brain — Night Index</title>
+    <meta
+      name="description"
+      content="A personal, mobile-first second brain: quick capture, unified search, shared #tags and automatic backlinks."
+    />
+    <meta name="theme-color" content="#0B0E14" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Second Brain" />
+    <link rel="manifest" href="manifest.webmanifest" />
+    <link rel="icon" href="icons/app.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png" />
+    <link rel="stylesheet" href="css/tokens.css" />
+    <link rel="stylesheet" href="css/app.css" />
+  </head>
+  <body>
+    <a class="skip" href="#view">Skip to content</a>
+
+    <div class="app">
+      <aside class="rail" aria-label="Second Brain">
+        <a class="brand" href="#/home">
+          <span class="brand-mark" aria-hidden="true">◍</span>
+          <span>Second Brain</span>
+        </a>
+
+        <nav class="rail-nav" aria-label="Primary">
+          <a class="rail-link" href="#/home" data-nav="home">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5.5 9.5V20h13V9.5"/><path d="M10 20v-5h4v5"/></svg>
+            Home
+          </a>
+          <a class="rail-link" href="#/search" data-nav="search">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
+            Search
+          </a>
+          <a class="rail-link" href="#/tags" data-nav="tags">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 12.5V5a1.5 1.5 0 0 1 1.5-1.5h7.5L21 12l-8.5 8.5L3.5 12.5Z"/><circle cx="8" cy="8" r="1.4"/></svg>
+            Tags
+          </a>
+          <a class="rail-link" href="#/settings" data-nav="settings">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/></svg>
+            Settings
+          </a>
+        </nav>
+
+        <div class="rail-foot">
+          <p><strong>Day one.</strong> Everything on this device, exportable as JSON.</p>
+        </div>
+      </aside>
+
+      <div class="col">
+        <header class="topbar">
+          <a class="brand" href="#/home">
+            <span class="brand-mark" aria-hidden="true">◍</span>
+            <span>Second Brain</span>
+          </a>
+          <span class="brand-sub" id="topbar-sub">Day one</span>
+        </header>
+
+        <main class="view" id="view" tabindex="-1">
+          <div class="skeleton-row" style="border: 0; padding: 0">
+            <div class="skeleton" style="width: 120px; height: 10px"></div>
+            <div class="skeleton" style="width: min(420px, 80%); height: 32px; margin-top: 14px"></div>
+            <div class="skeleton" style="width: min(320px, 60%); height: 14px; margin-top: 12px"></div>
+            <div class="skeleton" style="width: 100%; height: 64px; margin-top: 28px"></div>
+          </div>
+        </main>
+      </div>
+    </div>
+
+    <nav class="tabbar" aria-label="Primary">
+      <a class="tab" href="#/home" data-nav="home">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5.5 9.5V20h13V9.5"/><path d="M10 20v-5h4v5"/></svg>
+        <span>Home</span>
+      </a>
+      <a class="tab" href="#/search" data-nav="search">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
+        <span>Search</span>
+      </a>
+      <a class="tab" href="#/tags" data-nav="tags">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 12.5V5a1.5 1.5 0 0 1 1.5-1.5h7.5L21 12l-8.5 8.5L3.5 12.5Z"/><circle cx="8" cy="8" r="1.4"/></svg>
+        <span>Tags</span>
+      </a>
+      <a class="tab" href="#/settings" data-nav="settings">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/></svg>
+        <span>Settings</span>
+      </a>
+    </nav>
+
+    <button class="fab" id="fab" type="button" aria-label="Quick capture" aria-haspopup="dialog">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+    </button>
+
+    <div class="sheet-layer" id="sheet-layer" hidden>
+      <div class="sheet-backdrop" data-close-sheet></div>
+      <form class="sheet" id="capture-form" role="dialog" aria-modal="true" aria-labelledby="capture-title">
+        <div class="sheet-grab" aria-hidden="true"></div>
+        <div class="sheet-head">
+          <h2 id="capture-title">Capture a thought</h2>
+          <button class="icon-btn" type="button" data-close-sheet aria-label="Close capture">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+          </button>
+        </div>
+        <label class="sr-only" for="capture-text">What is on your mind?</label>
+        <textarea
+          class="textarea"
+          id="capture-text"
+          name="text"
+          rows="3"
+          maxlength="4000"
+          placeholder="One messy line. Add #tags and [[links]] as you go."
+          required
+        ></textarea>
+        <div class="sheet-row">
+          <label class="sr-only" for="capture-type">Node type</label>
+          <select class="select" id="capture-type" name="type">
+            <option value="thought">Thought</option>
+            <option value="research">Research</option>
+            <option value="task">Task</option>
+            <option value="movie">Movie</option>
+            <option value="book">Book</option>
+            <option value="playlist">Playlist</option>
+          </select>
+          <button class="btn btn-primary" type="submit">Save</button>
+        </div>
+        <p class="hint">First line becomes the title. Saved to this device.</p>
+      </form>
+    </div>
+
+    <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+    <script type="module" src="js/app.js"></script>
+  </body>
+</html>

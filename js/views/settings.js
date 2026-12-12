@@ -1,0 +1,166 @@
+import { clearAll, exportData, getSettings, importData, setSettings, stats, storageStatus } from "../store.js";
+import { errorBanner } from "../rows.js";
+import { esc, toast } from "../util.js";
+
+function keyState(isSet) {
+  return `<span class="key-state${isSet ? " is-set" : ""}">${isSet ? "saved on this device" : "not set"}</span>`;
+}
+
+export function renderSettings(view) {
+  const settings = getSettings();
+  const counts = stats();
+
+  view.innerHTML = `
+    <div class="section-head" style="margin-bottom: var(--s4)">
+      <h1 class="page-title">Settings</h1>
+      <span class="count">Day one</span>
+    </div>
+
+    <div class="stack">
+      ${
+        storageStatus() === "error"
+          ? errorBanner(
+              "This browser refused to save. Storage may be full or blocked (private mode) — export a backup before adding more.",
+            )
+          : ""
+      }
+
+      <section class="card" aria-labelledby="keys-heading">
+        <h2 id="keys-heading">API keys</h2>
+        <p>
+          Paste your own free keys. They are stored in this browser's localStorage only — never in the code, never
+          sent anywhere yet. The Brain Agent (Gemini) and media shelves (TMDB) read them in later steps.
+        </p>
+
+        <div class="field">
+          <label class="label" for="gemini-key">Gemini API key</label>
+          <input class="input" id="gemini-key" type="password" autocomplete="off" spellcheck="false" placeholder="AIza…" value="${esc(settings.geminiKey)}" />
+          <div class="row" style="justify-content: space-between">
+            ${keyState(Boolean(settings.geminiKey))}
+            <span class="hint">Used by the Brain Agent in step 3.</span>
+          </div>
+        </div>
+
+        <div class="field">
+          <label class="label" for="tmdb-key">TMDB API key</label>
+          <input class="input" id="tmdb-key" type="password" autocomplete="off" spellcheck="false" placeholder="TMDB v3 key" value="${esc(settings.tmdbKey)}" />
+          <div class="row" style="justify-content: space-between">
+            ${keyState(Boolean(settings.tmdbKey))}
+            <span class="hint">Used to auto-fill movie and series shelves.</span>
+          </div>
+        </div>
+
+        <div class="row">
+          <button class="btn btn-primary" type="button" id="save-keys">Save keys</button>
+          <button class="btn btn-quiet" type="button" id="clear-keys">Clear keys</button>
+        </div>
+      </section>
+
+      <section class="card" aria-labelledby="backup-heading">
+        <h2 id="backup-heading">Backup</h2>
+        <p>
+          Export every node — titles, bodies, tags, links and type-specific meta — as one JSON file. Import it on
+          another device, or keep it somewhere safe.
+        </p>
+        <label class="check">
+          <input type="checkbox" id="include-keys" />
+          Include API keys in the file (off by default — a backup file is portable)
+        </label>
+        <div class="row">
+          <button class="btn btn-primary" type="button" id="export-backup">Export full backup (JSON)</button>
+          <label class="btn btn-quiet" style="cursor: pointer">
+            Import backup
+            <input type="file" id="import-file" accept="application/json,.json" hidden />
+          </label>
+        </div>
+        <p class="hint" id="backup-status">${counts.nodes} nodes ready to export.</p>
+      </section>
+
+      <section class="card" aria-labelledby="storage-heading">
+        <h2 id="storage-heading">Storage</h2>
+        <p>
+          This build keeps everything in this browser on this device: <code>localStorage</code>, key
+          <code>sb:v1:nodes</code>. Nothing is uploaded, so a backup file is the only copy that survives clearing
+          browser data.
+        </p>
+        <div class="row">
+          <span class="meta-text">${counts.nodes} nodes · ${counts.links} links · ${counts.tags} tags</span>
+        </div>
+        <hr class="divider" />
+        <div class="row">
+          <button class="btn btn-danger" type="button" id="wipe-all">Delete all nodes</button>
+          <span class="hint">Export first. This cannot be undone.</span>
+        </div>
+      </section>
+
+      <section class="card" aria-labelledby="agent-heading">
+        <h2 id="agent-heading">Brain Agent</h2>
+        <p>
+          The bar on Home is UI-only today. <code>js/agent.js</code> holds the placeholder <code>handleDump()</code>
+          that will send a messy dump to Gemini and return structured nodes once the key above is set.
+        </p>
+        <p class="hint">Roadmap next: TMDB and Open Library auto-fill → Gemini parsing → importer and graph view.</p>
+      </section>
+    </div>
+  `;
+
+  const gemini = view.querySelector("#gemini-key");
+  const tmdb = view.querySelector("#tmdb-key");
+
+  view.querySelector("#save-keys").addEventListener("click", () => {
+    setSettings({ geminiKey: gemini.value.trim(), tmdbKey: tmdb.value.trim() });
+    renderSettings(view);
+    toast("Keys saved to this browser");
+  });
+
+  view.querySelector("#clear-keys").addEventListener("click", () => {
+    if (!window.confirm("Remove both saved keys from this browser?")) return;
+    setSettings({ geminiKey: "", tmdbKey: "" });
+    renderSettings(view);
+    toast("Keys removed");
+  });
+
+  view.querySelector("#export-backup").addEventListener("click", () => {
+    const includeKeys = view.querySelector("#include-keys").checked;
+    const payload = exportData({ includeKeys });
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const stamp = new Date().toISOString().slice(0, 10);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `second-brain-backup-${stamp}.json`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+    view.querySelector("#backup-status").textContent = `Exported ${payload.nodes.length} nodes${
+      includeKeys ? " with keys" : " without keys"
+    }.`;
+    toast("Backup downloaded");
+  });
+
+  view.querySelector("#import-file").addEventListener("change", async (event) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const payload = JSON.parse(text);
+      const count = Array.isArray(payload) ? payload.length : payload?.nodes?.length ?? 0;
+      if (!count) throw new Error("That file has no nodes.");
+      if (!window.confirm(`Replace this brain with ${count} nodes from “${file.name}”?`)) return;
+      const total = importData(payload, { mode: "replace" });
+      toast(`Imported ${total} nodes`);
+    } catch (error) {
+      window.alert(`Import failed: ${error.message}`);
+    } finally {
+      event.target.value = "";
+    }
+  });
+
+  view.querySelector("#wipe-all").addEventListener("click", () => {
+    if (!window.confirm(`Delete all ${counts.nodes} nodes from this device?`)) return;
+    clearAll();
+    renderSettings(view);
+    toast("All nodes deleted");
+  });
+}
