@@ -1637,6 +1637,11 @@
   .cinema-typebar .chip,
   .cinema-pills .chip {
     flex: 0 0 auto;
+    white-space: nowrap;
+  }
+
+  .cinema-head .btn {
+    white-space: nowrap;
   }
 
   .cinema-bar-actions {
