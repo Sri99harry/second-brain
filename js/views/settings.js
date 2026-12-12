@@ -35,7 +35,7 @@ export function renderSettings(view) {
   view.innerHTML = `
     <div class="section-head" style="margin-bottom: var(--s4)">
       <h1 class="page-title">Settings</h1>
-      <span class="count">Day three</span>
+      <span class="count">Day four</span>
     </div>
 
     <div class="stack">
@@ -51,7 +51,7 @@ export function renderSettings(view) {
         <h2 id="keys-heading">API keys</h2>
         <p>
           Paste your own free keys. They are stored in this browser's localStorage only — never in the code. The
-          media shelves read the TMDB key on this device; the Brain Agent is still a placeholder.
+          media shelves read the TMDB key on this device; the Brain Agent reads the Gemini key.
         </p>
 
         <div class="field">
@@ -59,7 +59,7 @@ export function renderSettings(view) {
           <input class="input" id="gemini-key" type="password" autocomplete="off" spellcheck="false" placeholder="AIza…" value="${esc(settings.geminiKey)}" />
           <div class="row" style="justify-content: space-between">
             ${keyState(Boolean(settings.geminiKey))}
-            <span class="hint">Used by the Brain Agent in step 3.</span>
+            <span class="hint">Powers the Brain Agent bar on Home.</span>
           </div>
         </div>
 
@@ -147,10 +147,15 @@ export function renderSettings(view) {
       <section class="card" aria-labelledby="agent-heading">
         <h2 id="agent-heading">Brain Agent</h2>
         <p>
-          The bar on Home is UI-only today. <code>js/agent.js</code> holds the placeholder <code>handleDump()</code>
-          that will send a messy dump to Gemini and return structured nodes once the key above is set.
+          The bar on Home sends your question to <code>gemini-2.5-flash</code> through the Gemini REST API, directly
+          from this browser. Before it calls out, <code>js/agent.js</code> ranks your saved nodes locally and sends
+          only the most relevant ones — title, type, rating, tags and a short snippet — so the request stays small as
+          the brain grows.
         </p>
-        <p class="hint">Roadmap next: Gemini parsing → importer and graph view.</p>
+        <p class="hint">
+          Answers cite nodes as <code>[[Title]]</code> and those citations are links. The key above is the only thing
+          that leaves this device; the notes go with the question and nowhere else.
+        </p>
       </section>
     </div>
   `;

@@ -225,10 +225,6 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
-window.addEventListener("sb:agent-blocked", () => {
-  toast("Brain Agent arrives in step 3 — use + to capture for now");
-});
-
 subscribe(() => {
   if (!booted) return;
   if (!layer.hidden || isMediaSheetOpen()) return;
