@@ -1,5 +1,5 @@
 import { getSettings } from "./store.js";
-import { category, typeForSource } from "./catalog.js";
+import { category, CINEMA_STATUS_DEFAULT, typeForSource } from "./catalog.js";
 
 const TMDB_BASE = "https://api.themoviedb.org/3";
 const TMDB_IMG = "https://image.tmdb.org/t/p";
@@ -103,6 +103,9 @@ export function movieMeta(pick, rating = null, notes = "") {
     genres: pick.genres ?? [],
     overview: pick.overview ?? "",
     rating: rating ?? null,
+    // A film added from the sheet is queued for watching, which is the Notion
+    // "Yet to watch" dashboard.
+    status: CINEMA_STATUS_DEFAULT,
     notes,
   };
 }

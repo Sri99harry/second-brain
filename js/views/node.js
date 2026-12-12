@@ -1,6 +1,7 @@
 import { all, backlinksOf, get, linkedWith, outgoingLinks, projectProgress, remove, save } from "../store.js";
 import { renderBody, TYPES, TYPE_LABEL, TYPE_MARK } from "../parser.js";
 import {
+  isCinemaType,
   MEDIA_CATALOG,
   MEDIA_TYPES as MEDIA_TYPE_LIST,
   NOTE_TYPES,
@@ -8,6 +9,13 @@ import {
   TASK_PRIORITY,
 } from "../catalog.js";
 import { emptyState, progressBar } from "../rows.js";
+import {
+  cinemaPanel,
+  editorCinemaSection,
+  readCinemaMeta,
+  wireCinemaEditor,
+  wireCinemaPanel,
+} from "./cinema-panel.js";
 import { esc, fmtDateTime, fmtDay, fmtRelative, toast } from "../util.js";
 import { go } from "../router.js";
 import {
@@ -750,6 +758,7 @@ function renderReader(view, node) {
       }
 
       ${mediaPanel(node)}
+      ${cinemaPanel(node)}
       ${paraPanel(node)}
 
       <section class="panel" aria-labelledby="linked-from-heading">
@@ -804,6 +813,7 @@ function renderReader(view, node) {
   });
 
   wireMediaPanel(view, node);
+  wireCinemaPanel(view, node);
 
   view.querySelector("[data-delete-node]")?.addEventListener("click", () => {
     if (!window.confirm(`Delete “${node.title}”? Links to it from other nodes will show as unlinked mentions.`)) return;
@@ -850,6 +860,7 @@ function renderEditor(view, node) {
       </div>
       ${editorParaSection(node)}
       ${editorMediaSection(node)}
+      ${editorCinemaSection(node)}
       <div class="editor-actions">
         <button class="btn btn-primary" type="submit">Save changes</button>
         <a class="btn btn-quiet" href="#/node/${esc(node.id)}">Cancel</a>
@@ -963,6 +974,7 @@ function renderEditor(view, node) {
 
   const readMediaMeta = wireEditorMedia(view, node);
   wireEditorPara(view);
+  wireCinemaEditor(view, typeSelect);
 
   view.querySelector("#node-editor").addEventListener("submit", (event) => {
     event.preventDefault();
@@ -986,7 +998,12 @@ function renderEditor(view, node) {
       type: nextType,
       content: textarea.value,
       tags,
-      meta: { ...node.meta, ...mediaMeta, ...readParaMeta(view, nextType) },
+      meta: {
+        ...node.meta,
+        ...mediaMeta,
+        ...(isCinemaType(nextType) ? readCinemaMeta(view) : {}),
+        ...readParaMeta(view, nextType),
+      },
     });
     go(`/node/${saved.id}`);
   });

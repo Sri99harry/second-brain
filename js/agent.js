@@ -10,7 +10,7 @@
 
 import { esc } from "./util.js";
 import { TYPE_LABEL } from "./parser.js";
-import { isMediaType } from "./catalog.js";
+import { isCinemaType, isMediaType } from "./catalog.js";
 import { linkedWithIn, progressIn } from "./para.js";
 
 export const REQUIRED_SETTING = "geminiKey";
@@ -107,7 +107,23 @@ export function scoreNode(node, tokens, intended = new Set()) {
   const title = flat(node.title);
   const content = flat(node.content);
   const meta = node.meta ?? {};
-  const extra = flat(`${meta.overview ?? ""} ${meta.notes ?? ""} ${meta.author ?? ""}`);
+  const extra = flat(
+    [
+      meta.overview ?? "",
+      meta.notes ?? "",
+      meta.author ?? "",
+      // Cinema lookups, so a question can name a director, a language or a status.
+      ...(meta.genres ?? []),
+      ...(meta.languages ?? []),
+      ...(meta.directors ?? []),
+      ...(meta.actors ?? []),
+      ...(meta.types ?? []),
+      meta.status ?? "",
+      meta.ratingLabel ?? "",
+      meta.movieSeries ?? "",
+      meta.adaptedFrom ?? "",
+    ].join(" "),
+  );
   const tags = (node.tags ?? []).map(flat);
 
   for (const token of tokens) {
@@ -183,6 +199,22 @@ export function contextLine(node, allNodes = null) {
   if (meta.author) bits.push(`by ${meta.author}`);
   if (meta.provider) bits.push(String(meta.provider));
   if (Number.isFinite(Number(meta.rating)) && Number(meta.rating) > 0) bits.push(`my rating ${meta.rating}/5`);
+
+  // Cinema properties, so "Telugu thrillers in Yet to watch" can be answered.
+  if (isCinemaType(node.type)) {
+    if (meta.status) bits.push(`status ${meta.status}`);
+    if (meta.ratingLabel) bits.push(`rated ${meta.ratingLabel}`);
+    if (meta.types?.length) bits.push(String(meta.types.join(" / ")));
+    if (meta.genres?.length) bits.push(meta.genres.slice(0, 3).join(", "));
+    if (meta.languages?.length) bits.push(String(meta.languages.join(", ")));
+    if (meta.directors?.length) bits.push(`directed by ${meta.directors.join(", ")}`);
+    if (meta.actors?.length) bits.push(`with ${meta.actors.slice(0, 3).join(", ")}`);
+    if (meta.whereToWatch?.length) bits.push(`on ${meta.whereToWatch.join(", ")}`);
+    if (meta.movieSeries) bits.push(`part of ${meta.movieSeries}`);
+    if (meta.adaptedFrom || meta.basedOn) bits.push(`adapted from ${meta.adaptedFrom || meta.basedOn}`);
+    if (meta.rewatch) bits.push(`rewatch ${meta.rewatch}`);
+    if (meta.awards?.length) bits.push(`awards: ${meta.awards.slice(0, 2).join(", ")}`);
+  }
 
   // PARA fields, so a question about progress or priorities can be answered.
   if (node.type === "project") {

@@ -37,8 +37,10 @@ function subtitle(node) {
 }
 
 function ratingOf(node) {
+  const label = String(node.meta?.ratingLabel ?? "").trim();
+  if (label) return label;
   const rating = Number(node.meta?.rating);
-  return Number.isFinite(rating) && rating >= 1 ? rating : 0;
+  return Number.isFinite(rating) && rating >= 1 ? `${rating}<span aria-hidden="true">/10</span>` : "";
 }
 
 function card(node) {
@@ -55,7 +57,7 @@ function card(node) {
         <span class="shelf-title">${esc(node.title)}</span>
         <span class="shelf-sub">${esc(subtitle(node))}</span>
         <span class="shelf-meta">${
-          rating ? `<span class="shelf-rating">${rating}<span aria-hidden="true">/10</span></span>` : ""
+          rating ? `<span class="shelf-rating">${rating}</span>` : ""
         }${node.tags.length ? `<span class="shelf-tag">#${esc(node.tags[0])}</span>` : ""}</span>
       </span>
     </a>`;

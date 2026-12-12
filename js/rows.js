@@ -1,4 +1,5 @@
 import { TYPE_LABEL, TYPE_MARK } from "./parser.js";
+import { cinemaGroupFor } from "./catalog.js";
 import { projectProgress } from "./store.js";
 import { esc, fmtRelative, truncate } from "./util.js";
 
@@ -37,6 +38,15 @@ export function nodeBadges(node) {
     if (host) badges.push(`<span class="chip">${esc(host)}</span>`);
   }
   if (meta.favorite === true) badges.push(`<span class="chip chip-star" title="Favourite">★</span>`);
+  if (node.type === "movie" || node.type === "series") {
+    if (meta.status) {
+      const group = cinemaGroupFor(meta.status)?.key ?? "";
+      badges.push(
+        `<span class="chip chip-cinema-status" data-group="${esc(group)}">${esc(meta.status)}</span>`,
+      );
+    }
+    if (meta.ratingLabel) badges.push(`<span class="chip">${esc(meta.ratingLabel)}</span>`);
+  }
   return badges.join("");
 }
 

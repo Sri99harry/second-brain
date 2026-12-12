@@ -179,3 +179,69 @@ export function typeForSource(source, tmdbKind) {
   if (source === "link") return "playlist";
   return "thought";
 }
+
+// ── Cinema ──────────────────────────────────────────────────────────────────
+// Films and series carry the vocabulary of the Notion "Pictures" database, so an
+// import writes labels that already exist and nothing has to be remapped later.
+// Node types stay `movie`/`series` (see CINEMA_TYPE_VALUES for the Notion Type
+// property): TMDB auto-fill, posters and the Shelves cards keep working.
+
+export const CINEMA_TYPES = ["movie", "series"];
+
+export function isCinemaType(type) {
+  return CINEMA_TYPES.includes(type);
+}
+
+// The exact Status options of the Notion `Pictures` database, with the three
+// option groups Notion draws them in.
+export const CINEMA_STATUS_GROUPS = [
+  { key: "todo", label: "To-do", statuses: ["Not Found", "Not started"] },
+  {
+    key: "progress",
+    label: "In progress",
+    statuses: ["Waiting for show to Complete", "Waiting for new Season", "Downloaded", "In progress"],
+  },
+  { key: "complete", label: "Complete", statuses: ["Not Gonna Watch it Anymore", "Done"] },
+];
+
+export const CINEMA_STATUS = CINEMA_STATUS_GROUPS.flatMap((group) => group.statuses);
+
+export const CINEMA_STATUS_DEFAULT = "Not started";
+
+export function cinemaGroupFor(status) {
+  return CINEMA_STATUS_GROUPS.find((group) => group.statuses.includes(status)) ?? null;
+}
+
+// The Notion `Type` property values. Stored in `meta.types[]`, not as node types.
+export const CINEMA_TYPE_VALUES = ["Movie", "Web Series", "Mini Series", "Doc Series"];
+
+// The Notion "Movie Data" dashboards, as tabs over one dataset instead of twelve
+// saved views. `statuses` turns a dashboard into a status filter; `groupBy` turns
+// it into the grouped list Notion shows.
+export const CINEMA_TABS = [
+  { key: "all", label: "All" },
+  { key: "watching", label: "Watching now", statuses: CINEMA_STATUS_GROUPS[1].statuses },
+  { key: "todo", label: "Yet to watch", statuses: CINEMA_STATUS_GROUPS[0].statuses },
+  { key: "rewatch", label: "Rewatch", flag: "rewatch" },
+  { key: "directors", label: "Directors", groupBy: "directors" },
+  { key: "actors", label: "Actors", groupBy: "actors" },
+  { key: "adapted", label: "Adapted from", flag: "adaptedFrom" },
+];
+
+// Reader labels for the Pictures properties, in the order they are shown.
+export const CINEMA_META_FIELDS = [
+  { key: "types", label: "Type", list: true },
+  { key: "genres", label: "Genres", list: true },
+  { key: "movieSeries", label: "Movie series" },
+  { key: "runTime", label: "Run time" },
+  { key: "directors", label: "Directors", list: true },
+  { key: "actors", label: "Actors", list: true },
+  { key: "languages", label: "Language", list: true },
+  { key: "whereToWatch", label: "Where to watch", list: true },
+  { key: "rewatch", label: "Rewatch" },
+  { key: "watchedOn", label: "Watched on" },
+  { key: "awards", label: "Awards", list: true },
+  { key: "basedOn", label: "Based on" },
+  { key: "adaptedFrom", label: "Adapted from" },
+  { key: "link", label: "Source link", href: true },
+];

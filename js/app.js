@@ -1,7 +1,7 @@
-import { boot, findByTitle, save, subscribe } from "./store.js";
+import { all, boot, findByTitle, save, subscribe } from "./store.js";
 import { parseRoute, go, setActive } from "./router.js";
 import { TYPES, TYPE_LABEL } from "./parser.js";
-import { isMediaType, PROJECT_STATUS, TASK_PRIORITY } from "./catalog.js";
+import { CINEMA_STATUS, CINEMA_STATUS_DEFAULT, isMediaType, PROJECT_STATUS, TASK_PRIORITY } from "./catalog.js";
 import { startGate } from "./auth-gate.js";
 import { closeMediaSheet, isMediaSheetOpen, openMediaSheet } from "./media-sheet.js";
 import { renderHome } from "./views/home.js";
@@ -10,8 +10,9 @@ import { renderProjects } from "./views/projects.js";
 import { renderTags } from "./views/tags.js";
 import { renderNode } from "./views/node.js";
 import { renderShelves } from "./views/shelves.js";
+import { renderCinema } from "./views/cinema.js";
 import { renderSettings } from "./views/settings.js";
-import { toast, hideToast } from "./util.js";
+import { toast, hideToast, esc } from "./util.js";
 
 const view = document.getElementById("view");
 const layer = document.getElementById("sheet-layer");
@@ -56,7 +57,36 @@ function captureFields(type) {
         <input class="input" id="cap-url" type="url" inputmode="url" maxlength="500" placeholder="https://" />
       </div>`;
   }
+  if (type === "movie" || type === "series") {
+    return `<div class="capture-row">
+        <div class="field">
+          <label class="label" for="cap-status">Status</label>
+          <select class="select" id="cap-status">${CINEMA_STATUS.map(
+            (status) =>
+              `<option value="${status}"${status === CINEMA_STATUS_DEFAULT ? " selected" : ""}>${status}</option>`,
+          ).join("")}</select>
+        </div>
+        <div class="field">
+          <label class="label" for="cap-rating">Rating</label>
+          <input class="input" id="cap-rating" type="text" maxlength="40" list="cap-ratings" placeholder="e.g. Masterpiece" />
+          <datalist id="cap-ratings">${ratingLabels()
+            .map((label) => `<option value="${esc(label)}"></option>`)
+            .join("")}</datalist>
+        </div>
+      </div>`;
+  }
   return "";
+}
+
+// Rating labels already saved, so the sheet suggests the vocabulary in use
+// instead of inventing one: the Notion Rating property is a set of custom labels.
+function ratingLabels() {
+  const seen = new Set();
+  for (const node of all()) {
+    const label = String(node.meta?.ratingLabel ?? "").trim();
+    if (label) seen.add(label);
+  }
+  return [...seen].sort((a, b) => a.localeCompare(b));
 }
 
 function paintCaptureType(type = captureType.value) {
@@ -72,6 +102,9 @@ function readCaptureMeta(type) {
   if (type === "project") return { status: value("cap-status") || "Inbox" };
   if (type === "task") return { priority: value("cap-priority"), dueDate: value("cap-due"), done: false };
   if (type === "resource") return { url: value("cap-url") };
+  if (type === "movie" || type === "series") {
+    return { status: value("cap-status") || CINEMA_STATUS_DEFAULT, ratingLabel: value("cap-rating") };
+  }
   return {};
 }
 
@@ -79,6 +112,7 @@ const routes = {
   home: renderHome,
   search: renderSearch,
   projects: renderProjects,
+  cinema: renderCinema,
   shelves: renderShelves,
   tags: renderTags,
   node: renderNode,
@@ -89,6 +123,7 @@ const titles = {
   home: "Second Brain — Night Index",
   search: "Search — Second Brain",
   projects: "Projects — Second Brain",
+  cinema: "Cinema — Second Brain",
   shelves: "Shelves — Second Brain",
   tags: "Tags — Second Brain",
   node: "Node — Second Brain",
