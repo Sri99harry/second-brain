@@ -63,6 +63,7 @@ function render() {
 
 let lastFocus = null;
 let sheetOpen = false;
+let ignoreSheetClickUntil = 0;
 
 function openSheet() {
   if (sheetOpen) {
@@ -71,6 +72,9 @@ function openSheet() {
   }
   sheetOpen = true;
   lastFocus = document.activeElement;
+  // Touch opens the sheet on pointerup; the click the browser fires afterwards lands
+  // on whatever now sits under the finger, which would hit a sheet control by accident.
+  ignoreSheetClickUntil = Date.now() + 400;
   layer.hidden = false;
   layer.removeAttribute("aria-hidden");
   document.body.style.overflow = "hidden";
@@ -136,6 +140,12 @@ fab.addEventListener("pointerup", (event) => {
 });
 
 document.addEventListener("click", (event) => {
+  if (layer.contains(event.target) && Date.now() < ignoreSheetClickUntil) {
+    ignoreSheetClickUntil = 0;
+    event.preventDefault();
+    return;
+  }
+
   const media = event.target.closest("[data-open-media]");
   if (media) {
     event.preventDefault();
