@@ -407,12 +407,37 @@ export function buildImportPlan({ files, existing = [] }) {
     if (id) known.set(String(id), node.id);
   }
 
-  // A database folder can hold both `<Name> <hex>.csv` and `<Name> <hex>_all.csv`;
-  // the `_all` copy is the full one, so it wins and the other is not counted twice.
+  // A database is a CSV, and Notion often writes two copies of it — `<Name> <hex>.csv`
+  // and `<Name> <hex>_all.csv` — with the row pages in a folder of the same name.
+  // Several databases share the export root, so CSVs are walked one at a time: one
+  // per folder would read only the first database in the root and lose the rest.
+  const folderOf = (path) => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
+  const baseOf = (path) =>
+    stripNotionId(path.split("/").pop()).replace(/\.csv$/i, "").replace(/_all$/i, "").trim();
+  const chosen = new Map();
+  for (const path of texts.keys()) {
+    if (!/\.csv$/i.test(path)) continue;
+    const key = `${folderOf(path)}/${baseOf(path)}`.toLowerCase();
+    const previous = chosen.get(key);
+    if (!previous || (/_all\.csv$/i.test(path) && !/_all\.csv$/i.test(previous))) chosen.set(key, path);
+  }
+
   const databaseFolders = new Map();
-  for (const [folder, paths] of byFolder) {
-    const csvPath = paths.find((path) => /_all\.csv$/i.test(path)) ?? paths.find((path) => /\.csv$/i.test(path));
-    if (!csvPath) continue;
+  const databaseRows = new Set();
+  for (const csvPath of chosen.values()) {
+    const folder = folderOf(csvPath);
+    const base = baseOf(csvPath).toLowerCase();
+    const rowFolders = [...byFolder.keys()].filter(
+      (candidate) =>
+        candidate &&
+        candidate !== folder &&
+        folderOf(candidate) === folder &&
+        stripNotionId(candidate.split("/").pop()).toLowerCase() === base,
+    );
+    const paths = [
+      ...(folder ? (byFolder.get(folder) ?? []) : []),
+      ...rowFolders.flatMap((rowFolder) => byFolder.get(rowFolder) ?? []),
+    ];
 
     const sheet = parseSheet(texts.get(csvPath));
     const resolved = resolveDatabase(csvPath.split("/").pop(), sheet.headers);
@@ -429,6 +454,7 @@ export function buildImportPlan({ files, existing = [] }) {
     }
 
     databaseFolders.set(folder, resolved.type);
+    for (const rowFolder of rowFolders) databaseFolders.set(rowFolder, resolved.type);
     plan.sources.push({
       path: csvPath,
       type: resolved.type,
@@ -441,6 +467,7 @@ export function buildImportPlan({ files, existing = [] }) {
     for (const record of sheet.records) {
       const title = cell(record, "title") || "Untitled";
       const page = takePage(pages, title);
+      if (page) databaseRows.add(page.path);
       const node = recordToNode(record, { title, page, kind: resolved.type });
       node.id = known.get(node.meta.notionId) ?? undefined;
       plan.nodes.push(node);
@@ -456,7 +483,8 @@ export function buildImportPlan({ files, existing = [] }) {
     if (inLookupFolder(path)) continue;
 
     const folder = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
-    if ((byFolder.get(folder) ?? []).some((item) => /\.csv$/i.test(item))) continue;
+    if (databaseRows.has(path)) continue; // the row's own page: the CSV carries its data
+    if (folder && databaseFolders.has(folder)) continue; // a database folder holds only rows
 
     const ancestors = ancestorsOf(path);
     const insideDatabase = ancestors.find((ancestor) => databaseFolders.has(ancestor));
