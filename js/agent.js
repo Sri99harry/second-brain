@@ -13,7 +13,7 @@ import { TYPE_LABEL } from "./parser.js";
 import { isMediaType } from "./catalog.js";
 
 export const REQUIRED_SETTING = "geminiKey";
-export const MODEL = "gemini-2.5-flash";
+export const MODEL = "gemini-3.8-flash";
 export const ENDPOINT = `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`;
 
 export const CONTEXT_LIMIT = 18;
@@ -248,7 +248,7 @@ export const ERROR_COPY = {
     body: "Gemini is throttling this key. Wait a minute and ask again, or use a different key in Settings.",
   },
   "model-missing": {
-    title: "Gemini 2.5 Flash is not available for this key",
+    title: "Gemini 3.8 Flash is not available for this key",
     body: "The key may need the Generative Language API enabled in Google AI Studio. Try another key.",
   },
   blocked: {

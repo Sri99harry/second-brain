@@ -147,7 +147,7 @@ export function renderSettings(view) {
       <section class="card" aria-labelledby="agent-heading">
         <h2 id="agent-heading">Brain Agent</h2>
         <p>
-          The bar on Home sends your question to <code>gemini-2.5-flash</code> through the Gemini REST API, directly
+          The bar on Home sends your question to <code>gemini-3.8-flash</code> through the Gemini REST API, directly
           from this browser. Before it calls out, <code>js/agent.js</code> ranks your saved nodes locally and sends
           only the most relevant ones — title, type, rating, tags and a short snippet — so the request stays small as
           the brain grows.
