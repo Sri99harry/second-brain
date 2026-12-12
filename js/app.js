@@ -1,7 +1,15 @@
 import { all, boot, findByTitle, save, subscribe } from "./store.js";
 import { parseRoute, go, setActive } from "./router.js";
 import { TYPES, TYPE_LABEL } from "./parser.js";
-import { CINEMA_STATUS, CINEMA_STATUS_DEFAULT, isMediaType, PROJECT_STATUS, TASK_PRIORITY } from "./catalog.js";
+import {
+  BOOK_STATUS,
+  BOOK_STATUS_DEFAULT,
+  CINEMA_STATUS,
+  CINEMA_STATUS_DEFAULT,
+  isMediaType,
+  PROJECT_STATUS,
+  TASK_PRIORITY,
+} from "./catalog.js";
 import { startGate } from "./auth-gate.js";
 import { closeMediaSheet, isMediaSheetOpen, openMediaSheet } from "./media-sheet.js";
 import { renderHome } from "./views/home.js";
@@ -11,6 +19,7 @@ import { renderTags } from "./views/tags.js";
 import { renderNode } from "./views/node.js";
 import { renderShelves } from "./views/shelves.js";
 import { renderCinema } from "./views/cinema.js";
+import { renderBooks } from "./views/books.js";
 import { renderSettings } from "./views/settings.js";
 import { toast, hideToast, esc } from "./util.js";
 
@@ -57,6 +66,24 @@ function captureFields(type) {
         <input class="input" id="cap-url" type="url" inputmode="url" maxlength="500" placeholder="https://" />
       </div>`;
   }
+  if (type === "book") {
+    return `<div class="capture-row">
+        <div class="field">
+          <label class="label" for="cap-status">Status</label>
+          <select class="select" id="cap-status">${BOOK_STATUS.map(
+            (status) =>
+              `<option value="${status}"${status === BOOK_STATUS_DEFAULT ? " selected" : ""}>${status}</option>`,
+          ).join("")}</select>
+        </div>
+        <div class="field">
+          <label class="label" for="cap-author">Author</label>
+          <input class="input" id="cap-author" type="text" maxlength="140" list="cap-authors" placeholder="Who wrote it" />
+          <datalist id="cap-authors">${savedValues("author")
+            .map((label) => `<option value="${esc(label)}"></option>`)
+            .join("")}</datalist>
+        </div>
+      </div>`;
+  }
   if (type === "movie" || type === "series") {
     return `<div class="capture-row">
         <div class="field">
@@ -69,7 +96,7 @@ function captureFields(type) {
         <div class="field">
           <label class="label" for="cap-rating">Rating</label>
           <input class="input" id="cap-rating" type="text" maxlength="40" list="cap-ratings" placeholder="e.g. Masterpiece" />
-          <datalist id="cap-ratings">${ratingLabels()
+          <datalist id="cap-ratings">${savedValues("ratingLabel")
             .map((label) => `<option value="${esc(label)}"></option>`)
             .join("")}</datalist>
         </div>
@@ -78,12 +105,12 @@ function captureFields(type) {
   return "";
 }
 
-// Rating labels already saved, so the sheet suggests the vocabulary in use
-// instead of inventing one: the Notion Rating property is a set of custom labels.
-function ratingLabels() {
+// Values already saved under one meta key, so the sheet suggests the vocabulary
+// in use instead of inventing one: Notion's Rating and Author are custom labels.
+function savedValues(key) {
   const seen = new Set();
   for (const node of all()) {
-    const label = String(node.meta?.ratingLabel ?? "").trim();
+    const label = String(node.meta?.[key] ?? "").trim();
     if (label) seen.add(label);
   }
   return [...seen].sort((a, b) => a.localeCompare(b));
@@ -102,6 +129,11 @@ function readCaptureMeta(type) {
   if (type === "project") return { status: value("cap-status") || "Inbox" };
   if (type === "task") return { priority: value("cap-priority"), dueDate: value("cap-due"), done: false };
   if (type === "resource") return { url: value("cap-url") };
+  if (type === "book") {
+    const status = value("cap-status") || BOOK_STATUS_DEFAULT;
+    const author = value("cap-author");
+    return { status, done: status === "Done", ...(author ? { author } : {}) };
+  }
   if (type === "movie" || type === "series") {
     return { status: value("cap-status") || CINEMA_STATUS_DEFAULT, ratingLabel: value("cap-rating") };
   }
@@ -113,6 +145,10 @@ const routes = {
   search: renderSearch,
   projects: renderProjects,
   cinema: renderCinema,
+  books: renderBooks,
+  playlists: renderShelves,
+  // Old Shelves links (including ?kind=playlist) land on Playlists instead of a
+  // redirect, so no hash ever bounces back and forth.
   shelves: renderShelves,
   tags: renderTags,
   node: renderNode,
@@ -124,7 +160,9 @@ const titles = {
   search: "Search — Second Brain",
   projects: "Projects — Second Brain",
   cinema: "Cinema — Second Brain",
-  shelves: "Shelves — Second Brain",
+  books: "Books — Second Brain",
+  playlists: "Playlists — Second Brain",
+  shelves: "Playlists — Second Brain",
   tags: "Tags — Second Brain",
   node: "Node — Second Brain",
   settings: "Settings — Second Brain",

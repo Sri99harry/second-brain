@@ -228,6 +228,57 @@ export const CINEMA_TABS = [
   { key: "adapted", label: "Adapted from", flag: "adaptedFrom" },
 ];
 
+// ── Books ───────────────────────────────────────────────────────────────────
+// The `book` node type carries the Notion "Book World" properties. Open Library
+// still owns cover, author and year; everything else is written by the reader.
+
+export const BOOK_TYPES = ["book"];
+
+export function isBookType(type) {
+  return BOOK_TYPES.includes(type);
+}
+
+// Status groups behind the Book World views (Reading / Yet to Read / Done).
+export const BOOK_STATUS_GROUPS = [
+  { key: "todo", label: "To read", statuses: ["Yet to Read", "Not Found"] },
+  { key: "progress", label: "Reading", statuses: ["Reading", "Paused"] },
+  { key: "complete", label: "Finished", statuses: ["Done", "Dropped"] },
+];
+
+export const BOOK_STATUS = BOOK_STATUS_GROUPS.flatMap((group) => group.statuses);
+
+export const BOOK_STATUS_DEFAULT = "Yet to Read";
+
+export function bookGroupFor(status) {
+  return BOOK_STATUS_GROUPS.find((group) => group.statuses.includes(status)) ?? null;
+}
+
+// The Notion `Type` property of a book, stored in `meta.bookType`.
+export const BOOK_TYPE_VALUES = ["Book", "Novel", "Play", "Novel Series"];
+
+export const BOOK_TABS = [
+  { key: "all", label: "All" },
+  { key: "reading", label: "Reading", statuses: BOOK_STATUS_GROUPS[1].statuses },
+  { key: "todo", label: "Yet to Read", statuses: BOOK_STATUS_GROUPS[0].statuses },
+  { key: "done", label: "Done", statuses: BOOK_STATUS_GROUPS[2].statuses },
+  { key: "authors", label: "Authors", groupBy: "author" },
+  { key: "series", label: "Series", groupBy: "series" },
+  { key: "adapted", label: "Adapted to Cinema", flag: "adaptedMovie" },
+];
+
+// Reader labels for the Book World properties, in the order they are shown.
+export const BOOK_META_FIELDS = [
+  { key: "author", label: "Author" },
+  { key: "bookType", label: "Type" },
+  { key: "genres", label: "Genre", list: true },
+  { key: "languages", label: "Language", list: true },
+  { key: "series", label: "Series" },
+  { key: "firstRead", label: "First read" },
+  { key: "timesRead", label: "Times read" },
+  { key: "adaptedMovie", label: "Adapted to cinema" },
+  { key: "link", label: "Source link", href: true },
+];
+
 // Reader labels for the Pictures properties, in the order they are shown.
 export const CINEMA_META_FIELDS = [
   { key: "types", label: "Type", list: true },

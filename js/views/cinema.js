@@ -253,13 +253,7 @@ export function renderCinema(view, route) {
       </div>
       <button class="btn btn-primary" type="button" data-open-media data-open-media-group="screen">+ Add a film or series</button>
     </div>
-    <p class="lede">Films and series with the Notion Properties, watching status and live progress. Books and playlists stay one tap away.</p>
-
-    <div class="chips" role="group" aria-label="Shelves">
-      <a class="chip is-active" href="#/cinema" aria-current="true">Films &amp; series</a>
-      <a class="chip" href="#/shelves?kind=book">Books</a>
-      <a class="chip" href="#/shelves?kind=playlist">Playlists</a>
-    </div>
+    <p class="lede">Films and series with the Notion Properties, watching status and live progress.</p>
 
     <div class="chips cinema-tabs" role="group" aria-label="Cinema views">${tabs}</div>
     ${filters ? `<div class="cinema-filters">${filters}</div>` : ""}

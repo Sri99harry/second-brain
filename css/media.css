@@ -59,7 +59,7 @@
 .shelf-body {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--s2);
   min-width: 0;
 }
 

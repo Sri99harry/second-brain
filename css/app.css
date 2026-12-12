@@ -277,11 +277,13 @@ button {
   bottom: 0;
   z-index: 30;
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  /* One column per tab, so adding a section never squeezes the labels. */
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
   align-items: center;
-  gap: 2px;
+  gap: 1px;
   height: calc(var(--nav-h) + env(safe-area-inset-bottom));
-  padding: 0 var(--s2) env(safe-area-inset-bottom);
+  padding: 0 var(--s1) env(safe-area-inset-bottom);
   background: color-mix(in srgb, var(--bg) 90%, transparent);
   backdrop-filter: blur(14px);
   border-top: 1px solid var(--border);
@@ -301,6 +303,7 @@ button {
   font-size: 11px;
   font-weight: 550;
   letter-spacing: 0.01em;
+  white-space: nowrap;
   touch-action: manipulation;
   -webkit-tap-highlight-color: transparent;
   transition: color var(--t-fast) var(--ease), background var(--t-fast) var(--ease);
@@ -309,6 +312,19 @@ button {
 .tab svg {
   width: 20px;
   height: 20px;
+}
+
+/* Seven sections on a 390px screen: the label has to give a little. */
+@media (max-width: 480px) {
+  .tab {
+    font-size: 10px;
+    gap: 2px;
+  }
+
+  .tab svg {
+    width: 19px;
+    height: 19px;
+  }
 }
 
 .tab[aria-current="page"] {

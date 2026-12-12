@@ -16,6 +16,13 @@ import {
   wireCinemaEditor,
   wireCinemaPanel,
 } from "./cinema-panel.js";
+import {
+  booksPanel,
+  editorBooksSection,
+  readBooksMeta,
+  wireBooksEditor,
+  wireBooksPanel,
+} from "./books-panel.js";
 import { esc, fmtDateTime, fmtDay, fmtRelative, toast } from "../util.js";
 import { go } from "../router.js";
 import {
@@ -759,6 +766,7 @@ function renderReader(view, node) {
 
       ${mediaPanel(node)}
       ${cinemaPanel(node)}
+      ${booksPanel(node)}
       ${paraPanel(node)}
 
       <section class="panel" aria-labelledby="linked-from-heading">
@@ -814,6 +822,7 @@ function renderReader(view, node) {
 
   wireMediaPanel(view, node);
   wireCinemaPanel(view, node);
+  wireBooksPanel(view, node);
 
   view.querySelector("[data-delete-node]")?.addEventListener("click", () => {
     if (!window.confirm(`Delete “${node.title}”? Links to it from other nodes will show as unlinked mentions.`)) return;
@@ -861,6 +870,7 @@ function renderEditor(view, node) {
       ${editorParaSection(node)}
       ${editorMediaSection(node)}
       ${editorCinemaSection(node)}
+      ${editorBooksSection(node)}
       <div class="editor-actions">
         <button class="btn btn-primary" type="submit">Save changes</button>
         <a class="btn btn-quiet" href="#/node/${esc(node.id)}">Cancel</a>
@@ -975,6 +985,7 @@ function renderEditor(view, node) {
   const readMediaMeta = wireEditorMedia(view, node);
   wireEditorPara(view);
   wireCinemaEditor(view, typeSelect);
+  wireBooksEditor(view, typeSelect);
 
   view.querySelector("#node-editor").addEventListener("submit", (event) => {
     event.preventDefault();
@@ -1002,6 +1013,7 @@ function renderEditor(view, node) {
         ...node.meta,
         ...mediaMeta,
         ...(isCinemaType(nextType) ? readCinemaMeta(view) : {}),
+        ...(nextType === "book" ? readBooksMeta(view) : {}),
         ...readParaMeta(view, nextType),
       },
     });
