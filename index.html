@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="is-locked">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
@@ -18,7 +18,8 @@
     <link rel="stylesheet" href="css/tokens.css" />
     <link rel="stylesheet" href="css/app.css" />
     <link rel="stylesheet" href="css/media.css" />
-    <meta name="sb-build" content="day-2-2026-12-12" />
+    <link rel="stylesheet" href="css/lock.css" />
+    <meta name="sb-build" content="day-3-2026-12-12" />
   </head>
   <body>
     <a class="skip" href="#view">Skip to content</a>
@@ -54,7 +55,7 @@
         </nav>
 
         <div class="rail-foot">
-          <p><strong>Day one.</strong> Everything on this device, exportable as JSON.</p>
+          <p><strong>Day three.</strong> Your phone and laptop read the same index; the device keeps a copy for when you are offline.</p>
         </div>
       </aside>
 
@@ -156,7 +157,48 @@
       </div>
     </div>
 
+    <div class="lock" id="lock" role="dialog" aria-modal="true" aria-labelledby="lock-title">
+      <section class="lock-card">
+        <span class="lock-mark" aria-hidden="true">◍</span>
+        <h1 class="lock-title" id="lock-title">Second Brain</h1>
+        <p class="lock-sub" id="lock-sub">Private index. One Google account opens it.</p>
+
+        <form class="lock-setup" id="lock-setup" hidden novalidate>
+          <label class="lock-label" for="lock-key">Firebase web API key</label>
+          <input
+            class="lock-input"
+            id="lock-key"
+            name="key"
+            type="text"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="AIza…"
+          />
+          <button class="btn btn-primary" type="submit">Save key on this device</button>
+          <p class="lock-note">One-time, this browser only. The key is not stored in the public repo.</p>
+        </form>
+
+        <button class="btn btn-primary lock-google" id="lock-signin" type="button" hidden>
+          Sign in with Google
+        </button>
+        <button class="btn lock-google" id="lock-retry" type="button" hidden>Try another account</button>
+        <p class="lock-note" id="lock-note" role="status" aria-live="polite">Loading the private front door…</p>
+      </section>
+    </div>
+
     <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+    <script>
+      // If the Firebase modules never arrive, say so instead of spinning forever.
+      setTimeout(function () {
+        if (!window.__sbGate) {
+          var note = document.getElementById("lock-note");
+          if (note)
+            note.textContent =
+              "Could not load the sign-in library. Check the connection, then reload — it comes from Google's CDN.";
+        }
+      }, 10000);
+    </script>
 
     <script type="module" src="js/app.js"></script>
   </body>

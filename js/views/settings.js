@@ -1,4 +1,16 @@
 import { clearAll, exportData, getSettings, importData, setSettings, stats, storageStatus } from "../store.js";
+import { hasFirebaseKey } from "../firebase-config.js";
+import { syncEmail, syncStatus } from "../sync.js";
+import { auth, signOut } from "../firebase.js";
+
+const SYNC_LABEL = {
+  idle: "Not syncing",
+  connecting: "Connecting…",
+  syncing: "Syncing…",
+  synced: "Synced",
+  offline: "Offline — saved here",
+  error: "Sync needs attention",
+};
 import { errorBanner } from "../rows.js";
 import { esc, toast } from "../util.js";
 
@@ -86,12 +98,35 @@ export function renderSettings(view) {
         <p class="hint" id="backup-status">${counts.nodes} nodes ready to export.</p>
       </section>
 
+      <section class="card" aria-labelledby="sync-heading">
+        <h2 id="sync-heading">Private lock &amp; sync</h2>
+        <p>
+          Signed in as <strong>${esc(syncEmail() || "your Google account")}</strong>. Only that address opens this
+          index — the Firestore rule checks it on every read and write, not just here in the browser.
+        </p>
+        <div class="row" style="justify-content: space-between">
+          <span class="sync-pill" id="sync-pill" data-state="${esc(syncStatus())}">
+            ${esc(SYNC_LABEL[syncStatus()] ?? "Not syncing")}
+          </span>
+          <button class="btn btn-quiet btn-sm" type="button" id="sign-out">Sign out</button>
+        </div>
+        <p class="hint">
+          Notes live in <code>users/&lt;uid&gt;/nodes</code> in Firestore and are mirrored in this browser, so the phone
+          and the laptop read the same index. A capture made offline waits in IndexedDB and uploads itself.
+        </p>
+        <hr class="divider" />
+        <p class="hint">
+          Firebase key on this device: <code>${hasFirebaseKey ? "saved" : "missing"}</code>. The Gemini and TMDB keys
+          above stay in this browser only — notes sync, credentials do not.
+        </p>
+      </section>
+
       <section class="card" aria-labelledby="storage-heading">
         <h2 id="storage-heading">Storage</h2>
         <p>
-          This build keeps everything in this browser on this device: <code>localStorage</code>, key
-          <code>sb:v1:nodes</code>. Nothing is uploaded, so a backup file is the only copy that survives clearing
-          browser data.
+          This device keeps a full copy in <code>localStorage</code>, key <code>sb:v1:nodes</code>, so the app opens
+          and captures without a connection. Firestore holds the copy both devices read; a backup file is still the
+          copy that survives deleting everything.
         </p>
         <div class="row">
           <span class="meta-text">${counts.nodes} nodes · ${counts.links} links · ${counts.tags} tags</span>
@@ -193,9 +228,28 @@ export function renderSettings(view) {
   });
 
   view.querySelector("#wipe-all").addEventListener("click", () => {
-    if (!window.confirm(`Delete all ${counts.nodes} nodes from this device?`)) return;
+    if (!window.confirm(`Delete all ${counts.nodes} nodes from this device and from Firestore?`)) return;
     clearAll();
     renderSettings(view);
     toast("All nodes deleted");
   });
+
+  view.querySelector("#sign-out")?.addEventListener("click", async () => {
+    const button = view.querySelector("#sign-out");
+    if (button) button.disabled = true;
+    try {
+      await signOut(auth);
+    } catch {
+      /* the reload below still locks the screen */
+    }
+    location.reload();
+  });
 }
+
+window.addEventListener("sb:sync", () => {
+  const pill = document.getElementById("sync-pill");
+  if (!pill) return;
+  const state = syncStatus();
+  pill.dataset.state = state;
+  pill.textContent = SYNC_LABEL[state] ?? "Not syncing";
+});

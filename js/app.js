@@ -2,6 +2,7 @@ import { boot, findByTitle, save, subscribe } from "./store.js";
 import { parseRoute, go, setActive } from "./router.js";
 import { TYPES, TYPE_LABEL } from "./parser.js";
 import { isMediaType } from "./catalog.js";
+import { startGate } from "./auth-gate.js";
 import { closeMediaSheet, isMediaSheetOpen, openMediaSheet } from "./media-sheet.js";
 import { renderHome } from "./views/home.js";
 import { renderSearch } from "./views/search.js";
@@ -240,13 +241,19 @@ window.addEventListener("hashchange", () => {
   render();
 });
 
-boot();
-if (layer.hidden === false && !sheetOpen) {
-  layer.hidden = true;
-  document.body.style.overflow = "";
-}
-booted = true;
-render();
+booted = false;
+
+startGate({
+  onSignedIn: () => {
+    boot();
+    if (layer.hidden === false && !sheetOpen) {
+      layer.hidden = true;
+      document.body.style.overflow = "";
+    }
+    booted = true;
+    render();
+  },
+});
 
 if ("serviceWorker" in navigator && location.protocol === "https:") {
   window.addEventListener("load", () => {

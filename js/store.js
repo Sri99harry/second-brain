@@ -5,6 +5,7 @@ import { titleKey } from "./util.js";
 const NODES_KEY = "sb:v1:nodes";
 const SETTINGS_KEY = "sb:v1:settings";
 const SEEDED_KEY = "sb:v1:seeded";
+const DELETED_KEY = "sb:v1:deleted";
 
 const DEFAULT_SETTINGS = {
   geminiKey: "",
@@ -16,6 +17,27 @@ let nodes = [];
 let settings = { ...DEFAULT_SETTINGS };
 let storageState = "ok";
 const subscribers = new Set();
+
+// Ids deleted on this device that the cloud may still hold. They are kept until
+// Firestore confirms the delete, so an offline delete is not re-added by the
+// next snapshot.
+const tombstones = new Set((readJSON(DELETED_KEY, []) || []).filter((id) => typeof id === "string"));
+
+function persistTombstones() {
+  try {
+    localStorage.setItem(DELETED_KEY, JSON.stringify([...tombstones]));
+  } catch {
+    storageState = "error";
+  }
+}
+
+export function pendingDeletes() {
+  return [...tombstones];
+}
+
+export function dropTombstone(id) {
+  if (tombstones.delete(id)) persistTombstones();
+}
 
 export function subscribe(fn) {
   subscribers.add(fn);
@@ -145,6 +167,7 @@ export function save(input) {
   if (index >= 0) nodes[index] = base;
   else nodes.unshift(base);
 
+  if (tombstones.delete(base.id)) persistTombstones();
   persistNodes();
   emit();
   return base;
@@ -154,9 +177,45 @@ export function remove(id) {
   const before = nodes.length;
   nodes = nodes.filter((node) => node.id !== id);
   if (nodes.length !== before) {
+    tombstones.add(id);
+    persistTombstones();
     persistNodes();
     emit();
   }
+}
+
+// Apply documents that came from Firestore. The newer updatedAt wins on both
+// sides, and a soft-deleted document removes the node here too — otherwise the
+// next snapshot would bring back something deleted on the other device.
+export function applyRemote(list) {
+  let changed = false;
+  for (const raw of Array.isArray(list) ? list : []) {
+    const id = String(raw?.id ?? "");
+    if (!id) continue;
+    if (raw.deleted) {
+      const before = nodes.length;
+      nodes = nodes.filter((node) => node.id !== id);
+      if (nodes.length !== before) changed = true;
+      continue;
+    }
+    // Deleted here but the delete has not reached Firestore yet: a snapshot from
+    // before that delete must not put the node back on screen.
+    if (tombstones.has(id)) continue;
+    const incoming = normalise(raw);
+    const index = nodes.findIndex((node) => node.id === incoming.id);
+    if (index < 0) {
+      nodes.push(incoming);
+      changed = true;
+    } else if (new Date(incoming.updatedAt) > new Date(nodes[index].updatedAt)) {
+      nodes[index] = incoming;
+      changed = true;
+    }
+  }
+  if (!changed) return false;
+  reindexAll();
+  persistNodes();
+  emit();
+  return true;
 }
 
 export function backlinksOf(node) {
@@ -241,7 +300,11 @@ export function importData(payload, { mode = "replace" } = {}) {
   const clean = incoming.map(normalise);
 
   if (mode === "replace") {
+    for (const gone of nodes) {
+      if (!clean.some((node) => node.id === gone.id)) tombstones.add(gone.id);
+    }
     nodes = clean;
+    persistTombstones();
   } else {
     const byId = new Map(nodes.map((node) => [node.id, node]));
     for (const node of clean) {
@@ -266,7 +329,9 @@ export function importData(payload, { mode = "replace" } = {}) {
 }
 
 export function clearAll() {
+  for (const node of nodes) tombstones.add(node.id);
   nodes = [];
+  persistTombstones();
   persistNodes();
   try {
     localStorage.setItem(SEEDED_KEY, "1");

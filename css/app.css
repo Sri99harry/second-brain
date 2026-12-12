@@ -1686,3 +1686,78 @@ button {
     border-color: var(--border-strong);
   }
 }
+
+/* Sync state, on the account card in Settings */
+.sync-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-2);
+  font-size: var(--fs-1);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.sync-pill::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--muted-2);
+}
+
+.sync-pill[data-state="synced"] {
+  color: var(--accent);
+  border-color: var(--accent-soft);
+  background: var(--accent-soft);
+}
+
+.sync-pill[data-state="synced"]::before {
+  background: var(--accent);
+}
+
+.sync-pill[data-state="syncing"]::before,
+.sync-pill[data-state="connecting"]::before {
+  background: var(--ok);
+  animation: sync-pulse 1.4s var(--ease) infinite;
+}
+
+.sync-pill[data-state="offline"] {
+  color: var(--text);
+}
+
+.sync-pill[data-state="offline"]::before {
+  background: var(--muted);
+}
+
+.sync-pill[data-state="error"] {
+  color: var(--danger);
+  border-color: var(--danger-soft);
+  background: var(--danger-soft);
+}
+
+.sync-pill[data-state="error"]::before {
+  background: var(--danger);
+}
+
+@keyframes sync-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sync-pill::before {
+    animation: none;
+  }
+}

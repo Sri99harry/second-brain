@@ -1,4 +1,4 @@
-const CACHE = "second-brain-v7";
+const CACHE = "second-brain-v8";
 
 const PRECACHE = [
   "./",
@@ -6,6 +6,7 @@ const PRECACHE = [
   "./css/tokens.css",
   "./css/app.css",
   "./css/media.css",
+  "./css/lock.css",
   "./js/app.js",
   "./js/store.js",
   "./js/parser.js",
@@ -17,6 +18,11 @@ const PRECACHE = [
   "./js/media.js",
   "./js/media-sheet.js",
   "./js/catalog.js",
+  "./js/firebase-config.js",
+  "./js/firebase.js",
+  "./js/sync-core.js",
+  "./js/sync.js",
+  "./js/auth-gate.js",
   "./js/views/home.js",
   "./js/views/search.js",
   "./js/views/shelves.js",
@@ -49,11 +55,32 @@ self.addEventListener("activate", (event) => {
   );
 });
 
+// The Firebase modules are pinned by version, so they are safe to keep forever:
+// caching them is what lets a signed-in device open the app with no connection.
+const FIREBASE_CDN = /^https:\/\/www\.gstatic\.com\/firebasejs\/13\.4\.0\//;
+
 self.addEventListener("fetch", (event) => {
   const request = event.request;
   if (request.method !== "GET") return;
 
   const url = new URL(request.url);
+
+  if (FIREBASE_CDN.test(url.href)) {
+    event.respondWith(
+      caches.open(CACHE).then((cache) =>
+        cache.match(request).then(
+          (hit) =>
+            hit ||
+            fetch(request).then((response) => {
+              if (response.ok) cache.put(request, response.clone()).catch(() => {});
+              return response;
+            }),
+        ),
+      ),
+    );
+    return;
+  }
+
   if (url.origin !== self.location.origin) return;
 
   const fresh = new Request(request.url, {
