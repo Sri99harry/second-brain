@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
+    <title>Cinema test fixture — Second Brain</title>
+    <link rel="stylesheet" href="css/tokens.css" />
+    <link rel="stylesheet" href="css/app.css" />
+    <link rel="stylesheet" href="css/media.css" />
+    <style>
+      body { margin: 0; background: var(--bg); }
+      .probe-banner {
+        margin: 0;
+        padding: 8px var(--s4);
+        background: var(--surface-2);
+        border-bottom: 1px solid var(--border);
+        color: var(--muted);
+        font-family: var(--font-mono);
+        font-size: 12px;
+      }
+      .view { padding: var(--s5) var(--s4) calc(var(--s6) * 2); }
+    </style>
+  </head>
+  <body>
+    <p class="probe-banner">Test fixture · 10 sample titles · your own shelf is put back when you leave this page</p>
+    <main class="app"><div class="view view-wide" id="view"></div></main>
+    <script type="module">
+      // Draws the real Cinema view from the app's own modules against a fixed
+      // 10-title shelf, so the browser checks are repeatable. The visitor's own
+      // nodes are held in a backup key while this page is open and restored on
+      // the way out; if a session ends without restoring, the next load of this
+      // page puts them back before seeding again.
+      const NODES_KEY = "sb:v1:nodes";
+      const SEEDED_KEY = "sb:v1:seeded";
+      const BACKUP_KEY = "sb:v1:probe-backup";
+
+      const restore = () => {
+        const backup = localStorage.getItem(BACKUP_KEY);
+        if (backup === null) return;
+        const parsed = JSON.parse(backup);
+        if (parsed.nodes === null) localStorage.removeItem(NODES_KEY);
+        else localStorage.setItem(NODES_KEY, parsed.nodes);
+        if (parsed.seeded === null) localStorage.removeItem(SEEDED_KEY);
+        else localStorage.setItem(SEEDED_KEY, parsed.seeded);
+        localStorage.removeItem(BACKUP_KEY);
+      };
+
+      restore();
+      localStorage.setItem(
+        BACKUP_KEY,
+        JSON.stringify({ nodes: localStorage.getItem(NODES_KEY), seeded: localStorage.getItem(SEEDED_KEY) }),
+      );
+
+      const at = (day) => `2026-12-${String(day).padStart(2, "0")}T10:00:00.000Z`;
+      const film = (id, title, type, meta, day) => ({
+        id, title, type, content: "", createdAt: at(day), updatedAt: at(day),
+        tags: [], links: [], meta,
+      });
+
+      const nodes = [
+        film("c1", "Nightcrawler", "movie", { status: "Completed", types: ["Movie"], genres: ["Thriller", "Drama"], languages: ["English"], year: 2014, directors: ["Dan Gilroy"], actors: ["Jake Gyllenhaal"], ratingLabel: "8/10" }, 1),
+        film("c2", "The Long Night", "series", { status: "Completed", types: ["TV Series"], genres: ["Drama", "Horror"], languages: ["English"], year: 2020, directors: [], actors: [] }, 2),
+        film("c3", "Night on Earth", "series", { status: "Completed", types: ["Docuseries"], genres: ["Documentary"], languages: ["English"], year: 1991, directors: ["Jim Jarmusch"], actors: [] }, 3),
+        film("c4", "Vedam", "movie", { status: "Completed", types: ["Movie"], genres: ["Drama"], languages: ["Telugu"], year: 2010, directors: ["Krish"], actors: ["Allu Arjun"], ratingLabel: "9/10" }, 4),
+        film("c5", "Aranyaka", "movie", { status: "Completed", types: ["Movie"], genres: ["Drama"], languages: ["Telugu"], year: 2022, directors: [], actors: [] }, 5),
+        film("c6", "Panchayat", "series", { status: "Watching now", types: ["TV Series"], genres: ["Comedy"], languages: ["Hindi"], year: 2020, directors: [], actors: [] }, 6),
+        film("c7", "Heeramandi", "series", { status: "On Hold", types: ["TV Series"], genres: ["Drama"], languages: ["Hindi"], year: 2024, directors: [], actors: [] }, 7),
+        film("c8", "The Killer", "movie", { status: "Not started", types: ["Movie"], genres: ["Thriller"], languages: ["English"], year: 2024, directors: ["David Fincher"], actors: [] }, 8),
+        film("c9", "Chitha", "movie", { status: "Dropped", types: ["Movie"], genres: ["Comedy"], languages: ["Telugu"], year: 2023, directors: [], actors: [] }, 9),
+        film("c10", "Rome", "series", { status: "Done", types: ["TV Series"], genres: ["Drama"], languages: ["English"], year: 2005, directors: [], actors: [], rewatch: "Yes" }, 10),
+      ];
+
+      localStorage.setItem(NODES_KEY, JSON.stringify(nodes));
+      localStorage.setItem(SEEDED_KEY, "1");
+      window.addEventListener("pagehide", restore);
+      window.addEventListener("beforeunload", restore);
+
+      const { boot } = await import("./js/store.js");
+      const { renderCinema } = await import("./js/views/cinema.js");
+      const { parseRoute } = await import("./js/router.js");
+      boot();
+
+      const view = document.getElementById("view");
+      const draw = () => renderCinema(view, parseRoute());
+      window.addEventListener("hashchange", draw);
+      draw();
+
+      function overlaps() {
+        const all = [...document.querySelectorAll("body *")].filter((el) => {
+          if (el.id === "geom" || el.id === "geom-detail") return false;
+          if (el.closest("[hidden]")) return false;
+          const rect = el.getBoundingClientRect();
+          return rect.width > 1 && rect.height > 1;
+        });
+        const rects = all.map((el) => [el, el.getBoundingClientRect()]);
+        const hits = [];
+        for (let i = 0; i < rects.length; i += 1) {
+          for (let j = i + 1; j < rects.length; j += 1) {
+            const [a, ra] = rects[i];
+            const [b, rb] = rects[j];
+            if (a.contains(b) || b.contains(a)) continue;
+            const w = Math.min(ra.right, rb.right) - Math.max(ra.left, rb.left);
+            const h = Math.min(ra.bottom, rb.bottom) - Math.max(ra.top, rb.top);
+            if (w > 2 && h > 2) hits.push(`${a.id || a.className || a.tagName} / ${b.id || b.className || b.tagName}`);
+          }
+        }
+        return hits;
+      }
+
+      const report = document.createElement("p");
+      report.id = "geom";
+      const detail = document.createElement("p");
+      detail.id = "geom-detail";
+      document.body.append(report, detail);
+      const measure = () => {
+        const list = overlaps();
+        const width = document.documentElement.scrollWidth;
+        report.textContent = list.length || width > window.innerWidth + 1 ? "GEOM BAD" : "GEOM OK";
+        detail.textContent = `GEOM detail n=${list.length} width=${width}/${window.innerWidth} ${list.slice(0, 3).join(" | ")}`;
+      };
+      measure();
+      setInterval(measure, 250);
+    </script>
+  </body>
+</html>
