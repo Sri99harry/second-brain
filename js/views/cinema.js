@@ -143,16 +143,19 @@ function adaptedList(list, empty) {
   return `<div class="list">${list
     .map((node) => {
       const title = adaptedTitle(node);
-      return `<a class="node-row" href="#/node/${esc(node.id)}">
+      // The row holds two links (the title and the book), so it cannot itself be
+      // an <a>: nested anchors are invalid and the browser hoists the inner one
+      // out of the row. The title link is stretched over the row instead.
+      return `<div class="node-row node-row-link">
           <span class="type-mark" data-type="${esc(node.type)}" aria-hidden="true">${TYPE_MARK[node.type]}</span>
           <span class="node-main">
-            <span class="node-title">${esc(node.title)}</span>
-            <span class="node-snippet">Adapted from ${adaptedLink(title)}${
+            <a class="node-title" href="#/node/${esc(node.id)}">${esc(node.title)}</a>
+            <span class="node-adapt">Adapted from ${adaptedLink(title)}${
               node.meta?.movieSeries ? ` · ${esc(node.meta.movieSeries)}` : ""
             }</span>
           </span>
           <span class="node-right">${statusChip(node)}</span>
-        </a>`;
+        </div>`;
     })
     .join("")}</div>`;
 }

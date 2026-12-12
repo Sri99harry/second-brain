@@ -1151,6 +1151,40 @@ button {
   overflow-wrap: anywhere;
 }
 
+a.node-title {
+  text-decoration: none;
+}
+
+/* A row with a second link in it (Cinema's "Adapted from") cannot be an <a>
+   itself, so the title link is stretched over the row and the inner link is
+   lifted above it. */
+.node-row-link {
+  position: relative;
+}
+
+.node-row-link .node-title::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.node-row-link .node-adapt a {
+  position: relative;
+  z-index: 1;
+}
+
+/* The adapted line holds a link, so it cannot use .node-snippet: that is a
+   -webkit-box line clamp, which blockifies an inline <a> child and drops it
+   out of the clamped box. */
+.node-adapt {
+  display: block;
+  color: var(--muted-2);
+  font-size: var(--fs-1);
+  line-height: 1.5;
+  margin-top: 2px;
+  overflow-wrap: anywhere;
+}
+
 .node-snippet {
   display: block;
   color: var(--muted-2);
