@@ -798,3 +798,319 @@
 .cinema-editor > .field {
   margin-bottom: var(--s3);
 }
+
+/* ---------- cinema: type badge, directory, TMDB ---------- */
+
+/* The Notion Type on every poster: Movie, Web Series, Mini Series, … */
+.type-badge {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  max-width: calc(100% - 16px);
+  min-height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(94, 234, 212, 0.4);
+  background: rgba(11, 14, 20, 0.86);
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+}
+
+.chip.chip-type {
+  border-color: rgba(94, 234, 212, 0.38);
+  background: rgba(94, 234, 212, 0.1);
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  min-height: 28px;
+}
+
+/* Types / Genres / Languages / Ratings: one tile per saved value, with its count. */
+.dir-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+  gap: var(--s3);
+  margin-top: var(--s4);
+}
+
+.dir-tile {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--s3);
+  min-height: 56px;
+  padding: var(--s3) var(--s4);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  color: var(--text);
+  text-decoration: none;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    border-color var(--t-fast) var(--ease),
+    background var(--t-fast) var(--ease),
+    transform var(--t-fast) var(--ease);
+}
+
+.dir-name {
+  font-size: var(--fs-2);
+  font-weight: 600;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.dir-count {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: var(--fs-1);
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+}
+
+@media (hover: hover) {
+  .dir-tile:hover {
+    border-color: rgba(94, 234, 212, 0.45);
+    background: var(--surface-2);
+  }
+}
+
+.dir-tile:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.dir-tile:active {
+  transform: scale(0.99);
+}
+
+/* The TMDB auto-fill card, drawn whole in Settings and slim in Cinema. */
+.tmdb-fill .fill-brand {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+  margin-left: 6px;
+}
+
+.tmdb-fill[data-compact="1"] .panel-head h2 {
+  font-size: var(--fs-3);
+  margin: 0;
+}
+
+.fill-progress {
+  display: grid;
+  gap: var(--s2);
+  margin-top: var(--s2);
+}
+
+.fill-count {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.fill-bar {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  overflow: hidden;
+}
+
+.fill-bar span {
+  display: block;
+  height: 100%;
+  width: var(--p, 0%);
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width var(--t-med) var(--ease);
+}
+
+.fill-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+  margin-top: var(--s3);
+}
+
+.fill-pending {
+  margin: 0;
+}
+
+.fill-current {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fill-unmatched {
+  margin-top: var(--s3);
+}
+
+.fill-unmatched summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: var(--fs-1);
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+}
+
+.fill-unmatched ul {
+  margin: var(--s2) 0 0;
+  padding-left: var(--s4);
+  color: var(--muted);
+  font-size: var(--fs-1);
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.hint[data-kind="error"] {
+  color: var(--danger, #fda4af);
+}
+
+/* Single-title match: search TMDB, pick the exact film or series. */
+.tmdb-match {
+  margin-top: var(--s4);
+  padding-top: var(--s3);
+  border-top: 1px solid var(--border);
+}
+
+.tmdb-match .panel-head h3 {
+  margin: 0;
+  font-size: var(--fs-3);
+}
+
+.tmdb-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+  margin-top: var(--s2);
+}
+
+.tmdb-search {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--s2);
+  margin-top: var(--s3);
+}
+
+.tmdb-results {
+  display: grid;
+  gap: var(--s2);
+  margin-top: var(--s3);
+}
+
+.tmdb-result {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr);
+  align-items: center;
+  gap: var(--s3);
+  min-height: 56px;
+  padding: var(--s2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    border-color var(--t-fast) var(--ease),
+    background var(--t-fast) var(--ease);
+}
+
+.tmdb-result img {
+  width: 40px;
+  height: 60px;
+  object-fit: cover;
+  border-radius: 6px;
+  background: var(--surface-3);
+}
+
+.tmdb-noart {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 60px;
+  border-radius: 6px;
+  background: var(--surface-3);
+  color: var(--muted-2);
+}
+
+.tmdb-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.tmdb-title {
+  font-weight: 600;
+  font-size: var(--fs-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tmdb-sub {
+  color: var(--muted);
+  font-size: var(--fs-1);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (hover: hover) {
+  .tmdb-result:hover {
+    border-color: rgba(94, 234, 212, 0.45);
+    background: var(--surface-3);
+  }
+}
+
+.tmdb-result:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.tmdb-result[disabled] {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+.tmdb-editor-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+  margin-bottom: var(--s3);
+}
+
+.tmdb-editor-row .hint {
+  margin: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dir-tile,
+  .tmdb-result,
+  .fill-bar span {
+    transition: none;
+  }
+  .dir-tile:active {
+    transform: none;
+  }
+}

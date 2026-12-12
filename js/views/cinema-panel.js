@@ -8,6 +8,8 @@ import {
   isCinemaType,
 } from "../catalog.js";
 import { esc, fmtDay, toast } from "../util.js";
+import { MediaError, hasTmdbKey, searchTmdbAny, tmdbDetailFull } from "../media.js";
+import { patchFor, pickMatch } from "../tmdb-bulk.js";
 
 // Films and series carry the Notion "Pictures" properties. The reader and the
 // editor share one list of fields (CINEMA_META_FIELDS) and the same Status
@@ -80,10 +82,39 @@ function renderValue(field, meta) {
   return esc(raw);
 }
 
+// One title at a time, for the remakes and regional titles the bulk matcher
+// rightly refuses to guess: search TMDB and pick the exact film or series.
+function tmdbState(meta) {
+  if (!meta.tmdbId) return "No TMDB match";
+  return `${meta.mediaType === "tv" ? "Series" : "Movie"} · TMDB #${meta.tmdbId}`;
+}
+
+function tmdbMatchBlock(node) {
+  const meta = node.meta ?? {};
+  return `<div class="tmdb-match" data-tmdb-match>
+      <div class="panel-head">
+        <h3>TMDB match</h3>
+        <span class="hint" data-tmdb-state>${esc(tmdbState(meta))}</span>
+      </div>
+      <p class="hint" data-tmdb-note>Fills only what is empty. A remake or a regional title needs the right pick by hand.</p>
+      <div class="tmdb-actions">
+        <button class="btn btn-quiet btn-sm" type="button" data-tmdb-auto>Fetch / fix TMDB match</button>
+        <button class="btn btn-quiet btn-sm" type="button" data-tmdb-open aria-expanded="false">Search manually</button>
+      </div>
+      <div class="tmdb-search" data-tmdb-search hidden>
+        <label class="sr-only" for="tmdb-query">Search TMDB</label>
+        <input class="input" id="tmdb-query" type="search" autocomplete="off" value="${esc(node.title)}" />
+        <button class="btn btn-primary btn-sm" type="button" data-tmdb-run>Search</button>
+      </div>
+      <div class="tmdb-results" data-tmdb-results></div>
+    </div>`;
+}
+
 export function cinemaPanel(node) {
   if (!isCinemaType(node.type)) return "";
   const meta = node.meta ?? {};
   const status = CINEMA_STATUS.includes(meta.status) ? meta.status : CINEMA_STATUS_DEFAULT;
+  const type = (meta.types ?? []).map((value) => text(value)).find(Boolean) ?? (node.type === "series" ? "Series" : "Movie");
   const rows = CINEMA_META_FIELDS.map((field) => {
     const html = renderValue(field, meta);
     return html ? `<div class="cinema-fact"><dt>${esc(field.label)}</dt><dd>${html}</dd></div>` : "";
@@ -94,6 +125,7 @@ export function cinemaPanel(node) {
   return `<section class="panel cinema-panel" aria-labelledby="cinema-heading">
       <div class="panel-head">
         <h2 id="cinema-heading">Cinema</h2>
+        <span class="chip chip-type">${esc(type)}</span>
         <span class="chip chip-cinema-status" data-group="${esc(groupKey(status))}" data-cinema-badge>${esc(status)}</span>
       </div>
       <div class="cinema-controls">
@@ -115,11 +147,128 @@ export function cinemaPanel(node) {
           ? ""
           : `<p class="hint">Type, language, where to watch, awards and an adapted-from book are added from Edit — the Notion properties are all kept.</p>`
       }
+      ${tmdbMatchBlock(node)}
     </section>`;
+}
+
+function resultRow(item, index) {
+  return `<button class="tmdb-result" type="button" data-tmdb-pick="${index}">
+      ${
+        item.thumb
+          ? `<img src="${esc(item.thumb)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" />`
+          : `<span class="tmdb-noart" aria-hidden="true">◎</span>`
+      }
+      <span class="tmdb-copy">
+        <span class="tmdb-title">${esc(item.title)}</span>
+        <span class="tmdb-sub">${esc([item.year, item.typeLabel].filter(Boolean).join(" · "))}</span>
+      </span>
+    </button>`;
+}
+
+function wireTmdbMatch(view, node) {
+  const block = view.querySelector("[data-tmdb-match]");
+  if (!block) return;
+  const stateEl = block.querySelector("[data-tmdb-state]");
+  const noteEl = block.querySelector("[data-tmdb-note]");
+  const searchBox = block.querySelector("[data-tmdb-search]");
+  const queryEl = block.querySelector("#tmdb-query");
+  const resultsEl = block.querySelector("[data-tmdb-results]");
+  const autoButton = block.querySelector("[data-tmdb-auto]");
+  const openButton = block.querySelector("[data-tmdb-open]");
+  let results = [];
+
+  const note = (message, kind = "") => {
+    noteEl.textContent = message;
+    if (kind) noteEl.dataset.kind = kind;
+    else delete noteEl.dataset.kind;
+  };
+
+  const applyPick = async (pick, { replace }) => {
+    note(`Fetching ${pick.title}…`);
+    const details = await tmdbDetailFull(pick);
+    save(patchFor(node, details, { replace }));
+    // The node re-renders from the save; the reader shows the filled details.
+    toast(`TMDB: ${details.title}`);
+  };
+
+  const run = async (fn) => {
+    if (!hasTmdbKey()) {
+      note("Add a TMDB key in Settings first — nothing is sent anywhere else.", "error");
+      return;
+    }
+    try {
+      await fn();
+    } catch (error) {
+      note(
+        error instanceof MediaError || error?.kind
+          ? error.message
+          : "TMDB could not be reached. Check the connection and try again.",
+        "error",
+      );
+    }
+  };
+
+  autoButton?.addEventListener("click", () =>
+    run(async () => {
+      autoButton.disabled = true;
+      note(`Searching TMDB for “${node.title}”…`);
+      try {
+        const found = await searchTmdbAny(node.title);
+        const match = pickMatch(found, node);
+        if (!match) {
+          note("No confident match. Use Search manually and pick the exact title.", "error");
+          return;
+        }
+        // An existing match is a correction, so its TMDB fields are replaced.
+        await applyPick(match, { replace: Boolean(node.meta?.tmdbId) });
+      } finally {
+        autoButton.disabled = false;
+      }
+    }),
+  );
+
+  openButton?.addEventListener("click", () => {
+    const open = searchBox.hidden;
+    searchBox.hidden = !open;
+    openButton.setAttribute("aria-expanded", String(open));
+    if (open) queryEl?.focus();
+  });
+
+  const searchNow = () =>
+    run(async () => {
+      const query = queryEl?.value.trim() || node.title;
+      note(`Searching TMDB for “${query}”…`);
+      resultsEl.innerHTML = "";
+      results = await searchTmdbAny(query);
+      resultsEl.innerHTML = results.length
+        ? results.map(resultRow).join("")
+        : `<p class="hint">TMDB found nothing for “${esc(query)}”. Try the original title.</p>`;
+      if (results.length) note("Pick the exact film or series.");
+    });
+
+  block.querySelector("[data-tmdb-run]")?.addEventListener("click", searchNow);
+  queryEl?.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      searchNow();
+    }
+  });
+
+  resultsEl?.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-tmdb-pick]");
+    if (!button) return;
+    const pick = results[Number(button.dataset.tmdbPick)];
+    if (!pick) return;
+    button.disabled = true;
+    run(() => applyPick(pick, { replace: true }));
+  });
+
+  if (!hasTmdbKey() && stateEl) stateEl.textContent = `${tmdbState(node.meta ?? {})} · no key`;
 }
 
 export function wireCinemaPanel(view, node) {
   if (!isCinemaType(node.type)) return;
+  wireTmdbMatch(view, node);
   const status = view.querySelector("#cinema-status");
   status?.addEventListener("change", () => {
     save({ id: node.id, meta: { ...node.meta, status: status.value } });
@@ -147,6 +296,10 @@ export function editorCinemaSection(node) {
   const listValue = (key) => (listOf(meta[key]).length ? meta[key].join(", ") : text(meta[key]));
   return `<div class="panel cinema-editor" id="cinema-editor"${isCinemaType(node.type) ? "" : " hidden"}>
       <div class="panel-head"><h2>Cinema properties</h2><span class="hint">Notion “Pictures” fields</span></div>
+      <div class="tmdb-editor-row">
+        <button class="btn btn-quiet btn-sm" type="button" data-tmdb-editor-fill>Fill missing details from TMDB</button>
+        <span class="hint" data-tmdb-editor-note>Only empty fields are written. Save when it looks right.</span>
+      </div>
       <div class="cinema-row">
         <div class="field">
           <label class="label" for="ed-c-status">Status</label>
@@ -267,11 +420,69 @@ export function readCinemaMeta(view) {
 }
 
 // The editor renders the section only for films and series; switching the type
-// select opens it without a reload.
-export function wireCinemaEditor(view, typeSelect) {
+// select opens it without a reload. The TMDB button writes into empty fields
+// only — the Save button still decides what is stored.
+export function wireCinemaEditor(view, typeSelect, node = null) {
   const section = view.querySelector("#cinema-editor");
   if (!section || !typeSelect) return;
   typeSelect.addEventListener("change", () => {
     section.hidden = !isCinemaType(typeSelect.value);
+  });
+
+  const button = view.querySelector("[data-tmdb-editor-fill]");
+  const noteEl = view.querySelector("[data-tmdb-editor-note]");
+  const note = (message, kind = "") => {
+    if (!noteEl) return;
+    noteEl.textContent = message;
+    if (kind) noteEl.dataset.kind = kind;
+    else delete noteEl.dataset.kind;
+  };
+
+  button?.addEventListener("click", async () => {
+    if (!hasTmdbKey()) {
+      note("Add a TMDB key in Settings first.", "error");
+      return;
+    }
+    const title = text(view.querySelector("#ed-title")?.value) || text(node?.title);
+    if (!title) {
+      note("Give the title a name first.", "error");
+      return;
+    }
+    button.disabled = true;
+    note(`Searching TMDB for “${title}”…`);
+    try {
+      const found = await searchTmdbAny(title);
+      const probe = { title, meta: { year: node?.meta?.year ?? null, types: [] } };
+      const match = pickMatch(found, probe);
+      if (!match) {
+        note("No confident match. Match it from the reader with Search manually.", "error");
+        return;
+      }
+      const details = await tmdbDetailFull(match);
+      const setIfEmpty = (id, value) => {
+        const field = view.querySelector(`#${id}`);
+        if (!field || !value || String(field.value ?? "").trim()) return false;
+        field.value = value;
+        return true;
+      };
+      const filled = [];
+      if (setIfEmpty("ed-c-types", details.typeLabel)) filled.push("Type");
+      if (setIfEmpty("ed-c-genres", details.genres.join(", "))) filled.push("Genres");
+      if (setIfEmpty("ed-c-directors", details.directors.join(", "))) filled.push("Directors");
+      if (setIfEmpty("ed-c-actors", details.actors.join(", "))) filled.push("Actors");
+      if (setIfEmpty("ed-c-lang", details.languages.join(", "))) filled.push("Languages");
+      if (setIfEmpty("ed-c-runtime", details.runTime)) filled.push("Run time");
+      if (!text(view.querySelector("#ed-c-types")?.value)) typeSelect.value = details.type;
+      note(
+        filled.length
+          ? `Filled ${filled.join(", ")} from ${details.title}.`
+          : `Everything TMDB had was already filled — ${details.title}.`,
+        filled.length ? "" : "error",
+      );
+    } catch (error) {
+      note(error?.message || "TMDB could not be reached. Try again.", "error");
+    } finally {
+      button.disabled = false;
+    }
   });
 }

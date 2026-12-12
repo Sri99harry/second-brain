@@ -984,7 +984,7 @@ function renderEditor(view, node) {
 
   const readMediaMeta = wireEditorMedia(view, node);
   wireEditorPara(view);
-  wireCinemaEditor(view, typeSelect);
+  wireCinemaEditor(view, typeSelect, node);
   wireBooksEditor(view, typeSelect);
 
   view.querySelector("#node-editor").addEventListener("submit", (event) => {

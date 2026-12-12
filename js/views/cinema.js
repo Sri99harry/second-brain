@@ -1,6 +1,7 @@
 import { all, findByTitle } from "../store.js";
 import { TYPE_MARK } from "../parser.js";
 import {
+  CINEMA_DIRECTORY,
   CINEMA_STATUS,
   CINEMA_STATUS_DEFAULT,
   CINEMA_TABS,
@@ -10,17 +11,26 @@ import {
 } from "../catalog.js";
 import { emptyState } from "../rows.js";
 import { esc } from "../util.js";
+import { fillCardHtml, wireFillCard } from "./tmdb-fill.js";
 
 // The Notion "Pictures" setup, drawn as one dataset: tabs replace the twelve
 // saved views and filter pills replace the lookup tables. Every pill lists the
 // values actually saved on nodes, so an import adds its vocabulary by itself.
+
+// A title with no Notion Type still reads as a film or a series on its card, so
+// the badge, the Type filter and the Types directory all agree on one label.
+function typeLabels(node) {
+  const saved = (node.meta?.types ?? []).map((value) => String(value ?? "").trim()).filter(Boolean);
+  if (saved.length) return saved;
+  return [MEDIA_CATALOG[node.type]?.label ?? "Title"];
+}
 
 const FILTERS = [
   { key: "status", label: "Status", read: (meta) => [meta.status].filter(Boolean) },
   { key: "rating", label: "Rating", read: (meta) => [meta.ratingLabel].filter(Boolean) },
   { key: "genre", label: "Genre", read: (meta) => meta.genres ?? [] },
   { key: "lang", label: "Language", read: (meta) => meta.languages ?? [] },
-  { key: "type", label: "Type", read: (meta) => meta.types ?? [] },
+  { key: "type", label: "Type", read: (meta, node) => (node ? typeLabels(node) : []) },
   { key: "where", label: "Where to watch", read: (meta) => meta.whereToWatch ?? [] },
 ];
 
@@ -53,7 +63,7 @@ function matches(node, active) {
   for (const filter of FILTERS) {
     const wanted = active[filter.key];
     if (!wanted) continue;
-    const values = filter.read(meta).map((value) => String(value));
+    const values = filter.read(meta, node).map((value) => String(value));
     if (!values.includes(wanted)) return false;
   }
   return true;
@@ -70,8 +80,12 @@ function tabFilter(nodes, tab) {
 
 function subtitle(node) {
   const meta = node.meta ?? {};
-  const bits = [meta.year, (meta.genres ?? [])[0], (meta.types ?? [])[0]].filter(Boolean);
-  return bits.length ? bits.join(" · ") : MEDIA_CATALOG[node.type]?.label ?? "Title";
+  return [meta.year, (meta.genres ?? [])[0], meta.runTime].filter(Boolean).join(" · ");
+}
+
+function typeBadge(node) {
+  const label = typeLabels(node)[0];
+  return `<span class="type-badge">${esc(label)}</span>`;
 }
 
 function statusChip(node) {
@@ -89,8 +103,10 @@ function card(node) {
   return `<a class="shelf-card" href="#/node/${esc(node.id)}">
       ${
         art
-          ? `<span class="shelf-art is-poster"><img src="${esc(art)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" /></span>`
-          : `<span class="shelf-art is-blank is-poster" data-type="${esc(node.type)}"><span class="shelf-mark" aria-hidden="true">${TYPE_MARK[node.type]}</span></span>`
+          ? `<span class="shelf-art is-poster"><img src="${esc(art)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" />${typeBadge(node)}</span>`
+          : `<span class="shelf-art is-blank is-poster" data-type="${esc(node.type)}"><span class="shelf-mark" aria-hidden="true">${TYPE_MARK[node.type]}</span>${typeBadge(
+              node,
+            )}</span>`
       }
       <span class="shelf-body">
         <span class="shelf-title">${esc(node.title)}</span>
@@ -160,6 +176,51 @@ function adaptedList(list, empty) {
     .join("")}</div>`;
 }
 
+// The directory tiles for Types, Genres, Languages and Ratings: every value
+// saved on a title, with the number of titles wearing it.
+function directoryEntries(nodes, directory) {
+  const counts = new Map();
+  for (const node of nodes) {
+    const values =
+      directory.key === "types"
+        ? typeLabels(node)
+        : [node.meta?.[directory.metaKey] ?? []].flat().filter((value) => value !== null && value !== undefined);
+    for (const value of values) {
+      const clean = String(value).trim();
+      if (!clean) continue;
+      counts.set(clean, (counts.get(clean) ?? 0) + 1);
+    }
+  }
+  const order = directory.order ?? [];
+  const names = [...counts.keys()].sort((a, b) => {
+    const ia = order.indexOf(a);
+    const ib = order.indexOf(b);
+    if (ia !== ib) return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib);
+    return a.localeCompare(b);
+  });
+  return names.map((name) => ({ name, count: counts.get(name) }));
+}
+
+function directoryGrid(list, directory, tab, active, films) {
+  const entries = directoryEntries(list, directory);
+  if (!entries.length) {
+    return emptyState({
+      title: `No ${directory.label.toLowerCase()} saved yet`,
+      body: `${films.length} ${films.length === 1 ? "title has" : "titles have"} no ${directory.label.toLowerCase().replace(/s$/, "")} yet. Fill them with TMDB below, or add one by hand.`,
+      actionLabel: "+ Add a film or series",
+      actionAttr: `data-open-media data-open-media-group="screen"`,
+    });
+  }
+  return `<div class="dir-grid" id="cinema-directory">${entries
+    .map(
+      (entry) => `<a class="dir-tile" href="${hrefFor(tab, { ...active, [directory.filter]: entry.name })}">
+        <span class="dir-name">${esc(entry.name)}</span>
+        <span class="dir-count">${entry.count}<span class="sr-only"> ${entry.count === 1 ? "title" : "titles"}</span></span>
+      </a>`,
+    )
+    .join("")}</div>`;
+}
+
 function hrefFor(tab, active) {
   const params = new URLSearchParams();
   if (tab !== "all") params.set("tab", tab);
@@ -171,7 +232,7 @@ function hrefFor(tab, active) {
 function filterValues(nodes, filter) {
   const seen = new Map();
   for (const node of nodes) {
-    for (const value of filter.read(node.meta ?? {})) {
+    for (const value of filter.read(node.meta ?? {}, node)) {
       const clean = String(value).trim();
       if (!clean) continue;
       seen.set(clean, (seen.get(clean) ?? 0) + 1);
@@ -204,8 +265,12 @@ export function renderCinema(view, route) {
   const shown = inTab(tab);
   const filtered = Object.values(active).some(Boolean);
 
+  const directory = CINEMA_DIRECTORY.find((item) => item.key === tab);
+  const directoryFiltered = directory ? Boolean(active[directory.filter]) : false;
+
   const tabs = CINEMA_TABS.map((item) => {
-    const count = inTab(item.key).length;
+    const entry = CINEMA_DIRECTORY.find((candidate) => candidate.key === item.directory);
+    const count = entry ? directoryEntries(inTab(item.key), entry).length : inTab(item.key).length;
     const current = item.key === tab;
     return `<a class="chip${current ? " is-active" : ""}" href="${hrefFor(item.key, active)}"${
       current ? ' aria-current="true"' : ""
@@ -239,11 +304,16 @@ export function renderCinema(view, route) {
         : "Search a film or a series once and the poster, year, genres and overview arrive with it.",
   };
 
-  const body = GROUP_TABS.has(tab)
-    ? grouped(shown, CINEMA_TABS.find((item) => item.key === tab).groupBy, empty)
-    : tab === "adapted"
-      ? adaptedList(shown, empty)
-      : grid(shown, empty);
+  const body =
+    directory && !directoryFiltered
+      ? directoryGrid(shown, directory, tab, active, films)
+      : GROUP_TABS.has(tab)
+        ? grouped(shown, CINEMA_TABS.find((item) => item.key === tab).groupBy, empty)
+        : tab === "adapted"
+          ? adaptedList(shown, empty)
+          : grid(shown, empty);
+
+  const fill = fillCardHtml({ compact: true });
 
   view.innerHTML = `
     <div class="shelf-head">
@@ -258,8 +328,12 @@ export function renderCinema(view, route) {
     <div class="chips cinema-tabs" role="group" aria-label="Cinema views">${tabs}</div>
     ${filters ? `<div class="cinema-filters">${filters}</div>` : ""}
 
+    ${fill}
+
     ${body}
   `;
+
+  wireFillCard(view);
 
   view.querySelectorAll(".shelf-art img").forEach((img) => {
     img.addEventListener("error", () => {

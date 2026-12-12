@@ -1,5 +1,6 @@
 import { all, clearAll, exportData, getSettings, importData, save, setSettings, stats, storageStatus } from "../store.js";
 import { applyImport, buildImportPlan, summarise, unzip } from "../notion-import.js";
+import { fillCardHtml, wireFillCard } from "./tmdb-fill.js";
 import { hasFirebaseKey } from "../firebase-config.js";
 import { syncEmail, syncStatus } from "../sync.js";
 import { auth, signOut } from "../firebase.js";
@@ -78,6 +79,8 @@ export function renderSettings(view) {
           <button class="btn btn-quiet" type="button" id="clear-keys">Clear keys</button>
         </div>
       </section>
+
+      ${fillCardHtml()}
 
       <section class="card" aria-labelledby="backup-heading">
         <h2 id="backup-heading">Backup</h2>
@@ -186,6 +189,8 @@ export function renderSettings(view) {
 
   const gemini = view.querySelector("#gemini-key");
   const tmdb = view.querySelector("#tmdb-key");
+
+  wireFillCard(view);
 
   view.querySelector("#save-keys").addEventListener("click", () => {
     setSettings({ geminiKey: gemini.value.trim(), tmdbKey: tmdb.value.trim() });

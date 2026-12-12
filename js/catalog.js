@@ -223,10 +223,24 @@ export const CINEMA_TABS = [
   { key: "watching", label: "Watching now", statuses: CINEMA_STATUS_GROUPS[1].statuses },
   { key: "todo", label: "Yet to watch", statuses: CINEMA_STATUS_GROUPS[0].statuses },
   { key: "rewatch", label: "Rewatch", flag: "rewatch" },
+  { key: "types", label: "Types", directory: "types" },
+  { key: "genres", label: "Genres", directory: "genres" },
+  { key: "languages", label: "Languages", directory: "languages" },
+  { key: "ratings", label: "Ratings", directory: "ratings" },
   { key: "directors", label: "Directors", groupBy: "directors" },
   { key: "actors", label: "Actors", groupBy: "actors" },
   { key: "adapted", label: "Adapted from", flag: "adaptedFrom" },
 ];
+
+// The category directories the Notion "Movie Data" hub browses by. Each one reads
+// a meta field, counts it, and links to the filter that wears the same name.
+export const CINEMA_DIRECTORY = [
+  { key: "types", label: "Types", metaKey: "types", filter: "type", order: CINEMA_TYPE_VALUES },
+  { key: "genres", label: "Genres", metaKey: "genres", filter: "genre" },
+  { key: "languages", label: "Languages", metaKey: "languages", filter: "lang" },
+  { key: "ratings", label: "Ratings", metaKey: "ratingLabel", filter: "rating" },
+];
+
 
 // ── Books ───────────────────────────────────────────────────────────────────
 // The `book` node type carries the Notion "Book World" properties. Open Library

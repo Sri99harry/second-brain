@@ -58,25 +58,116 @@ function tmdbYear(date) {
   return /^\d{4}$/.test(year) ? Number(year) : null;
 }
 
+// The spoken languages TMDB reports as ISO 639-1 codes, as the names the
+// Notion "Movie Data" lookup table uses. An unmapped code keeps its own name.
+const ISO_LANGUAGES = {
+  en: "English",
+  hi: "Hindi",
+  te: "Telugu",
+  ta: "Tamil",
+  ml: "Malayalam",
+  kn: "Kannada",
+  mr: "Marathi",
+  bn: "Bengali",
+  pa: "Punjabi",
+  ur: "Urdu",
+  gu: "Gujarati",
+  si: "Sinhala",
+  ko: "Korean",
+  ja: "Japanese",
+  zh: "Chinese",
+  cn: "Chinese",
+  th: "Thai",
+  vi: "Vietnamese",
+  id: "Indonesian",
+  ms: "Malay",
+  fil: "Filipino",
+  tl: "Filipino",
+  fr: "French",
+  it: "Italian",
+  es: "Spanish",
+  pt: "Portuguese",
+  de: "German",
+  nl: "Dutch",
+  sv: "Swedish",
+  no: "Norwegian",
+  nb: "Norwegian",
+  da: "Danish",
+  fi: "Finnish",
+  pl: "Polish",
+  cs: "Czech",
+  hu: "Hungarian",
+  ro: "Romanian",
+  el: "Greek",
+  tr: "Turkish",
+  ru: "Russian",
+  uk: "Ukrainian",
+  ar: "Arabic",
+  fa: "Persian",
+  he: "Hebrew",
+  sw: "Swahili",
+};
+
+export function languageName(code, fallback = "") {
+  const clean = String(code ?? "").trim().toLowerCase();
+  const name = String(fallback ?? "").trim();
+  if (!clean) return name;
+  return ISO_LANGUAGES[clean] || name || clean.toUpperCase();
+}
+
+// `spoken_languages` is a list of {iso_639_1, english_name, name} objects.
+export function languageNames(spoken = []) {
+  const seen = new Set();
+  for (const item of spoken ?? []) {
+    const code = String(item?.iso_639_1 ?? "").trim().toLowerCase();
+    const label = ISO_LANGUAGES[code] || String(item?.english_name || item?.name || "").trim();
+    if (label) seen.add(label);
+  }
+  return [...seen];
+}
+
+export function formatRuntime(minutes) {
+  const total = Number(minutes);
+  if (!Number.isFinite(total) || total <= 0) return "";
+  if (total < 60) return `${Math.round(total)} min`;
+  const hours = Math.floor(total / 60);
+  const rest = Math.round(total - hours * 60);
+  return rest ? `${hours}h ${rest}m` : `${hours}h`;
+}
+
+function unique(values) {
+  return [...new Set(values.map((value) => String(value ?? "").trim()).filter(Boolean))];
+}
+
+function mapTmdbItem(item) {
+  const type = typeForSource("tmdb", item.media_type);
+  return {
+    tmdbId: item.id,
+    mediaType: item.media_type,
+    type,
+    typeLabel: category(type)?.label ?? "Title",
+    title: item.title || item.name || "Untitled",
+    originalTitle: item.original_title || item.original_name || "",
+    year: tmdbYear(item.release_date || item.first_air_date),
+    poster: tmdbImage(item.poster_path, "w342"),
+    thumb: tmdbImage(item.poster_path, "w185"),
+    overview: item.overview ?? "",
+    popularity: Number(item.popularity ?? 0),
+    voteCount: Number(item.vote_count ?? 0),
+  };
+}
+
 export async function searchTmdb(query, signal) {
+  return (await searchTmdbAny(query, { signal })).slice(0, 8);
+}
+
+// Every film and series the query returns, unmapped to eight, so the bulk
+// matcher can pick by title and year instead of trusting TMDB's first hit.
+export async function searchTmdbAny(query, { signal } = {}) {
   const data = await tmdbGet("/search/multi", { query, page: 1, include_adult: "false" }, signal);
   return (data.results ?? [])
     .filter((item) => item.media_type === "movie" || item.media_type === "tv")
-    .slice(0, 8)
-    .map((item) => {
-      const type = typeForSource("tmdb", item.media_type);
-      return {
-        tmdbId: item.id,
-        mediaType: item.media_type,
-        type,
-        typeLabel: category(type)?.label ?? "Title",
-        title: item.title || item.name || "Untitled",
-        year: tmdbYear(item.release_date || item.first_air_date),
-        poster: tmdbImage(item.poster_path, "w342"),
-        thumb: tmdbImage(item.poster_path, "w185"),
-        overview: item.overview ?? "",
-      };
-    });
+    .map(mapTmdbItem);
 }
 
 export async function tmdbDetail(pick, signal) {
@@ -91,6 +182,45 @@ export async function tmdbDetail(pick, signal) {
     overview: data.overview || pick.overview,
     poster: tmdbImage(data.poster_path, "w500") || pick.poster,
     genres: (data.genres ?? []).map((genre) => genre.name).slice(0, 4),
+  };
+}
+
+// Everything the Cinema panel needs for one title: genres, spoken languages as
+// names, directors (TV has no Director crew, it has `created_by`), top six cast
+// and a run time, fetched with the credits in the same request.
+export async function tmdbDetailFull(pick, signal) {
+  const kind = pick.mediaType === "tv" ? "tv" : "movie";
+  const data = await tmdbGet(`/${kind}/${pick.tmdbId}`, { append_to_response: "credits" }, signal);
+  return detailFromTmdb(data, { ...pick, mediaType: kind });
+}
+
+// The same mapping without the request, so the harness can feed it a payload.
+export function detailFromTmdb(data, pick = {}) {
+  const kind = pick.mediaType === "tv" ? "tv" : "movie";
+  const type = typeForSource("tmdb", kind);
+  const crew = data.credits?.crew ?? [];
+  const seriesDirectors = (data.created_by ?? []).map((person) => person.name);
+  const directors =
+    kind === "tv"
+      ? seriesDirectors.length
+        ? seriesDirectors
+        : crew.filter((person) => person.job === "Director").map((person) => person.name)
+      : crew.filter((person) => person.job === "Director").map((person) => person.name);
+
+  return {
+    tmdbId: data.id ?? pick.tmdbId,
+    mediaType: kind,
+    type,
+    typeLabel: kind === "tv" ? "Web Series" : "Movie",
+    title: data.title || data.name || pick.title,
+    year: tmdbYear(data.release_date || data.first_air_date) ?? pick.year ?? null,
+    poster: tmdbImage(data.poster_path, "w500") || pick.poster || "",
+    overview: data.overview || pick.overview || "",
+    genres: unique((data.genres ?? []).map((genre) => genre.name)),
+    languages: languageNames(data.spoken_languages),
+    directors: unique(directors).slice(0, 4),
+    actors: unique((data.credits?.cast ?? []).slice(0, 6).map((person) => person.name)),
+    runTime: kind === "tv" ? formatRuntime((data.episode_run_time ?? [])[0]) : formatRuntime(data.runtime),
   };
 }
 

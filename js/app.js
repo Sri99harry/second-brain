@@ -21,6 +21,7 @@ import { renderShelves } from "./views/shelves.js";
 import { renderCinema } from "./views/cinema.js";
 import { renderBooks } from "./views/books.js";
 import { renderSettings } from "./views/settings.js";
+import { isFillRunning } from "./tmdb-bulk.js";
 import { toast, hideToast, esc } from "./util.js";
 
 const view = document.getElementById("view");
@@ -367,6 +368,17 @@ document.addEventListener("keydown", (event) => {
 subscribe(() => {
   if (!booted) return;
   if (!layer.hidden || isMediaSheetOpen()) return;
+  // The TMDB bulk fill commits after every title; redrawing the page that often
+  // would reset the scroll position and the progress card. It repaints once, when
+  // the run ends.
+  if (isFillRunning()) return;
+  render();
+});
+
+// The bulk fill asks for one repaint when it stops, finishes or pauses.
+window.addEventListener("sb:redraw", () => {
+  if (!booted) return;
+  if (!layer.hidden) return;
   render();
 });
 
