@@ -1169,6 +1169,7 @@ a.node-title {
 }
 
 .node-row-link .node-adapt a {
+  display: inline-block;
   position: relative;
   z-index: 1;
 }
