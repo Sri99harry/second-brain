@@ -115,6 +115,11 @@ export function renderSettings(view) {
           <button class="btn btn-primary" type="button" id="notion-apply" hidden>Import</button>
         </div>
         <p class="hint" id="notion-status">Nothing chosen yet.</p>
+        <details id="notion-breakdown" hidden>
+          <summary>Inspect detected CSVs &amp; folders</summary>
+          <div class="notion-report" id="notion-report"></div>
+          <button class="btn btn-quiet btn-sm" type="button" id="notion-copy">Copy</button>
+        </details>
       </section>
 
       <section class="card" aria-labelledby="sync-heading">
@@ -254,12 +259,15 @@ export function renderSettings(view) {
   let notionPlan = null;
   const notionStatus = view.querySelector("#notion-status");
   const notionApply = view.querySelector("#notion-apply");
+  const notionBreakdown = view.querySelector("#notion-breakdown");
+  const notionReport = view.querySelector("#notion-report");
 
   view.querySelector("#notion-file").addEventListener("change", async (event) => {
     const file = event.target.files?.[0];
     if (!file) return;
     notionPlan = null;
     notionApply.hidden = true;
+    notionBreakdown.hidden = true;
     notionStatus.textContent = `Reading “${file.name}”…`;
     try {
       const files = await unzip(new Uint8Array(await file.arrayBuffer()));
@@ -268,6 +276,9 @@ export function renderSettings(view) {
       notionStatus.textContent = plan.nodes.length
         ? `Found ${summary.text}. Nothing is saved until you import.`
         : `${summary.text} This zip may be one part of a larger export — upload the part that holds your databases.`;
+      notionReport.textContent = breakdownText(plan);
+      notionBreakdown.hidden = false;
+      notionBreakdown.open = true;
       if (plan.nodes.length) {
         notionPlan = plan;
         notionApply.textContent = `Import ${plan.nodes.length} nodes`;
@@ -278,6 +289,19 @@ export function renderSettings(view) {
     } finally {
       event.target.value = "";
     }
+  });
+
+  view.querySelector("#notion-copy").addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    try {
+      await navigator.clipboard.writeText(notionReport.textContent);
+      button.textContent = "Copied";
+    } catch {
+      button.textContent = "Select the text above to copy";
+    }
+    setTimeout(() => {
+      button.textContent = "Copy";
+    }, 2500);
   });
 
   notionApply.addEventListener("click", async () => {
@@ -331,3 +355,19 @@ window.addEventListener("sb:sync", () => {
   pill.dataset.state = state;
   pill.textContent = SYNC_LABEL[state] ?? "Not syncing";
 });
+
+// Plain text on purpose: it is meant to be copied out of the page and pasted
+// back, so it names every CSV, how it was recognised and what it contains.
+function breakdownText(plan) {
+  const lines = ["EXPORT BREAKDOWN", `CSVs found: ${plan.sources.length}`];
+  for (const source of plan.sources) {
+    const via = source.type === "lookup" ? "" : ` (${source.matchedBy})`;
+    lines.push(`  ${source.path}`);
+    lines.push(`    → ${source.type}${via} · ${source.rows} rows · ${source.headers.join(" | ") || "no headers"}`);
+  }
+  lines.push("", "TOP-LEVEL FOLDERS (markdown files)");
+  for (const folder of plan.folders) {
+    lines.push(`  ${folder.folder} → ${folder.md} .md, ${folder.notes} imported as notes`);
+  }
+  return lines.join("\n");
+}

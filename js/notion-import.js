@@ -142,10 +142,20 @@ export function parseCsv(text) {
 }
 
 export function csvRecords(text) {
+  return parseSheet(text).records;
+}
+
+// The raw header row is kept alongside the mapped keys: database detection
+// reads the workspace's own property names ("Name Of The Picture", "First Read").
+export function parseSheet(text) {
   const [header, ...rows] = parseCsv(text);
-  if (!header) return [];
-  const keys = header.map((name) => COLUMNS[columnKey(name)] ?? columnKey(name));
-  return rows.map((cells) => Object.fromEntries(cells.map((cell, i) => [keys[i] ?? `column${i}`, cell])));
+  if (!header) return { headers: [], keys: [], records: [] };
+  const headers = header.map((name) => String(name ?? "").trim());
+  const keys = headers.map((name) => COLUMNS[columnKey(name)] ?? columnKey(name));
+  const records = rows.map((cells) =>
+    Object.fromEntries(cells.map((cell, i) => [keys[i] ?? `column${i}`, cell])),
+  );
+  return { headers, keys, records };
 }
 
 function columnKey(name) {
@@ -161,6 +171,10 @@ function columnKey(name) {
 const COLUMNS = {
   name: "title",
   title: "title",
+  "name of the picture": "title",
+  "name of the movie": "title",
+  "name of the book": "title",
+  "book name": "title",
   status: "status",
   priority: "priority",
   date: "dueDate",
@@ -196,6 +210,7 @@ const COLUMNS = {
   master: "directors",
   "master directors": "directors",
   directors: "directors",
+  director: "directors",
   "based on": "basedOn",
   "adapted from": "adaptedFrom",
   "adapted to cinema": "adaptedMovie",
@@ -248,6 +263,68 @@ function databaseFor(name) {
   }
   if (LOOKUPS.has(flat) || LOOKUPS.has(singular)) return null;
   return undefined;
+}
+
+// Workspace names are free text ("Movie Data", "Reading Log", "Sprint 12"), so
+// when the name says nothing the columns decide. A database that matches
+// neither stays a note and is listed as such in the export breakdown.
+const SIGNATURES = [
+  {
+    type: "book",
+    strong: ["first read", "times read", "name of the book", "book name", "book type"],
+    weak: ["author", "authors", "novel series", "reading status"],
+  },
+  {
+    type: "cinema",
+    strong: ["name of the picture", "name of the movie", "watched on", "where to watch"],
+    weak: ["director", "directors", "master", "actors", "awards", "rewatch", "movie series", "type of movies", "series type", "runtime", "run time", "rating"],
+  },
+  {
+    type: "project",
+    strong: ["start date", "end date"],
+    weak: ["progress", "project status", "status"],
+  },
+  {
+    type: "task",
+    strong: ["complete", "priority"],
+    weak: ["due date", "done", "projects"],
+  },
+  { type: "resource", strong: ["resource url"], weak: ["url"] },
+  { type: "note", strong: ["notebook", "topic"], weak: [] },
+];
+
+export function typeFromHeaders(headers) {
+  const keys = headers.map(columnKey);
+  const has = (key) => keys.includes(key);
+  for (const signature of SIGNATURES) {
+    if (signature.strong.some(has)) return signature.type;
+  }
+  let best = "";
+  let score = 1;
+  for (const signature of SIGNATURES) {
+    const hits = signature.weak.filter(has).length;
+    if (hits > score) {
+      best = signature.type;
+      score = hits;
+    }
+  }
+  return best;
+}
+
+function resolveDatabase(fileName, headers) {
+  const named = databaseFor(fileName);
+  if (named === null) return null; // a lookup table
+  const signature = typeFromHeaders(headers);
+  const type = signature && (!named || named.type === "note") ? signature : named?.type || signature || "note";
+  return { type, matchedBy: named && named.type === type ? "name" : signature ? "headers" : "fallback" };
+}
+
+// A lookup table's folder holds option pages, never content: any .md under one
+// is skipped, at any depth.
+function inLookupFolder(path) {
+  const parts = String(path).split("/");
+  parts.pop();
+  return parts.some((part) => databaseFor(part) === null);
 }
 
 const cell = (cells, ...keys) => {
@@ -308,14 +385,19 @@ export function buildImportPlan({ files, existing = [] }) {
   }
 
   const byFolder = new Map();
+  const topFolders = new Map();
   for (const path of texts.keys()) {
     const slash = path.lastIndexOf("/");
     const folder = slash < 0 ? "" : path.slice(0, slash);
     if (!byFolder.has(folder)) byFolder.set(folder, []);
     byFolder.get(folder).push(path);
+    if (/\.md$/i.test(path)) {
+      const top = path.includes("/") ? path.slice(0, path.indexOf("/")) : "";
+      topFolders.set(top, (topFolders.get(top) ?? 0) + 1);
+    }
   }
 
-  const plan = { nodes: [], counts: {}, warnings: [] };
+  const plan = { nodes: [], counts: {}, warnings: [], sources: [], folders: [] };
   const bump = (key, by = 1) => {
     plan.counts[key] = (plan.counts[key] ?? 0) + by;
   };
@@ -325,33 +407,61 @@ export function buildImportPlan({ files, existing = [] }) {
     if (id) known.set(String(id), node.id);
   }
 
+  // A database folder can hold both `<Name> <hex>.csv` and `<Name> <hex>_all.csv`;
+  // the `_all` copy is the full one, so it wins and the other is not counted twice.
+  const databaseFolders = new Map();
   for (const [folder, paths] of byFolder) {
     const csvPath = paths.find((path) => /_all\.csv$/i.test(path)) ?? paths.find((path) => /\.csv$/i.test(path));
-    if (!csvPath) continue; // loose pages are handled after the databases
+    if (!csvPath) continue;
 
-    const entry = databaseFor(csvPath.split("/").pop());
-    const records = csvRecords(texts.get(csvPath));
-    if (entry === null) {
-      bump("lookupRows", records.length);
+    const sheet = parseSheet(texts.get(csvPath));
+    const resolved = resolveDatabase(csvPath.split("/").pop(), sheet.headers);
+    if (resolved === null) {
+      bump("lookupRows", sheet.records.length);
+      plan.sources.push({
+        path: csvPath,
+        type: "lookup",
+        matchedBy: "name",
+        rows: sheet.records.length,
+        headers: sheet.headers.slice(0, 6),
+      });
       continue;
     }
 
+    databaseFolders.set(folder, resolved.type);
+    plan.sources.push({
+      path: csvPath,
+      type: resolved.type,
+      matchedBy: resolved.matchedBy,
+      rows: sheet.records.length,
+      headers: sheet.headers.slice(0, 6),
+    });
+
     const pages = pagesByTitle(paths, texts);
-    for (const record of records) {
+    for (const record of sheet.records) {
       const title = cell(record, "title") || "Untitled";
       const page = takePage(pages, title);
-      const node = recordToNode(record, { title, page, kind: entry?.type ?? "note" });
+      const node = recordToNode(record, { title, page, kind: resolved.type });
       node.id = known.get(node.meta.notionId) ?? undefined;
       plan.nodes.push(node);
       bump(node.type === "movie" || node.type === "series" ? "cinema" : node.type);
     }
   }
 
-  // Pages outside any database still belong in the brain, as notes.
+  // Pages outside any database still belong in the brain, as notes — except the
+  // row file of a database (its data is the CSV) and anything in a lookup table.
+  const importedPerFolder = new Map();
   for (const path of texts.keys()) {
     if (!/\.md$/i.test(path)) continue;
+    if (inLookupFolder(path)) continue;
+
     const folder = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
-    if ((byFolder.get(folder) ?? []).some((item) => /\.csv$/i.test(item))) continue; // a database row
+    if ((byFolder.get(folder) ?? []).some((item) => /\.csv$/i.test(item))) continue;
+
+    const ancestors = ancestorsOf(path);
+    const insideDatabase = ancestors.find((ancestor) => databaseFolders.has(ancestor));
+    if (insideDatabase === folder) continue; // the row's own file
+
     const file = path.split("/").pop();
     const title = stripNotionId(file) || "Untitled";
     const notionId = notionIdOf(file) || `title:${columnKey(title)}`;
@@ -363,11 +473,24 @@ export function buildImportPlan({ files, existing = [] }) {
       meta: { notionId },
     });
     bump("note");
+    const top = path.includes("/") ? path.slice(0, path.indexOf("/")) : "";
+    importedPerFolder.set(top, (importedPerFolder.get(top) ?? 0) + 1);
   }
+
+  plan.folders = [...topFolders.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .map(([folder, md]) => ({ folder: folder || "(zip root)", md, notes: importedPerFolder.get(folder) ?? 0 }));
 
   linkRelations(plan);
   plan.counts.total = plan.nodes.length;
   return plan;
+}
+
+// Every folder a file sits under, nearest last.
+function ancestorsOf(path) {
+  const parts = String(path).split("/");
+  parts.pop();
+  return parts.map((_, index) => parts.slice(0, index + 1).join("/"));
 }
 
 function pagesByTitle(paths, texts) {

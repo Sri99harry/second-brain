@@ -2120,6 +2120,25 @@ a.node-title {
   background: var(--danger);
 }
 
+/* The export breakdown is copied as text, so it stays monospaced and scrolls
+   inside the card instead of widening it. */
+.notion-report {
+  max-height: 15rem;
+  overflow: auto;
+  margin: var(--s2) 0;
+  padding: var(--s3);
+  border-radius: var(--r2, 8px);
+  background: var(--surface-2, rgba(255, 255, 255, 0.04));
+  font: 12px/1.5 var(--font-mono, ui-monospace, monospace);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.notion-report:empty {
+  display: none;
+}
+
+
 @keyframes sync-pulse {
   0%,
   100% {
