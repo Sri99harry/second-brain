@@ -42,7 +42,7 @@ export function renderHome(view) {
 
   view.innerHTML = `
     <section class="hero">
-      <span class="eyebrow">Second Brain / Day One</span>
+      <span class="eyebrow">Second Brain / Day Three</span>
       <h1>Capture the mess. Keep the thread.</h1>
       <p class="lede">A mobile-first command center for quick capture, unified search, shared #tags, and backlinks — with the Brain Agent bar ready for your next messy dump.</p>
       <div class="hero-actions">

@@ -35,7 +35,7 @@ export function renderSettings(view) {
   view.innerHTML = `
     <div class="section-head" style="margin-bottom: var(--s4)">
       <h1 class="page-title">Settings</h1>
-      <span class="count">Day one</span>
+      <span class="count">Day three</span>
     </div>
 
     <div class="stack">
