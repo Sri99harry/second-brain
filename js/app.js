@@ -4,6 +4,7 @@ import { renderHome } from "./views/home.js";
 import { renderSearch } from "./views/search.js";
 import { renderTags } from "./views/tags.js";
 import { renderNode } from "./views/node.js";
+import { renderShelves } from "./views/shelves.js";
 import { renderSettings } from "./views/settings.js";
 import { toast, hideToast } from "./util.js";
 
@@ -16,6 +17,7 @@ const captureType = document.getElementById("capture-type");
 const routes = {
   home: renderHome,
   search: renderSearch,
+  shelves: renderShelves,
   tags: renderTags,
   node: renderNode,
   settings: renderSettings,
@@ -24,6 +26,7 @@ const routes = {
 const titles = {
   home: "Second Brain — Night Index",
   search: "Search — Second Brain",
+  shelves: "Shelves — Second Brain",
   tags: "Tags — Second Brain",
   node: "Node — Second Brain",
   settings: "Settings — Second Brain",
@@ -45,22 +48,39 @@ function render() {
     view.innerHTML = `<div class="error-banner" role="alert"><span aria-hidden="true">!</span><span>This view could not be drawn. Your data is untouched — reload to try again.</span></div>`;
   }
   document.title = titles[route.name] ?? titles.home;
-  if (booted) window.scrollTo({ top: 0, behavior: "instant" });
+  if (booted) {
+    window.scrollTo({ top: 0, behavior: "instant" });
+    view.scrollTo({ top: 0, behavior: "instant" });
+  }
 }
 
 let lastFocus = null;
+let sheetOpen = false;
 
 function openSheet() {
+  if (sheetOpen) {
+    captureText.focus({ preventScroll: true });
+    return;
+  }
+  sheetOpen = true;
   lastFocus = document.activeElement;
   layer.hidden = false;
+  layer.removeAttribute("aria-hidden");
   document.body.style.overflow = "hidden";
   requestAnimationFrame(() => captureText.focus({ preventScroll: true }));
 }
 
 function closeSheet() {
+  const wasOpen = sheetOpen;
+  sheetOpen = false;
   layer.hidden = true;
+  layer.setAttribute("aria-hidden", "true");
   document.body.style.overflow = "";
-  if (lastFocus && typeof lastFocus.focus === "function") lastFocus.focus({ preventScroll: true });
+  const target = lastFocus;
+  lastFocus = null;
+  if (wasOpen && target && document.contains(target) && typeof target.focus === "function") {
+    target.focus({ preventScroll: true });
+  }
 }
 
 function resetSheet() {
@@ -79,14 +99,34 @@ form.addEventListener("submit", (event) => {
   const title = first.trim();
   const content = rest.join("\n").trim();
   const node = save({ title, type: captureType.value, content, tags: [] });
+  const isMedia = ["movie", "book", "playlist"].includes(node.type);
   closeSheet();
   resetSheet();
   if (parseRoute().name !== "home") go("/home");
   else render();
-  toast("Captured", { label: "Open", run: () => go(`/node/${node.id}`) });
+  toast(isMedia ? "Captured — add details" : "Captured", {
+    label: isMedia ? "Add media details" : "Open",
+    run: () => go(isMedia ? `/node/${node.id}?edit=1` : `/node/${node.id}`),
+  });
 });
 
-document.getElementById("fab").addEventListener("click", openSheet);
+const fab = document.getElementById("fab");
+let fabHandledAt = 0;
+
+function activateFab(event) {
+  const now = Date.now();
+  if (now - fabHandledAt < 500) return;
+  fabHandledAt = now;
+  event.preventDefault();
+  openSheet();
+}
+
+fab.addEventListener("click", activateFab);
+
+fab.addEventListener("pointerup", (event) => {
+  if (event.pointerType === "mouse") return;
+  activateFab(event);
+});
 
 document.addEventListener("click", (event) => {
   const open = event.target.closest("[data-open-capture]");
@@ -165,16 +205,34 @@ subscribe(() => {
   render();
 });
 
-window.addEventListener("hashchange", render);
+window.addEventListener("hashchange", () => {
+  if (sheetOpen) closeSheet();
+  render();
+});
 
 boot();
+if (layer.hidden === false && !sheetOpen) {
+  layer.hidden = true;
+  document.body.style.overflow = "";
+}
 booted = true;
 render();
 
 if ("serviceWorker" in navigator && location.protocol === "https:") {
   window.addEventListener("load", () => {
-    navigator.serviceWorker.register("sw.js").catch(() => {
-      /* offline caching is a bonus, not a requirement */
-    });
+    navigator.serviceWorker
+      .register("sw.js", { updateViaCache: "none" })
+      .then((reg) => reg.update().catch(() => {}))
+      .catch(() => {
+        /* offline caching is a bonus, not a requirement */
+      });
+  });
+
+  let reloading = false;
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (reloading) return;
+    reloading = true;
+    if (sessionStorage.getItem("sb:sw-ready")) location.reload();
+    else sessionStorage.setItem("sb:sw-ready", "1");
   });
 }

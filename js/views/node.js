@@ -1,8 +1,20 @@
 import { all, backlinksOf, get, outgoingLinks, remove, save } from "../store.js";
 import { renderBody, TYPES, TYPE_LABEL, TYPE_MARK } from "../parser.js";
 import { emptyState } from "../rows.js";
-import { esc, fmtDateTime, fmtRelative } from "../util.js";
+import { esc, fmtDateTime, fmtRelative, toast } from "../util.js";
 import { go } from "../router.js";
+import {
+  bookMeta,
+  debounce,
+  hasTmdbKey,
+  MediaError,
+  movieMeta,
+  parseMediaUrl,
+  playlistMeta,
+  searchBooks,
+  searchTmdb,
+  tmdbDetail,
+} from "../media.js";
 
 function titleMap() {
   const map = new Map();
@@ -23,6 +35,404 @@ function notFound(view, id) {
     </div>
     <p class="hint" style="margin-top: var(--s4)">Requested id: <code>${esc(id ?? "none")}</code></p>
   `;
+}
+
+const MEDIA_TYPES = new Set(["movie", "book", "playlist"]);
+
+function monogram(node) {
+  const letters = node.title
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((word) => word[0] ?? "")
+    .join("");
+  return letters.toUpperCase() || TYPE_MARK[node.type];
+}
+
+function ratingOptions(current) {
+  const value = Number(current) || 0;
+  const rest = Array.from({ length: 10 }, (_, index) => index + 1)
+    .map((n) => `<option value="${n}"${n === value ? " selected" : ""}>${n}/10</option>`)
+    .join("");
+  return `<option value=""${value ? "" : " selected"}>Not rated</option>${rest}`;
+}
+
+function artBlock(node, url, variant) {
+  if (url) {
+    return `<div class="media-art ${variant}"><img src="${esc(url)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" /></div>`;
+  }
+  return `<div class="media-art ${variant} is-blank"><span class="media-monogram" aria-hidden="true">${esc(
+    monogram(node),
+  )}</span><span class="media-mark">${esc(TYPE_LABEL[node.type])}</span></div>`;
+}
+
+function factsLine(node) {
+  const meta = node.meta ?? {};
+  if (node.type === "book") return [meta.author, meta.year].filter(Boolean).join(" · ");
+  if (node.type === "playlist") return meta.provider ?? "";
+  const bits = [...(meta.genres ?? [])];
+  if (meta.mediaType === "tv") bits.unshift("Series");
+  if (meta.year) bits.unshift(String(meta.year));
+  return bits.filter(Boolean).join(" · ");
+}
+
+function mediaPanel(node) {
+  if (!MEDIA_TYPES.has(node.type)) return "";
+  const meta = node.meta ?? {};
+  const facts = factsLine(node);
+  const art =
+    node.type === "movie"
+      ? artBlock(node, meta.poster, "is-poster")
+      : node.type === "book"
+        ? artBlock(node, meta.cover, "is-cover")
+        : "";
+  const player =
+    node.type === "playlist" && meta.embedUrl
+      ? `<div class="media-player"><iframe src="${esc(meta.embedUrl)}" title="${esc(
+          node.title,
+        )} player" loading="lazy" allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe></div>`
+      : "";
+  const ratingBlock =
+    node.type === "playlist"
+      ? ""
+      : `<div class="media-rating">
+          <label class="label" for="media-rating">My rating</label>
+          <select class="select" id="media-rating">${ratingOptions(meta.rating)}</select>
+        </div>`;
+
+  return `<section class="media-panel${art ? " has-art" : ""}" aria-labelledby="media-heading">
+      ${art}
+      ${player}
+      <div class="media-body">
+        <div class="media-top">
+          <h2 id="media-heading">${esc(TYPE_LABEL[node.type])}</h2>
+          ${facts ? `<span class="media-facts">${esc(facts)}</span>` : ""}
+        </div>
+        ${meta.overview ? `<p class="media-overview">${esc(meta.overview)}</p>` : ""}
+        ${ratingBlock}
+        <div class="field media-notes">
+          <label class="label" for="media-notes">My notes</label>
+          <textarea class="textarea" id="media-notes" rows="3" placeholder="Why it stayed with you…">${esc(
+            meta.notes ?? "",
+          )}</textarea>
+          <div class="media-actions">
+            <button class="btn btn-quiet btn-sm" type="button" data-save-notes>Save notes</button>
+          </div>
+        </div>
+        ${
+          node.type === "playlist" && meta.sourceUrl
+            ? `<p class="hint">Source: <a href="${esc(meta.sourceUrl)}" target="_blank" rel="noopener noreferrer">${esc(
+                meta.sourceUrl,
+              )}</a></p>`
+            : ""
+        }
+      </div>
+    </section>`;
+}
+
+function wireMediaPanel(view, node) {
+  const rating = view.querySelector("#media-rating");
+  rating?.addEventListener("change", () => {
+    const value = rating.value ? Number(rating.value) : null;
+    save({ id: node.id, meta: { ...node.meta, rating: value } });
+    toast(value ? `Rated ${value}/10` : "Rating cleared");
+  });
+
+  const notes = view.querySelector("#media-notes");
+  view.querySelector("[data-save-notes]")?.addEventListener("click", () => {
+    save({ id: node.id, meta: { ...node.meta, notes: notes.value } });
+    toast("Notes saved");
+  });
+  notes?.addEventListener("blur", () => {
+    if ((node.meta?.notes ?? "") !== notes.value) {
+      save({ id: node.id, meta: { ...node.meta, notes: notes.value } });
+    }
+  });
+
+  view.querySelectorAll(".media-art img").forEach((img) => {
+    img.addEventListener("error", () => {
+      const art = img.closest(".media-art");
+      img.remove();
+      art?.classList.add("is-blank");
+    });
+  });
+}
+
+function modeFor(type) {
+  if (type === "movie") return "tmdb";
+  if (type === "book") return "books";
+  if (type === "playlist") return "playlist";
+  return "";
+}
+
+const MODE_COPY = {
+  tmdb: { label: "Find on TMDB", placeholder: "Film or series name" },
+  books: { label: "Find on Open Library", placeholder: "Book title or author" },
+  playlist: { label: "Paste a link", placeholder: "https://youtube.com/watch?v=…" },
+};
+
+function editorMediaSection(node) {
+  const isMedia = MEDIA_TYPES.has(node.type);
+  return `<section class="field media-editor" id="media-editor"${isMedia ? "" : " hidden"}>
+      <label class="label" for="media-query" id="media-query-label">Find details</label>
+      <div class="media-search">
+        <input class="input" id="media-query" type="search" autocomplete="off" spellcheck="false" />
+        <div class="media-results" id="media-results" role="listbox" aria-label="Search results" hidden></div>
+      </div>
+      <span class="hint" id="media-hint"></span>
+      <div id="media-picked"></div>
+      <div class="editor-row media-fields">
+        <div class="field">
+          <label class="label" for="media-rating-input">My rating</label>
+          <select class="select" id="media-rating-input">${ratingOptions(node.meta?.rating)}</select>
+        </div>
+        <div class="field">
+          <label class="label" for="media-notes-input">My notes</label>
+          <input class="input" id="media-notes-input" value="${esc(
+            node.meta?.notes ?? "",
+          )}" maxlength="400" placeholder="One line worth keeping" />
+        </div>
+      </div>
+    </section>`;
+}
+
+function wireEditorMedia(view, node) {
+  const section = view.querySelector("#media-editor");
+  if (!section) return () => node.meta;
+  const typeSelect = view.querySelector("#ed-type");
+  const titleInput = view.querySelector("#ed-title");
+  const queryInput = view.querySelector("#media-query");
+  const label = view.querySelector("#media-query-label");
+  const results = view.querySelector("#media-results");
+  const hint = view.querySelector("#media-hint");
+  const picked = view.querySelector("#media-picked");
+  const ratingSelect = view.querySelector("#media-rating-input");
+  const notesInput = view.querySelector("#media-notes-input");
+
+  let mode = modeFor(typeSelect.value);
+  let pick = null;
+  let controller = null;
+  let resultItems = [];
+
+  const keyNotice = `<a href="#/settings">Add your TMDB key in Settings</a> and search will fill the poster, year and genres for you.`;
+
+  function baseMeta() {
+    const meta = node.meta ?? {};
+    if (mode === "tmdb") {
+      return {
+        tmdbId: meta.tmdbId ?? null,
+        mediaType: meta.mediaType ?? "movie",
+        poster: meta.poster ?? "",
+        year: meta.year ?? null,
+        genres: meta.genres ?? [],
+        overview: meta.overview ?? "",
+      };
+    }
+    if (mode === "books") {
+      return {
+        olKey: meta.olKey ?? "",
+        cover: meta.cover ?? "",
+        author: meta.author ?? "",
+        year: meta.year ?? null,
+      };
+    }
+    return {
+      provider: meta.provider ?? "",
+      sourceUrl: meta.sourceUrl ?? "",
+      embedUrl: meta.embedUrl ?? "",
+      thumb: meta.thumb ?? "",
+    };
+  }
+
+  function readMeta() {
+    const rating = ratingSelect.value ? Number(ratingSelect.value) : null;
+    const notes = notesInput.value.trim();
+    return { ...baseMeta(), ...(pick ?? {}), rating, notes };
+  }
+
+  function paintPicked() {
+    if (!mode) {
+      picked.innerHTML = "";
+      return;
+    }
+    const meta = readMeta();
+    if (mode === "playlist") {
+      picked.innerHTML = meta.embedUrl
+        ? `<div class="media-player is-preview"><iframe src="${esc(meta.embedUrl)}" title="Playlist preview" loading="lazy" allow="encrypted-media; picture-in-picture" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe></div><p class="hint">${esc(
+            meta.provider,
+          )} player attached. Save to keep it on the node.</p>`
+        : "";
+      return;
+    }
+    const art = mode === "tmdb" ? meta.poster : meta.cover;
+    const bits = mode === "tmdb" ? [meta.year, ...(meta.genres ?? [])].filter(Boolean) : [meta.author, meta.year].filter(Boolean);
+    picked.innerHTML = art || bits.length
+      ? `<div class="media-picked">
+          ${art ? `<img src="${esc(art)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" />` : ""}
+          <div><p class="media-picked-title">${esc(titleInput.value || "Untitled")}</p><p class="hint">${esc(bits.join(" · "))}</p></div>
+        </div>`
+      : "";
+  }
+
+  function clearResults() {
+    results.hidden = true;
+    results.innerHTML = "";
+  }
+
+  function paintResults(list) {
+    if (!list.length) {
+      resultItems = [];
+      results.innerHTML = `<p class="media-status">No matches. Check the spelling, or try the year.</p>`;
+      results.hidden = false;
+      return;
+    }
+    results.innerHTML = list
+      .map(
+        (item, index) => `<button type="button" role="option" aria-selected="false" class="media-result" data-media-index="${index}">
+            ${
+              item.thumb
+                ? `<img src="${esc(item.thumb)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" />`
+                : `<span class="media-result-blank" aria-hidden="true">${esc((item.title || "?").slice(0, 1).toUpperCase())}</span>`
+            }
+            <span class="media-result-text">
+              <span class="media-result-title">${esc(item.title)}</span>
+              <span class="hint">${esc(
+                mode === "tmdb"
+                  ? [item.mediaType === "tv" ? "Series" : "Film", item.year].filter(Boolean).join(" · ")
+                  : [item.author, item.year].filter(Boolean).join(" · ") || "Book",
+              )}</span>
+            </span>
+          </button>`,
+      )
+      .join("");
+    results.dataset.list = "1";
+    results.hidden = false;
+    resultItems = list;
+  }
+
+  function paintError(error) {
+    results.hidden = false;
+    resultItems = [];
+    if (error instanceof MediaError && (error.kind === "no-key" || error.kind === "key")) {
+      results.innerHTML = `<p class="media-status">${keyNotice}</p>`;
+      hint.innerHTML = "";
+      return;
+    }
+    const message = error instanceof MediaError ? error.message : "That search did not work. Try again.";
+    results.innerHTML = `<p class="media-status">${esc(message)}</p><button class="btn btn-quiet btn-sm" type="button" data-media-retry>Try again</button>`;
+  }
+
+  async function runSearch() {
+    const query = queryInput.value.trim();
+    if (mode === "playlist") {
+      const parsed = parseMediaUrl(query);
+      pick = parsed;
+      results.hidden = true;
+      results.innerHTML = "";
+      hint.innerHTML = parsed
+        ? "Link recognised — the player is attached below."
+        : query
+          ? "That is not a YouTube or Spotify link yet. Paste the full URL from the share menu."
+          : "Paste a YouTube or Spotify link and it becomes a player on the node.";
+      paintPicked();
+      return;
+    }
+    if (query.length < 2) {
+      clearResults();
+      return;
+    }
+    controller?.abort();
+    controller = new AbortController();
+    results.hidden = false;
+    results.innerHTML = `<p class="media-status">Searching…</p>`;
+    try {
+      const list = mode === "tmdb" ? await searchTmdb(query, controller.signal) : await searchBooks(query, controller.signal);
+      paintResults(list);
+    } catch (error) {
+      if (error.name === "AbortError") return;
+      paintError(error);
+    }
+  }
+
+  const scheduleSearch = debounce(runSearch, 360);
+
+  function applyMode() {
+    mode = modeFor(typeSelect.value);
+    const active = Boolean(mode);
+    section.hidden = !active;
+    pick = null;
+    clearResults();
+    if (!active) return;
+    const copy = MODE_COPY[mode];
+    label.textContent = copy.label;
+    queryInput.placeholder = copy.placeholder;
+    queryInput.value = "";
+    hint.innerHTML =
+      mode === "tmdb" && !hasTmdbKey()
+        ? `<a href="#/settings">Add your TMDB key in Settings</a> to fill posters, years and genres automatically.`
+        : mode === "tmdb"
+          ? "Pick a result and the poster, year, genres and overview are filled in."
+          : mode === "books"
+            ? "Open Library needs no key. Pick a result for the cover, author and year."
+            : "Paste a YouTube or Spotify link and it becomes a player on the node.";
+    paintPicked();
+  }
+
+  queryInput.addEventListener("input", () => {
+    if (mode === "playlist") {
+      const parsed = parseMediaUrl(queryInput.value);
+      pick = parsed;
+      hint.textContent = parsed
+        ? `Link recognised (${parsed.provider}). The player is attached below.`
+        : queryInput.value.trim()
+          ? "That is not a YouTube or Spotify link yet. Paste the full URL from the share menu."
+          : "Paste a YouTube or Spotify link and it becomes a player on the node.";
+      paintPicked();
+      return;
+    }
+    scheduleSearch();
+  });
+
+  results.addEventListener("click", async (event) => {
+    const retry = event.target.closest("[data-media-retry]");
+    if (retry) {
+      runSearch();
+      return;
+    }
+    const button = event.target.closest("[data-media-index]");
+    if (!button) return;
+    const item = resultItems[Number(button.dataset.mediaIndex)];
+    if (!item) return;
+    if (mode === "tmdb") {
+      results.innerHTML = `<p class="media-status">Loading details…</p>`;
+      try {
+        pick = await tmdbDetail(item);
+      } catch (error) {
+        paintError(error);
+        return;
+      }
+    } else {
+      pick = item;
+    }
+    if (pick?.title) titleInput.value = pick.title;
+    queryInput.value = pick?.title ?? "";
+    clearResults();
+    paintPicked();
+  });
+
+  typeSelect.addEventListener("change", applyMode);
+  ratingSelect.addEventListener("change", paintPicked);
+  notesInput.addEventListener("input", paintPicked);
+
+  applyMode();
+  queryInput.value = "";
+  if (mode === "tmdb" && !hasTmdbKey()) {
+    hint.innerHTML = `<a href="#/settings">Add your TMDB key in Settings</a> to fill posters, years and genres automatically.`;
+  }
+  paintPicked();
+
+  return readMeta;
 }
 
 export function renderNode(view, route) {
@@ -78,6 +488,8 @@ function renderReader(view, node) {
           : `<p class="lede" style="color: var(--muted-2)">No body yet. Edit to add markdown, #tags and [[links]].</p>`
       }
 
+      ${mediaPanel(node)}
+
       <section class="panel" aria-labelledby="linked-from-heading">
         <div class="panel-head">
           <h2 id="linked-from-heading">Linked from</h2>
@@ -120,6 +532,8 @@ function renderReader(view, node) {
   view.querySelector("[data-toggle-done]")?.addEventListener("click", () => {
     save({ id: node.id, meta: { ...node.meta, done: !done } });
   });
+
+  wireMediaPanel(view, node);
 
   view.querySelector("[data-delete-node]")?.addEventListener("click", () => {
     if (!window.confirm(`Delete “${node.title}”? Links to it from other nodes will show as unlinked mentions.`)) return;
@@ -164,6 +578,7 @@ function renderEditor(view, node) {
         </div>
         <span class="hint">Markdown-lite: <code>**bold**</code>, <code>- list</code>, <code>#tag</code>, and <code>[[another node]]</code> to link.</span>
       </div>
+      ${editorMediaSection(node)}
       <div class="editor-actions">
         <button class="btn btn-primary" type="submit">Save changes</button>
         <a class="btn btn-quiet" href="#/node/${esc(node.id)}">Cancel</a>
@@ -275,6 +690,8 @@ function renderEditor(view, node) {
     applySuggestion(Number(button.dataset.acIndex));
   });
 
+  const readMediaMeta = wireEditorMedia(view, node);
+
   view.querySelector("#node-editor").addEventListener("submit", (event) => {
     event.preventDefault();
     const title = titleInput.value.trim();
@@ -295,7 +712,7 @@ function renderEditor(view, node) {
       type: typeSelect.value,
       content: textarea.value,
       tags,
-      meta: node.meta,
+      meta: readMediaMeta(),
     });
     go(`/node/${saved.id}`);
   });

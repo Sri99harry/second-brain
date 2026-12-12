@@ -2,6 +2,16 @@ import { clearAll, exportData, getSettings, importData, setSettings, stats, stor
 import { errorBanner } from "../rows.js";
 import { esc, toast } from "../util.js";
 
+const BUILD = document.querySelector('meta[name="sb-build"]')?.content ?? "dev";
+
+async function latestBuild() {
+  const response = await fetch(`index.html?_=${Date.now()}`, { cache: "no-store" });
+  if (!response.ok) throw new Error(`the server answered ${response.status}`);
+  const text = await response.text();
+  const match = /name="sb-build"\s+content="([^"]+)"/.exec(text);
+  return match ? match[1] : "";
+}
+
 function keyState(isSet) {
   return `<span class="key-state${isSet ? " is-set" : ""}">${isSet ? "saved on this device" : "not set"}</span>`;
 }
@@ -28,8 +38,8 @@ export function renderSettings(view) {
       <section class="card" aria-labelledby="keys-heading">
         <h2 id="keys-heading">API keys</h2>
         <p>
-          Paste your own free keys. They are stored in this browser's localStorage only — never in the code, never
-          sent anywhere yet. The Brain Agent (Gemini) and media shelves (TMDB) read them in later steps.
+          Paste your own free keys. They are stored in this browser's localStorage only — never in the code. The
+          media shelves read the TMDB key on this device; the Brain Agent is still a placeholder.
         </p>
 
         <div class="field">
@@ -87,6 +97,12 @@ export function renderSettings(view) {
           <span class="meta-text">${counts.nodes} nodes · ${counts.links} links · ${counts.tags} tags</span>
         </div>
         <hr class="divider" />
+        <div class="row" style="justify-content: space-between">
+          <span class="hint">Build <code>${esc(BUILD)}</code></span>
+          <button class="btn btn-quiet btn-sm" type="button" id="check-build">Check for updates</button>
+        </div>
+        <p class="hint" id="build-status">A device running an older cached build is the usual cause of a button that does nothing.</p>
+        <hr class="divider" />
         <div class="row">
           <button class="btn btn-danger" type="button" id="wipe-all">Delete all nodes</button>
           <span class="hint">Export first. This cannot be undone.</span>
@@ -99,7 +115,7 @@ export function renderSettings(view) {
           The bar on Home is UI-only today. <code>js/agent.js</code> holds the placeholder <code>handleDump()</code>
           that will send a messy dump to Gemini and return structured nodes once the key above is set.
         </p>
-        <p class="hint">Roadmap next: TMDB and Open Library auto-fill → Gemini parsing → importer and graph view.</p>
+        <p class="hint">Roadmap next: Gemini parsing → importer and graph view.</p>
       </section>
     </div>
   `;
@@ -118,6 +134,25 @@ export function renderSettings(view) {
     setSettings({ geminiKey: "", tmdbKey: "" });
     renderSettings(view);
     toast("Keys removed");
+  });
+
+  view.querySelector("#check-build").addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    const status = view.querySelector("#build-status");
+    button.disabled = true;
+    status.textContent = "Checking the server…";
+    try {
+      const live = await latestBuild();
+      status.textContent = !live
+        ? "Could not read the build stamp on the server."
+        : live === BUILD
+          ? `Up to date — build ${live} on this device and on the server.`
+          : `A newer build (${live}) is on the server. Reload twice to pick it up.`;
+    } catch (error) {
+      status.textContent = `Could not reach the server: ${error.message}.`;
+    } finally {
+      button.disabled = false;
+    }
   });
 
   view.querySelector("#export-backup").addEventListener("click", () => {
