@@ -2,7 +2,28 @@
 // group to MEDIA_GROUPS. Shelves filters, the Add Media dialog, the node reader
 // and the editor all read from here.
 
-export const BASE_TYPES = ["thought", "research", "task"];
+export const BASE_TYPES = ["thought", "note", "research", "task", "area", "project", "resource"];
+
+// The PARA backbone. A node joins the backbone by linking another one with
+// [[Title]]; areas, projects, tasks and resources need no extra relation field,
+// because backlinks already give the two-way edge Notion calls "dual".
+export const PROJECT_STATUS = ["Inbox", "Planned", "In progress", "Done", "Continuity"];
+
+// The order Projects groups are drawn in. Continuity is a project kept alive on
+// purpose, so it comes after Done and before the archive.
+export const PROJECT_GROUPS = ["In progress", "Planned", "Inbox", "Continuity", "Done"];
+
+export const TASK_PRIORITY = ["Low", "Medium", "High"];
+
+// Types that read as notes: they take notebook/topic and the favourite and
+// archive flags. `thought` and `research` came first and keep working.
+export const NOTE_TYPES = ["thought", "note", "research"];
+
+export const PARA_TYPES = ["area", "project", "resource"];
+
+// What the + capture sheet offers as one-tap chips, in the order a thought
+// usually moves through the brain.
+export const CAPTURE_TYPES = ["thought", "note", "task", "project", "area", "resource"];
 
 export const MEDIA_CATALOG = {
   movie: {
@@ -108,11 +129,35 @@ export const MEDIA_TYPES = Object.keys(MEDIA_CATALOG);
 
 export const ALL_TYPES = [...BASE_TYPES, ...MEDIA_TYPES];
 
-export const BASE_LABEL = { thought: "Thought", research: "Research", task: "Task" };
-export const BASE_MARK = { thought: "~", research: "?", task: "✓" };
+export const BASE_LABEL = {
+  thought: "Thought",
+  note: "Note",
+  research: "Research",
+  task: "Task",
+  area: "Area",
+  project: "Project",
+  resource: "Resource",
+};
+export const BASE_MARK = {
+  thought: "~",
+  note: "✎",
+  research: "?",
+  task: "✓",
+  area: "◇",
+  project: "◈",
+  resource: "↗",
+};
 
 export function isMediaType(type) {
   return MEDIA_TYPES.includes(type);
+}
+
+export function isParaType(type) {
+  return PARA_TYPES.includes(type);
+}
+
+export function isNoteType(type) {
+  return NOTE_TYPES.includes(type);
 }
 
 export function category(type) {

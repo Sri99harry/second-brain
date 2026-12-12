@@ -1,4 +1,5 @@
 import { extractLinks, extractTags, resolveLinks, TYPES } from "./parser.js";
+import { linkedWithIn, progressIn } from "./para.js";
 import { seedNodes } from "./seed.js";
 import { titleKey } from "./util.js";
 
@@ -90,8 +91,15 @@ function normalise(raw) {
     updatedAt: raw.updatedAt || raw.createdAt || now,
     tags: Array.isArray(raw.tags) ? raw.tags.map((t) => String(t).toLowerCase()) : [],
     links: Array.isArray(raw.links) ? raw.links : [],
-    meta: raw.meta && typeof raw.meta === "object" ? raw.meta : {},
+    meta: cleanMeta(raw.meta),
   };
+}
+
+// Firestore refuses a document holding `undefined`, so a field cleared in the
+// editor is dropped here instead of failing the write.
+function cleanMeta(meta) {
+  if (!meta || typeof meta !== "object" || Array.isArray(meta)) return {};
+  return Object.fromEntries(Object.entries(meta).filter(([, value]) => value !== undefined));
 }
 
 function titleMap(extra) {
@@ -235,6 +243,22 @@ export function outgoingLinks(node) {
     ...link,
     node: link.id ? get(link.id) : findByTitle(link.title),
   }));
+}
+
+// Relation and rollup logic lives in para.js so the Brain Agent can use it
+// without a storage module; here it is bound to the live node list.
+export function linkedWith(node, types = null) {
+  return linkedWithIn(node, nodes, types);
+}
+
+export function nodesOfType(type) {
+  return all().filter((node) => node.type === type);
+}
+
+// Live rollup, recomputed on every render and never persisted: completed linked
+// tasks over all linked tasks. Notion's rollup computes the same number.
+export function projectProgress(project) {
+  return progressIn(project, nodes);
 }
 
 export function danglingLinks() {

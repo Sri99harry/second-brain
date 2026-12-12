@@ -28,6 +28,17 @@ export function fmtDateTime(iso) {
   });
 }
 
+// Calendar dates are stored as YYYY-MM-DD. Parsed as a bare date they would land
+// on UTC midnight and read as "yesterday" west of Greenwich, so pin them to local
+// midnight first.
+export function fmtDay(iso) {
+  const raw = String(iso ?? "");
+  if (!raw) return "—";
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? new Date(`${raw}T00:00:00`) : new Date(raw);
+  if (Number.isNaN(date.getTime())) return "—";
+  return date.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+}
+
 export function fmtRelative(iso) {
   const d = new Date(iso).getTime();
   if (Number.isNaN(d)) return "—";

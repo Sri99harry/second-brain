@@ -11,6 +11,7 @@
 import { esc } from "./util.js";
 import { TYPE_LABEL } from "./parser.js";
 import { isMediaType } from "./catalog.js";
+import { linkedWithIn, progressIn } from "./para.js";
 
 export const REQUIRED_SETTING = "geminiKey";
 export const MODEL = "gemini-3.8-flash";
@@ -59,6 +60,10 @@ const TYPE_WORDS = {
   series: ["series", "show", "shows", "tv", "binge", "season", "episode"],
   book: ["book", "books", "read", "reading", "novel", "novels", "author"],
   playlist: ["playlist", "playlists", "music", "listen", "listening", "song", "songs", "spotify", "youtube"],
+  project: ["project", "projects", "progress", "deadline", "deadlines", "status", "deliverable"],
+  area: ["area", "areas", "facet", "life", "workstream"],
+  task: ["task", "tasks", "todo", "todos", "to-do", "due", "overdue", "priority", "backlog"],
+  resource: ["resource", "resources", "bookmark", "bookmarks", "reference", "references", "link"],
 };
 
 export function isConfigured(settings) {
@@ -169,7 +174,7 @@ export function snippetFor(node, chars = SNIPPET_CHARS) {
   return flat.length > chars ? `${flat.slice(0, chars - 1)}…` : flat;
 }
 
-export function contextLine(node) {
+export function contextLine(node, allNodes = null) {
   const meta = node.meta ?? {};
   const label = TYPE_LABEL[node.type] ?? node.type;
   const bits = [`- [[${node.title}]] — ${label}`];
@@ -178,6 +183,31 @@ export function contextLine(node) {
   if (meta.author) bits.push(`by ${meta.author}`);
   if (meta.provider) bits.push(String(meta.provider));
   if (Number.isFinite(Number(meta.rating)) && Number(meta.rating) > 0) bits.push(`my rating ${meta.rating}/5`);
+
+  // PARA fields, so a question about progress or priorities can be answered.
+  if (node.type === "project") {
+    bits.push(`status ${meta.status || "Inbox"}`);
+    if (meta.startDate || meta.endDate) bits.push(`${meta.startDate || "?"} → ${meta.endDate || "open"}`);
+    if (meta.archive === true) bits.push("archived");
+    if (allNodes) {
+      const progress = progressIn(node, allNodes);
+      if (progress.total) bits.push(`${progress.percent}% done (${progress.done}/${progress.total} tasks)`);
+      else bits.push("no tasks linked");
+    }
+  }
+  if (node.type === "task") {
+    if (meta.priority) bits.push(`${meta.priority} priority`);
+    if (meta.dueDate) bits.push(`due ${meta.dueDate}`);
+    bits.push(meta.done === true ? "done" : "open");
+  }
+  if (node.type === "area" && allNodes) {
+    bits.push(`${linkedWithIn(node, allNodes, ["project"]).length} projects`);
+  }
+  if (node.type === "resource" && meta.url) bits.push(String(meta.url));
+  if (meta.notebook) bits.push(`notebook ${meta.notebook}`);
+  if (meta.topic) bits.push(`topic ${meta.topic}`);
+  if (meta.favorite === true) bits.push("favourite");
+
   if (node.tags?.length) bits.push(node.tags.slice(0, 5).map((tag) => `#${tag}`).join(" "));
   const body = snippetFor(node);
   return body ? `${bits.join(" · ")}\n  ${body}` : bits.join(" · ");
@@ -196,14 +226,15 @@ export function buildContext(nodes, query, limit = CONTEXT_LIMIT) {
     .join("\n");
   return {
     nodes: picked,
-    text: picked.length ? `${header}\n\n${picked.map(contextLine).join("\n")}` : "The brain is empty.",
+    text: picked.length ? `${header}\n\n${picked.map((node) => contextLine(node, nodes)).join("\n")}` : "The brain is empty.",
   };
 }
 
 export function systemPrompt(contextText) {
   return [
     "You are the Brain Agent inside the user's personal Second Brain app.",
-    "Answer only from the saved nodes below, which are the user's own notes, films, series, books and playlists.",
+    "Answer only from the saved nodes below: the user's notes, films, series, books, playlists, projects, areas, tasks and resources.",
+    "Progress percentages, statuses, priorities and due dates are computed from the user's own linked tasks — quote them, never recompute or invent them.",
     "The user asks in plain language: answer in short, useful prose (at most 5 short paragraphs or a tight bullet list).",
     "Ground every claim in saved nodes. Cite a node by writing its exact title inside double square brackets, like [[Dune]].",
     "Use the exact title spelling that appears in the context; never invent a title or a citation.",

@@ -1,8 +1,14 @@
-import { all, backlinksOf, get, outgoingLinks, remove, save } from "../store.js";
+import { all, backlinksOf, get, linkedWith, outgoingLinks, projectProgress, remove, save } from "../store.js";
 import { renderBody, TYPES, TYPE_LABEL, TYPE_MARK } from "../parser.js";
-import { MEDIA_CATALOG, MEDIA_TYPES as MEDIA_TYPE_LIST } from "../catalog.js";
-import { emptyState } from "../rows.js";
-import { esc, fmtDateTime, fmtRelative, toast } from "../util.js";
+import {
+  MEDIA_CATALOG,
+  MEDIA_TYPES as MEDIA_TYPE_LIST,
+  NOTE_TYPES,
+  PROJECT_STATUS,
+  TASK_PRIORITY,
+} from "../catalog.js";
+import { emptyState, progressBar } from "../rows.js";
+import { esc, fmtDateTime, fmtDay, fmtRelative, toast } from "../util.js";
 import { go } from "../router.js";
 import {
   bookMeta,
@@ -176,6 +182,129 @@ const MODE_COPY = {
   books: { label: "Find on Open Library", placeholder: "Book title or author" },
   playlist: { label: "Paste a link", placeholder: "https://youtube.com/watch?v=…" },
 };
+
+function editorParaSection(node) {
+  const meta = node.meta ?? {};
+  const flag = (value) => (value === true ? " checked" : "");
+  return `<section class="field para-editor" id="para-editor">
+      <div class="editor-para-group" data-para-for="project" hidden>
+        <div class="editor-row">
+          <div class="field">
+            <label class="label" for="ed-status">Status</label>
+            <select class="select" id="ed-status">${PROJECT_STATUS.map(
+              (status) =>
+                `<option value="${esc(status)}"${(meta.status || "Inbox") === status ? " selected" : ""}>${esc(status)}</option>`,
+            ).join("")}</select>
+          </div>
+          <div class="field">
+            <label class="label" for="ed-start">Start date</label>
+            <input class="input" id="ed-start" type="date" value="${esc(meta.startDate ?? "")}" />
+          </div>
+          <div class="field">
+            <label class="label" for="ed-end">End date</label>
+            <input class="input" id="ed-end" type="date" value="${esc(meta.endDate ?? "")}" />
+          </div>
+        </div>
+      </div>
+      <div class="editor-para-group" data-para-for="task" hidden>
+        <div class="editor-row">
+          <div class="field">
+            <label class="label" for="ed-priority">Priority</label>
+            <select class="select" id="ed-priority"><option value="">No priority</option>${TASK_PRIORITY.map(
+              (level) =>
+                `<option value="${esc(level)}"${meta.priority === level ? " selected" : ""}>${esc(level)}</option>`,
+            ).join("")}</select>
+          </div>
+          <div class="field">
+            <label class="label" for="ed-due">Due date</label>
+            <input class="input" id="ed-due" type="date" value="${esc(meta.dueDate ?? "")}" />
+          </div>
+        </div>
+        <label class="check"><input type="checkbox" id="ed-task-done"${flag(meta.done)} /> Done</label>
+      </div>
+      <div class="editor-para-group" data-para-for="note" hidden>
+        <div class="editor-row">
+          <div class="field">
+            <label class="label" for="ed-notebook">Notebook</label>
+            <input class="input" id="ed-notebook" maxlength="80" value="${esc(meta.notebook ?? "")}" placeholder="Notion-style notebook" />
+          </div>
+          <div class="field">
+            <label class="label" for="ed-topic">Topic</label>
+            <input class="input" id="ed-topic" maxlength="80" value="${esc(meta.topic ?? "")}" placeholder="e.g. Memory" />
+          </div>
+        </div>
+      </div>
+      <div class="editor-para-group" data-para-for="resource" hidden>
+        <div class="field">
+          <label class="label" for="ed-url">URL</label>
+          <input class="input" id="ed-url" type="url" inputmode="url" maxlength="500" value="${esc(
+            meta.url ?? "",
+          )}" placeholder="https://" />
+          <span class="hint">Opens in a new tab from the reader.</span>
+        </div>
+      </div>
+      <div class="editor-para-group" data-para-for="flags" hidden>
+        <label class="check"><input type="checkbox" id="ed-favorite"${flag(meta.favorite)} /> Favourite</label>
+        <label class="check"><input type="checkbox" id="ed-archive"${flag(meta.archive)} /> Archived</label>
+      </div>
+    </section>`;
+}
+
+function wireEditorPara(view) {
+  const section = view.querySelector("#para-editor");
+  const typeSelect = view.querySelector("#ed-type");
+  const paint = () => {
+    const type = typeSelect.value;
+    const wants = new Set();
+    if (type === "project") {
+      wants.add("project");
+      wants.add("flags");
+    } else if (type === "task") {
+      wants.add("task");
+    } else if (type === "resource") {
+      wants.add("resource");
+    } else if (NOTE_TYPES.includes(type)) {
+      wants.add("note");
+      wants.add("flags");
+    }
+    section.querySelectorAll("[data-para-for]").forEach((group) => {
+      group.hidden = !wants.has(group.dataset.paraFor);
+    });
+    section.hidden = !wants.size;
+  };
+  typeSelect.addEventListener("change", paint);
+  paint();
+}
+
+// Only the fields the node's own type owns are written, so switching type never
+// smuggles a movie rating or a task priority onto something else.
+export function readParaMeta(view, type) {
+  const field = (id) => view.querySelector(`#${id}`);
+  const text = (id) => String(field(id)?.value ?? "").trim();
+  const on = (id) => field(id)?.checked === true;
+  const meta = {};
+
+  if (type === "project") {
+    meta.status = text("ed-status") || "Inbox";
+    meta.startDate = text("ed-start");
+    meta.endDate = text("ed-end");
+  }
+  if (type === "task") {
+    meta.priority = text("ed-priority");
+    meta.dueDate = text("ed-due");
+    meta.done = on("ed-task-done");
+  }
+  if (type === "resource") meta.url = text("ed-url");
+  if (NOTE_TYPES.includes(type)) {
+    meta.notebook = text("ed-notebook");
+    meta.topic = text("ed-topic");
+  }
+  if (type === "project" || NOTE_TYPES.includes(type)) {
+    meta.favorite = on("ed-favorite");
+    meta.archive = on("ed-archive");
+  }
+  return meta;
+}
 
 function editorMediaSection(node) {
   const isMedia = MEDIA_TYPES.has(node.type);
@@ -444,6 +573,127 @@ function wireEditorMedia(view, node) {
   return readMeta;
 }
 
+function paraPill(text, kind = "") {
+  return `<span class="pill${kind ? ` pill-${kind}` : ""}">${esc(text)}</span>`;
+}
+
+function paraGroup(title, list, { taskToggle = false } = {}) {
+  if (!list.length) return "";
+  return `<div class="para-group">
+      <h3 class="para-group-title">${esc(title)} <span class="para-count">${list.length}</span></h3>
+      <div class="backlink-list">${list
+        .map((other) =>
+          taskToggle && other.type === "task"
+            ? `<div class="para-task">
+                <button class="done-toggle done-toggle-sm" type="button" data-toggle-task="${esc(other.id)}" aria-pressed="${
+                  other.meta?.done === true
+                }" title="${other.meta?.done === true ? "Mark not done" : "Mark done"}"><span aria-hidden="true">${
+                  other.meta?.done === true ? "✓" : "○"
+                }</span></button>
+                <a class="backlink" href="#/node/${esc(other.id)}"><span>${esc(other.title)}</span><span class="arrow" aria-hidden="true">→</span></a>
+              </div>`
+            : `<a class="backlink" href="#/node/${esc(other.id)}">
+                <span><span class="type-mark" style="display:inline-grid;vertical-align:middle;margin-right:8px" aria-hidden="true">${
+                  TYPE_MARK[other.type]
+                }</span>${esc(other.title)}</span>
+                <span class="arrow" aria-hidden="true">→</span>
+              </a>`,
+        )
+        .join("")}</div>
+    </div>`;
+}
+
+// PARA boxes for the reader. Nothing here is stored: the progress bar and the
+// groups are recomputed from the links on every render.
+function paraPanel(node) {
+  const meta = node.meta ?? {};
+
+  if (node.type === "project") {
+    const progress = projectProgress(node);
+    const status = meta.status || "Inbox";
+    const dates = [meta.startDate, meta.endDate].filter(Boolean);
+    return `<section class="panel para-panel" aria-labelledby="para-heading">
+        <div class="panel-head">
+          <h2 id="para-heading">Progress</h2>
+          ${paraPill(status, "status")}
+        </div>
+        <div class="para-progress">${progressBar(progress.percent, progress)}</div>
+        ${dates.length ? `<p class="hint">${esc(fmtDay(dates[0]))} → ${esc(fmtDay(dates[1] ?? dates[0]))}</p>` : ""}
+        ${paraGroup("Tasks", linkedWith(node, ["task"]), { taskToggle: true })}
+        ${paraGroup("Notes", linkedWith(node, NOTE_TYPES))}
+        ${paraGroup("Areas", linkedWith(node, ["area"]))}
+        ${paraGroup("Resources", linkedWith(node, ["resource"]))}
+        ${
+          progress.total
+            ? ""
+            : `<p class="hint">Link a task by writing <code>[[${esc(node.title)}]]</code> inside it, or <code>[[a task]]</code> here — the bar fills as tasks are marked done.</p>`
+        }
+      </section>`;
+  }
+
+  if (node.type === "area") {
+    const projects = linkedWith(node, ["project"]);
+    return `<section class="panel para-panel" aria-labelledby="para-heading">
+        <div class="panel-head"><h2 id="para-heading">In this area</h2><span class="para-count">${projects.length}</span></div>
+        ${paraGroup("Projects", projects)}
+        ${paraGroup("Notes", linkedWith(node, NOTE_TYPES))}
+        ${paraGroup("Tasks", linkedWith(node, ["task"]), { taskToggle: true })}
+        ${paraGroup("Resources", linkedWith(node, ["resource"]))}
+        ${
+          projects.length || linkedWith(node).length
+            ? ""
+            : `<p class="hint">Nothing points here yet. Give a project its area by writing <code>[[${esc(node.title)}]]</code> in the project.</p>`
+        }
+      </section>`;
+  }
+
+  if (node.type === "resource") {
+    const url = String(meta.url ?? "").trim();
+    const safe = /^https?:\/\//i.test(url) ? url : "";
+    return `<section class="panel para-panel" aria-labelledby="para-heading">
+        <div class="panel-head"><h2 id="para-heading">Resource</h2></div>
+        ${
+          safe
+            ? `<a class="resource-link" href="${esc(safe)}" target="_blank" rel="noopener noreferrer">${esc(
+                safe,
+              )}<span aria-hidden="true">↗</span></a>`
+            : `<p class="hint">No URL saved yet — edit this resource to add one.</p>`
+        }
+        ${paraGroup("Projects", linkedWith(node, ["project"]))}
+        ${paraGroup("Areas", linkedWith(node, ["area"]))}
+      </section>`;
+  }
+
+  if (node.type === "task") {
+    const priority = meta.priority || "";
+    const due = meta.dueDate || "";
+    if (!priority && !due) return "";
+    return `<section class="panel para-panel" aria-labelledby="para-heading">
+        <div class="panel-head"><h2 id="para-heading">Task</h2></div>
+        <div class="pill-row">
+          ${priority ? paraPill(priority, `priority-${priority.toLowerCase()}`) : ""}
+          ${due ? paraPill(`due ${fmtDay(due)}`, meta.done ? "" : "due") : ""}
+        </div>
+        ${paraGroup("Projects", linkedWith(node, ["project"]))}
+      </section>`;
+  }
+
+  if (NOTE_TYPES.includes(node.type)) {
+    const notebook = String(meta.notebook ?? "").trim();
+    const topic = String(meta.topic ?? "").trim();
+    if (!notebook && !topic) return "";
+    return `<section class="panel para-panel" aria-labelledby="para-heading">
+        <div class="panel-head"><h2 id="para-heading">Filed under</h2></div>
+        <div class="pill-row">
+          ${notebook ? paraPill(`notebook · ${notebook}`) : ""}
+          ${topic ? paraPill(`topic · ${topic}`) : ""}
+        </div>
+      </section>`;
+  }
+
+  return "";
+}
+
 export function renderNode(view, route) {
   const node = get(route.param);
   if (!node) {
@@ -474,6 +724,8 @@ function renderReader(view, node) {
           <span>created ${esc(fmtDateTime(node.createdAt))}</span>
           <span>updated ${esc(fmtRelative(node.updatedAt))}</span>
           <span>${inbound.length} linked from</span>
+          ${node.meta?.favorite === true ? paraPill("Favourite") : ""}
+          ${node.meta?.archive === true ? paraPill("Archived") : ""}
         </div>
         ${node.tags.length ? `<div class="tag-row">${node.tags
           .map((tag) => `<button class="tag" type="button" data-tag="${esc(tag)}">#${esc(tag)}</button>`)
@@ -498,6 +750,7 @@ function renderReader(view, node) {
       }
 
       ${mediaPanel(node)}
+      ${paraPanel(node)}
 
       <section class="panel" aria-labelledby="linked-from-heading">
         <div class="panel-head">
@@ -540,6 +793,14 @@ function renderReader(view, node) {
 
   view.querySelector("[data-toggle-done]")?.addEventListener("click", () => {
     save({ id: node.id, meta: { ...node.meta, done: !done } });
+  });
+
+  view.querySelectorAll("[data-toggle-task]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const task = get(button.dataset.toggleTask);
+      if (!task) return;
+      save({ id: task.id, meta: { ...task.meta, done: task.meta?.done !== true } });
+    });
   });
 
   wireMediaPanel(view, node);
@@ -587,6 +848,7 @@ function renderEditor(view, node) {
         </div>
         <span class="hint">Markdown-lite: <code>**bold**</code>, <code>- list</code>, <code>#tag</code>, and <code>[[another node]]</code> to link.</span>
       </div>
+      ${editorParaSection(node)}
       ${editorMediaSection(node)}
       <div class="editor-actions">
         <button class="btn btn-primary" type="submit">Save changes</button>
@@ -700,6 +962,7 @@ function renderEditor(view, node) {
   });
 
   const readMediaMeta = wireEditorMedia(view, node);
+  wireEditorPara(view);
 
   view.querySelector("#node-editor").addEventListener("submit", (event) => {
     event.preventDefault();
@@ -715,13 +978,15 @@ function renderEditor(view, node) {
       .split(/[\s,]+/)
       .map((tag) => tag.replace(/^#/, "").trim().toLowerCase())
       .filter(Boolean);
+    const nextType = typeSelect.value;
+    const mediaMeta = MEDIA_TYPES.has(nextType) ? readMediaMeta() : {};
     const saved = save({
       id: node.id,
       title,
-      type: typeSelect.value,
+      type: nextType,
       content: textarea.value,
       tags,
-      meta: readMediaMeta(),
+      meta: { ...node.meta, ...mediaMeta, ...readParaMeta(view, nextType) },
     });
     go(`/node/${saved.id}`);
   });

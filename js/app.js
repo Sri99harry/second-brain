@@ -1,11 +1,12 @@
 import { boot, findByTitle, save, subscribe } from "./store.js";
 import { parseRoute, go, setActive } from "./router.js";
 import { TYPES, TYPE_LABEL } from "./parser.js";
-import { isMediaType } from "./catalog.js";
+import { isMediaType, PROJECT_STATUS, TASK_PRIORITY } from "./catalog.js";
 import { startGate } from "./auth-gate.js";
 import { closeMediaSheet, isMediaSheetOpen, openMediaSheet } from "./media-sheet.js";
 import { renderHome } from "./views/home.js";
 import { renderSearch } from "./views/search.js";
+import { renderProjects } from "./views/projects.js";
 import { renderTags } from "./views/tags.js";
 import { renderNode } from "./views/node.js";
 import { renderShelves } from "./views/shelves.js";
@@ -22,9 +23,62 @@ for (const select of document.querySelectorAll("select[data-types]")) {
   select.innerHTML = TYPES.map((type) => `<option value="${type}">${TYPE_LABEL[type]}</option>`).join("");
 }
 
+const captureDetails = document.getElementById("capture-details");
+const kindChips = [...document.querySelectorAll(".kind-chip")];
+
+// Only what the chosen type needs, so the sheet stays one line plus one control.
+function captureFields(type) {
+  if (type === "project") {
+    return `<div class="field">
+        <label class="label" for="cap-status">Status</label>
+        <select class="select" id="cap-status">${PROJECT_STATUS.map(
+          (status) => `<option value="${status}"${status === "Inbox" ? " selected" : ""}>${status}</option>`,
+        ).join("")}</select>
+      </div>`;
+  }
+  if (type === "task") {
+    return `<div class="capture-row">
+        <div class="field">
+          <label class="label" for="cap-priority">Priority</label>
+          <select class="select" id="cap-priority"><option value="">None</option>${TASK_PRIORITY.map(
+            (level) => `<option value="${level}">${level}</option>`,
+          ).join("")}</select>
+        </div>
+        <div class="field">
+          <label class="label" for="cap-due">Due date</label>
+          <input class="input" id="cap-due" type="date" />
+        </div>
+      </div>`;
+  }
+  if (type === "resource") {
+    return `<div class="field">
+        <label class="label" for="cap-url">URL</label>
+        <input class="input" id="cap-url" type="url" inputmode="url" maxlength="500" placeholder="https://" />
+      </div>`;
+  }
+  return "";
+}
+
+function paintCaptureType(type = captureType.value) {
+  captureType.value = type;
+  for (const chip of kindChips) chip.setAttribute("aria-pressed", String(chip.dataset.kind === type));
+  const markup = captureFields(type);
+  captureDetails.innerHTML = markup;
+  captureDetails.hidden = !markup;
+}
+
+function readCaptureMeta(type) {
+  const value = (id) => String(captureDetails.querySelector(`#${id}`)?.value ?? "").trim();
+  if (type === "project") return { status: value("cap-status") || "Inbox" };
+  if (type === "task") return { priority: value("cap-priority"), dueDate: value("cap-due"), done: false };
+  if (type === "resource") return { url: value("cap-url") };
+  return {};
+}
+
 const routes = {
   home: renderHome,
   search: renderSearch,
+  projects: renderProjects,
   shelves: renderShelves,
   tags: renderTags,
   node: renderNode,
@@ -34,6 +88,7 @@ const routes = {
 const titles = {
   home: "Second Brain — Night Index",
   search: "Search — Second Brain",
+  projects: "Projects — Second Brain",
   shelves: "Shelves — Second Brain",
   tags: "Tags — Second Brain",
   node: "Node — Second Brain",
@@ -66,12 +121,14 @@ let lastFocus = null;
 let sheetOpen = false;
 let ignoreSheetClickUntil = 0;
 
-function openSheet() {
+function openSheet(type = "") {
   if (sheetOpen) {
+    if (type) paintCaptureType(type);
     captureText.focus({ preventScroll: true });
     return;
   }
   sheetOpen = true;
+  if (type) paintCaptureType(type);
   lastFocus = document.activeElement;
   // Touch opens the sheet on pointerup; the click the browser fires afterwards lands
   // on whatever now sits under the finger, which would hit a sheet control by accident.
@@ -97,8 +154,17 @@ function closeSheet() {
 
 function resetSheet() {
   form.reset();
-  captureType.value = "thought";
+  paintCaptureType("thought");
 }
+
+for (const chip of kindChips) {
+  chip.addEventListener("click", () => {
+    paintCaptureType(chip.dataset.kind);
+    captureText.focus({ preventScroll: true });
+  });
+}
+captureType.addEventListener("change", () => paintCaptureType(captureType.value));
+paintCaptureType("thought");
 
 form.addEventListener("submit", (event) => {
   event.preventDefault();
@@ -110,7 +176,7 @@ form.addEventListener("submit", (event) => {
   const [first, ...rest] = raw.split("\n");
   const title = first.trim();
   const content = rest.join("\n").trim();
-  const node = save({ title, type: captureType.value, content, tags: [] });
+  const node = save({ title, type: captureType.value, content, tags: [], meta: readCaptureMeta(captureType.value) });
   const isMedia = isMediaType(node.type);
   closeSheet();
   resetSheet();
@@ -158,7 +224,7 @@ document.addEventListener("click", (event) => {
   const open = event.target.closest("[data-open-capture]");
   if (open) {
     event.preventDefault();
-    openSheet();
+    openSheet(open.dataset.captureType || "");
     return;
   }
 
