@@ -178,6 +178,9 @@ function render() {
     return;
   }
   setActive(route.name);
+  // Cinema is the one shelf that needs the full width; every other view keeps
+  // the reading column.
+  view.classList.toggle("view-wide", route.name === "cinema");
   try {
     routes[route.name](view, route);
   } catch (error) {
@@ -359,6 +362,8 @@ document.addEventListener("keydown", (event) => {
   }
 
   if (!inField && !event.metaKey && !event.ctrlKey && event.key === "/") {
+    // Cinema runs its own search on this page, so the shortcut belongs to it.
+    if (parseRoute().name === "cinema") return;
     event.preventDefault();
     go("/search");
     requestAnimationFrame(() => document.getElementById("search-input")?.focus());

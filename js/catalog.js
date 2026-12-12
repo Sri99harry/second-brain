@@ -212,24 +212,107 @@ export function cinemaGroupFor(status) {
   return CINEMA_STATUS_GROUPS.find((group) => group.statuses.includes(status)) ?? null;
 }
 
-// The Notion `Type` property values. Stored in `meta.types[]`, not as node types.
-export const CINEMA_TYPE_VALUES = ["Movie", "Web Series", "Mini Series", "Doc Series"];
-
-// The Notion "Movie Data" dashboards, as tabs over one dataset instead of twelve
-// saved views. `statuses` turns a dashboard into a status filter; `groupBy` turns
-// it into the grouped list Notion shows.
-export const CINEMA_TABS = [
+// The status pills, as buckets rather than one pill per Notion option: every
+// Notion status lands in exactly one bucket (see `cinemaBucketFor`), so no title
+// can drop off the shelf because its status was not one of the eight.
+export const CINEMA_STATUS_BUCKETS = [
   { key: "all", label: "All" },
-  { key: "watching", label: "Watching now", statuses: CINEMA_STATUS_GROUPS[1].statuses },
-  { key: "todo", label: "Yet to watch", statuses: CINEMA_STATUS_GROUPS[0].statuses },
-  { key: "rewatch", label: "Rewatch", flag: "rewatch" },
-  { key: "types", label: "Types", directory: "types" },
-  { key: "genres", label: "Genres", directory: "genres" },
-  { key: "languages", label: "Languages", directory: "languages" },
-  { key: "ratings", label: "Ratings", directory: "ratings" },
-  { key: "directors", label: "Directors", groupBy: "directors" },
-  { key: "actors", label: "Actors", groupBy: "actors" },
-  { key: "adapted", label: "Adapted from", flag: "adaptedFrom" },
+  { key: "watching", label: "Watching", statuses: ["In progress", "Watching now", "Watching"] },
+  { key: "todo", label: "Yet to Watch", statuses: ["Not started", "Not Found", "Downloaded"] },
+  { key: "completed", label: "Completed", statuses: ["Done", "Completed", "Finished"] },
+  { key: "rewatch", label: "Rewatch", rewatch: true },
+  {
+    key: "hold",
+    label: "On Hold",
+    statuses: ["Waiting for show to Complete", "Waiting for new Season", "On Hold", "Paused"],
+  },
+  { key: "dropped", label: "Dropped", statuses: ["Not Gonna Watch it Anymore", "Dropped"] },
+];
+
+// A status nobody assigned still lands in the bucket its Notion group points at,
+// and a status outside the option list falls into Yet to Watch rather than
+// nowhere at all.
+const BUCKET_FOR_GROUP = { todo: "todo", progress: "hold", complete: "completed" };
+
+export function cinemaBucketFor(status) {
+  const value = String(status ?? "").trim();
+  const exact = CINEMA_STATUS_BUCKETS.find((bucket) => bucket.statuses?.includes(value));
+  if (exact) return exact;
+  const key = BUCKET_FOR_GROUP[cinemaGroupFor(value)?.key] ?? "todo";
+  return CINEMA_STATUS_BUCKETS.find((bucket) => bucket.key === key);
+}
+
+const YES_FLAGS = new Set(["yes", "true", "y", "1", "rewatch", "re-watch"]);
+
+export function cinemaHasRewatch(node) {
+  const value = node?.meta?.rewatch;
+  if (value === true) return true;
+  const text = String(value ?? "").trim().toLowerCase();
+  if (!text) return false;
+  if (YES_FLAGS.has(text)) return true;
+  return !["no", "none", "false", "n", "0"].includes(text);
+}
+
+// Every bucket a title belongs to: its status bucket, plus Rewatch when flagged.
+export function cinemaBucketKeys(node) {
+  const bucket = cinemaBucketFor(node?.meta?.status || CINEMA_STATUS_DEFAULT);
+  const keys = bucket && bucket.key !== "all" ? [bucket.key] : [];
+  if (cinemaHasRewatch(node) && !keys.includes("rewatch")) keys.push("rewatch");
+  return keys;
+}
+
+// The `Type` property values. Stored in `meta.types[]`, not as node types, so
+// one database can hold films, series and documentaries side by side.
+export const CINEMA_CONTENT_TYPES = [
+  "Movie",
+  "TV Series",
+  "Miniseries",
+  "Docuseries",
+  "Documentary",
+  "Sitcom",
+  "Short Film",
+  "Special",
+];
+
+// Notion's own spellings and the label an import is most likely to write, folded
+// onto one of the eight above so a saved "Web Series" still browses as a TV
+// Series instead of forming a category of its own.
+const CONTENT_TYPE_ALIASES = {
+  "web series": "TV Series",
+  "web-series": "TV Series",
+  "tv series": "TV Series",
+  "tv show": "TV Series",
+  "tv shows": "TV Series",
+  series: "TV Series",
+  "mini series": "Miniseries",
+  "mini-series": "Miniseries",
+  miniseries: "Miniseries",
+  "doc series": "Docuseries",
+  "docu series": "Docuseries",
+  docuseries: "Docuseries",
+  "documentry": "Documentary",
+  documentaries: "Documentary",
+  documentary: "Documentary",
+  film: "Movie",
+  films: "Movie",
+  movies: "Movie",
+};
+
+export function cinemaContentType(value) {
+  const clean = String(value ?? "").trim();
+  if (!clean) return "";
+  const exact = CINEMA_CONTENT_TYPES.find((type) => type.toLowerCase() === clean.toLowerCase());
+  return exact ?? CONTENT_TYPE_ALIASES[clean.toLowerCase()] ?? clean;
+}
+
+// Kept for the reader/editor datalists: they offer the eight canonical values.
+export const CINEMA_TYPE_VALUES = CINEMA_CONTENT_TYPES;
+
+export const CINEMA_SORTS = [
+  { key: "added", label: "Recently added" },
+  { key: "title", label: "Title A–Z" },
+  { key: "year", label: "Release year" },
+  { key: "rating", label: "Personal rating" },
 ];
 
 // The category directories the Notion "Movie Data" hub browses by. Each one reads

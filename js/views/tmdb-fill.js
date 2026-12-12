@@ -35,14 +35,30 @@ function bodyHtml(compact) {
   }
 
   if (state.total || state.running || state.finished || state.paused) {
-    const percent = state.total ? Math.round((state.done / state.total) * 100) : 0;
+    // Three segments of the same total: how much is processed, how much of that
+    // matched, and how much was left unmatched. One bar of `done` said "110 of
+    // 110" even when nothing had matched, which reads as a finished job.
+    const share = (count) => (state.total ? Math.round((count / state.total) * 1000) / 10 : 0);
+    const matched = Math.min(state.matched, state.total);
+    const left = Math.min(unmatched.length, Math.max(0, state.total - matched));
+    const failed = Math.min(state.failed, Math.max(0, state.total - matched - left));
+    const segments = [
+      { key: "matched", count: matched },
+      { key: "unmatched", count: left },
+      { key: "failed", count: failed },
+    ]
+      .map((segment) => `<span class="fill-seg is-${segment.key}" style="--w: ${share(segment.count)}%"></span>`)
+      .join("");
     parts.push(`<div class="fill-progress">
         <p class="fill-count" role="status">${state.done} / ${state.total} · Matched ${state.matched} · Unmatched ${unmatched.length}${
           state.failed ? ` · Left for a retry ${state.failed}` : ""
         }</p>
-        <div class="fill-bar" style="--p: ${percent}%" role="progressbar" aria-valuemin="0" aria-valuemax="${
-          state.total
-        }" aria-valuenow="${state.done}" aria-label="TMDB auto-fill progress"><span></span></div>
+        <div class="fill-bar" role="progressbar" aria-valuemin="0" aria-valuemax="${state.total}" aria-valuenow="${state.done}" aria-valuetext="${state.done} of ${state.total} processed, ${state.matched} matched" aria-label="TMDB auto-fill progress">${segments}</div>
+        <ul class="fill-legend">
+          <li><span class="fill-key is-matched" aria-hidden="true"></span>Matched ${matched}</li>
+          <li><span class="fill-key is-unmatched" aria-hidden="true"></span>Unmatched ${left}</li>
+          ${failed ? `<li><span class="fill-key is-failed" aria-hidden="true"></span>Left for a retry ${failed}</li>` : ""}
+        </ul>
         ${state.running && state.current ? `<p class="hint fill-current">Matching ${esc(state.current)}…</p>` : ""}
         ${state.paused ? `<p class="hint">Paused at ${state.done} of ${state.total}. Start again to carry on.</p>` : ""}
         ${state.error ? `<p class="hint" data-kind="error">${esc(state.error)}</p>` : ""}
