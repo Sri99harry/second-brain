@@ -1,4 +1,5 @@
-import { clearAll, exportData, getSettings, importData, setSettings, stats, storageStatus } from "../store.js";
+import { all, clearAll, exportData, getSettings, importData, save, setSettings, stats, storageStatus } from "../store.js";
+import { applyImport, buildImportPlan, summarise, unzip } from "../notion-import.js";
 import { hasFirebaseKey } from "../firebase-config.js";
 import { syncEmail, syncStatus } from "../sync.js";
 import { auth, signOut } from "../firebase.js";
@@ -96,6 +97,24 @@ export function renderSettings(view) {
           </label>
         </div>
         <p class="hint" id="backup-status">${counts.nodes} nodes ready to export.</p>
+      </section>
+
+      <section class="card" aria-labelledby="notion-heading">
+        <h2 id="notion-heading">Import from Notion</h2>
+        <p>
+          Upload the zip Notion sends you (export with “No files or images”). Areas, projects, tasks, notes, resources,
+          films, series and books come across with their properties; a relation becomes a real
+          <code>[[Title]]</code> link, lookup tables are skipped, and importing the export again updates in place
+          instead of duplicating.
+        </p>
+        <div class="row">
+          <label class="btn btn-quiet" style="cursor: pointer">
+            Choose Notion .zip
+            <input type="file" id="notion-file" accept="application/zip,.zip" hidden />
+          </label>
+          <button class="btn btn-primary" type="button" id="notion-apply" hidden>Import</button>
+        </div>
+        <p class="hint" id="notion-status">Nothing chosen yet.</p>
       </section>
 
       <section class="card" aria-labelledby="sync-heading">
@@ -229,6 +248,60 @@ export function renderSettings(view) {
       window.alert(`Import failed: ${error.message}`);
     } finally {
       event.target.value = "";
+    }
+  });
+
+  let notionPlan = null;
+  const notionStatus = view.querySelector("#notion-status");
+  const notionApply = view.querySelector("#notion-apply");
+
+  view.querySelector("#notion-file").addEventListener("change", async (event) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    notionPlan = null;
+    notionApply.hidden = true;
+    notionStatus.textContent = `Reading “${file.name}”…`;
+    try {
+      const files = await unzip(new Uint8Array(await file.arrayBuffer()));
+      const plan = buildImportPlan({ files, existing: all() });
+      const summary = summarise(plan);
+      notionStatus.textContent = plan.nodes.length
+        ? `Found ${summary.text}. Nothing is saved until you import.`
+        : `${summary.text} This zip may be one part of a larger export — upload the part that holds your databases.`;
+      if (plan.nodes.length) {
+        notionPlan = plan;
+        notionApply.textContent = `Import ${plan.nodes.length} nodes`;
+        notionApply.hidden = false;
+      }
+    } catch (error) {
+      notionStatus.textContent = `Could not read that zip: ${error.message}`;
+    } finally {
+      event.target.value = "";
+    }
+  });
+
+  notionApply.addEventListener("click", async () => {
+    if (!notionPlan) return;
+    const plan = notionPlan;
+    notionPlan = null;
+    notionApply.disabled = true;
+    try {
+      let shown = 0;
+      await applyImport(plan, {
+        save,
+        onProgress: (done, total) => {
+          if (done - shown < 10 && done !== total) return;
+          shown = done;
+          notionStatus.textContent = `Importing ${done} of ${total}…`;
+        },
+      });
+      notionStatus.textContent = `Imported ${plan.nodes.length} nodes. Lookup tables stayed out, and a re-import will update these in place.`;
+      toast(`Imported ${plan.nodes.length} nodes from Notion`);
+    } catch (error) {
+      notionStatus.textContent = `Import stopped: ${error.message}. What was written so far is kept.`;
+    } finally {
+      notionApply.hidden = true;
+      notionApply.disabled = false;
     }
   });
 

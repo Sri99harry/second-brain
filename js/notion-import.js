@@ -1,0 +1,545 @@
+// Notion export → second-brain nodes. No DOM and no network calls: the importer
+// takes the bytes of a Notion `.zip` and returns a plan, so the whole mapping is
+// testable in plain Node (see /tmp/probe/notion-import-check.mjs).
+//
+// Notion exports a database as a folder holding one `<Title> <32-hex>.md` per row
+// and a `<Database> <32-hex>_all.csv` with the row properties. Rows are matched
+// to their Markdown by title; the hex id in the filename becomes `meta.notionId`,
+// which is what makes a second import update instead of duplicate.
+
+import {
+  BOOK_TYPE_VALUES,
+  PROJECT_STATUS,
+  TASK_PRIORITY,
+} from "./catalog.js";
+
+// ── zip ─────────────────────────────────────────────────────────────────────
+// A full workspace export can arrive as `Part-1.zip` inside the outer zip, so
+// nested archives are opened instead of skipped.
+
+const EOCD = 0x06054b50;
+const CENTRAL = 0x02014b50;
+const LOCAL = 0x04034b50;
+const MAX_NESTING = 4;
+
+export async function unzip(bytes, { depth = MAX_NESTING } = {}) {
+  const files = new Map();
+  await readZip(bytes, files, depth);
+  return files;
+}
+
+async function readZip(bytes, files, depth) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const end = findEocd(view);
+  if (end < 0) throw new Error("That file is not a zip archive.");
+
+  const count = view.getUint16(end + 10, true);
+  let offset = view.getUint32(end + 16, true);
+  const decoder = new TextDecoder("utf-8");
+
+  for (let i = 0; i < count; i += 1) {
+    if (offset + 46 > view.byteLength || view.getUint32(offset, true) !== CENTRAL) break;
+
+    const method = view.getUint16(offset + 10, true);
+    const compressedSize = view.getUint32(offset + 20, true);
+    const nameLength = view.getUint16(offset + 28, true);
+    const extraLength = view.getUint16(offset + 30, true);
+    const commentLength = view.getUint16(offset + 32, true);
+    const localOffset = view.getUint32(offset + 42, true);
+    const name = decoder.decode(bytes.subarray(offset + 46, offset + 46 + nameLength));
+    offset += 46 + nameLength + extraLength + commentLength;
+
+    if (name.endsWith("/") || name.startsWith("__MACOSX/")) continue;
+    if (localOffset + 30 > view.byteLength || view.getUint32(localOffset, true) !== LOCAL) continue;
+
+    const localName = view.getUint16(localOffset + 26, true);
+    const localExtra = view.getUint16(localOffset + 28, true);
+    const start = localOffset + 30 + localName + localExtra;
+    const raw = bytes.subarray(start, start + compressedSize);
+
+    if (/\.zip$/i.test(name) && depth > 0) {
+      try {
+        await readZip(await inflate(raw, method), files, depth - 1);
+      } catch {
+        // A damaged inner archive must not lose the rest of the export.
+      }
+      continue;
+    }
+    files.set(name, await inflate(raw, method));
+  }
+  return files;
+}
+
+function findEocd(view) {
+  const floor = Math.max(0, view.byteLength - 22 - 0xffff);
+  for (let i = view.byteLength - 22; i >= floor; i -= 1) {
+    if (view.getUint32(i, true) === EOCD) return i;
+  }
+  return -1;
+}
+
+async function inflate(bytes, method) {
+  if (method === 0) return bytes.slice();
+  if (method !== 8) throw new Error(`Unsupported zip compression (method ${method}).`);
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+// ── names and csv ───────────────────────────────────────────────────────────
+
+const NOTION_ID_ANY = /(^|\s)([0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?=\s|$|[._-])/gi;
+const NOTION_ID_ONE = /(^|\s)([0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?=\s|$|[._-])/i;
+
+export function stripNotionId(name) {
+  return String(name ?? "")
+    .replace(NOTION_ID_ANY, "$1")
+    .replace(/\.(md|csv|zip)$/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function notionIdOf(name) {
+  const match = String(name ?? "").match(NOTION_ID_ONE);
+  return match ? match[2].replace(/-/g, "").toLowerCase() : "";
+}
+
+// RFC 4180: quotes protect commas and newlines, "" is a literal quote.
+export function parseCsv(text) {
+  const source = String(text ?? "").replace(/^\uFEFF/, "");
+  const rows = [];
+  let row = [];
+  let field = "";
+  let quoted = false;
+
+  for (let i = 0; i < source.length; i += 1) {
+    const char = source[i];
+    if (quoted) {
+      if (char === '"') {
+        if (source[i + 1] === '"') {
+          field += '"';
+          i += 1;
+        } else quoted = false;
+      } else field += char;
+    } else if (char === '"') {
+      quoted = true;
+    } else if (char === ",") {
+      row.push(field);
+      field = "";
+    } else if (char === "\n") {
+      row.push(field);
+      rows.push(row);
+      row = [];
+      field = "";
+    } else if (char !== "\r") {
+      field += char;
+    }
+  }
+  if (field || row.length) {
+    row.push(field);
+    rows.push(row);
+  }
+  return rows.filter((cells) => cells.some((cell) => cell.trim()));
+}
+
+export function csvRecords(text) {
+  const [header, ...rows] = parseCsv(text);
+  if (!header) return [];
+  const keys = header.map((name) => COLUMNS[columnKey(name)] ?? columnKey(name));
+  return rows.map((cells) => Object.fromEntries(cells.map((cell, i) => [keys[i] ?? `column${i}`, cell])));
+}
+
+function columnKey(name) {
+  return String(name ?? "")
+    .toLowerCase()
+    .replace(/\(([^)]*)\)/g, " $1 ")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+// Notion property names differ per workspace, so each one maps to the meta key
+// the views already read (`CINEMA_META_FIELDS`, `BOOK_META_FIELDS`).
+const COLUMNS = {
+  name: "title",
+  title: "title",
+  status: "status",
+  priority: "priority",
+  date: "dueDate",
+  "due date": "dueDate",
+  done: "done",
+  complete: "done",
+  "start date": "startDate",
+  "end date": "endDate",
+  archive: "archive",
+  archived: "archive",
+  favorite: "favorite",
+  favourite: "favorite",
+  notebook: "notebook",
+  topic: "topic",
+  url: "url",
+  link: "url",
+  genre: "genres",
+  genres: "genres",
+  language: "languages",
+  languages: "languages",
+  rating: "ratingLabel",
+  type: "types",
+  "type of movies": "types",
+  "series type": "seriesType",
+  rewatch: "rewatch",
+  "where to watch": "whereToWatch",
+  "movie series": "movieSeries",
+  runtime: "runTime",
+  "run time": "runTime",
+  "watched on": "watchedOn",
+  awards: "awards",
+  actors: "actors",
+  master: "directors",
+  "master directors": "directors",
+  directors: "directors",
+  "based on": "basedOn",
+  "adapted from": "adaptedFrom",
+  "adapted to cinema": "adaptedMovie",
+  author: "author",
+  authors: "author",
+  year: "year",
+  series: "series",
+  "first read": "firstRead",
+  "times read": "timesRead",
+  area: "area",
+  areas: "area",
+  project: "project",
+  projects: "project",
+  note: "note",
+  notes: "note",
+  task: "task",
+  tasks: "task",
+  resource: "resource",
+  resources: "resource",
+  book: "book",
+  books: "book",
+  movie: "movie",
+  movies: "movie",
+  pictures: "movie",
+};
+
+const DATABASES = [
+  { names: ["area", "areas"], type: "area" },
+  { names: ["project", "projects"], type: "project" },
+  { names: ["task", "tasks"], type: "task" },
+  { names: ["note", "notes"], type: "note" },
+  { names: ["resource", "resources"], type: "resource" },
+  { names: ["pictures", "movie data", "movies", "cinema", "web series", "films"], type: "cinema" },
+  { names: ["book", "books", "book world", "novels", "plays", "novel series", "reading"], type: "book" },
+];
+
+// Lookup tables hold the option lists the other databases point at, not content.
+const LOOKUPS = new Set([
+  "genre", "genres", "rating", "ratings", "actor", "actors", "director", "directors",
+  "language", "languages", "year", "years", "award", "awards", "rewatch", "where to watch",
+  "master", "masters", "status", "type", "types", "tags", "tag", "select", "selects",
+  "movie series", "series type", "type of movies", "categories", "category",
+]);
+
+function databaseFor(name) {
+  const flat = columnKey(stripNotionId(name).replace(/_all$/i, ""));
+  const singular = flat.endsWith("s") ? flat.slice(0, -1) : flat;
+  for (const entry of DATABASES) {
+    if (entry.names.includes(flat) || entry.names.includes(singular)) return entry;
+  }
+  if (LOOKUPS.has(flat) || LOOKUPS.has(singular)) return null;
+  return undefined;
+}
+
+const cell = (cells, ...keys) => {
+  for (const key of keys) {
+    const value = cells[key];
+    if (value != null && String(value).trim()) return String(value).trim();
+  }
+  return "";
+};
+
+const list = (value) =>
+  String(value ?? "")
+    .split(/\s*[,;]\s*/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+
+const bool = (value) => /^(yes|true|1|y|✓|checked|done)$/i.test(String(value ?? "").trim());
+
+const date = (value) => {
+  const raw = String(value ?? "").trim();
+  const match = raw.match(/^\d{4}-\d{2}-\d{2}/);
+  return match ? match[0] : raw;
+};
+
+const compact = (meta) => {
+  for (const key of Object.keys(meta)) {
+    const value = meta[key];
+    if (value === undefined || value === "" || (Array.isArray(value) && !value.length)) delete meta[key];
+  }
+  return meta;
+};
+
+// ── page bodies ─────────────────────────────────────────────────────────────
+
+export function cleanBody(markdown, title) {
+  let text = String(markdown ?? "").replace(/^\uFEFF/, "");
+  if (title) {
+    const heading = text.match(/^\s*#\s+(.+?)\s*$/m);
+    if (heading && heading[1].trim() === title.trim()) {
+      text = text.slice(0, heading.index) + text.slice(heading.index + heading[0].length);
+    }
+  }
+  return text
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, "") // images are not exported, so their paths would be dead
+    .replace(/\[([^\]\n]+)\]\(([^)\n]*?)(?:%20|\s)?[0-9a-f]{32}\.md(?:#[^)]*)?\)/gi, "[[$1]]")
+    .replace(/\[([^\]\n]+)\]\(\1\.md\)/g, "[[$1]]")
+    .replace(/[ \t]+$/gm, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+// ── the plan ────────────────────────────────────────────────────────────────
+
+export function buildImportPlan({ files, existing = [] }) {
+  const texts = new Map();
+  for (const [path, bytes] of files) {
+    if (/\.(md|csv)$/i.test(path)) texts.set(path, new TextDecoder("utf-8").decode(bytes));
+  }
+
+  const byFolder = new Map();
+  for (const path of texts.keys()) {
+    const slash = path.lastIndexOf("/");
+    const folder = slash < 0 ? "" : path.slice(0, slash);
+    if (!byFolder.has(folder)) byFolder.set(folder, []);
+    byFolder.get(folder).push(path);
+  }
+
+  const plan = { nodes: [], counts: {}, warnings: [] };
+  const bump = (key, by = 1) => {
+    plan.counts[key] = (plan.counts[key] ?? 0) + by;
+  };
+  const known = new Map();
+  for (const node of existing) {
+    const id = node?.meta?.notionId;
+    if (id) known.set(String(id), node.id);
+  }
+
+  for (const [folder, paths] of byFolder) {
+    const csvPath = paths.find((path) => /_all\.csv$/i.test(path)) ?? paths.find((path) => /\.csv$/i.test(path));
+    if (!csvPath) continue; // loose pages are handled after the databases
+
+    const entry = databaseFor(csvPath.split("/").pop());
+    const records = csvRecords(texts.get(csvPath));
+    if (entry === null) {
+      bump("lookupRows", records.length);
+      continue;
+    }
+
+    const pages = pagesByTitle(paths, texts);
+    for (const record of records) {
+      const title = cell(record, "title") || "Untitled";
+      const page = takePage(pages, title);
+      const node = recordToNode(record, { title, page, kind: entry?.type ?? "note" });
+      node.id = known.get(node.meta.notionId) ?? undefined;
+      plan.nodes.push(node);
+      bump(node.type === "movie" || node.type === "series" ? "cinema" : node.type);
+    }
+  }
+
+  // Pages outside any database still belong in the brain, as notes.
+  for (const path of texts.keys()) {
+    if (!/\.md$/i.test(path)) continue;
+    const folder = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
+    if ((byFolder.get(folder) ?? []).some((item) => /\.csv$/i.test(item))) continue; // a database row
+    const file = path.split("/").pop();
+    const title = stripNotionId(file) || "Untitled";
+    const notionId = notionIdOf(file) || `title:${columnKey(title)}`;
+    plan.nodes.push({
+      id: known.get(notionId) ?? undefined,
+      title,
+      type: "note",
+      content: cleanBody(texts.get(path), title),
+      meta: { notionId },
+    });
+    bump("note");
+  }
+
+  linkRelations(plan);
+  plan.counts.total = plan.nodes.length;
+  return plan;
+}
+
+function pagesByTitle(paths, texts) {
+  const pages = new Map();
+  for (const path of paths) {
+    const file = path.split("/").pop();
+    if (!/\.md$/i.test(file)) continue;
+    const key = columnKey(stripNotionId(file));
+    if (!pages.has(key)) pages.set(key, []);
+    pages.get(key).push({ path, file, text: texts.get(path) });
+  }
+  return pages;
+}
+
+function takePage(pages, title) {
+  const queue = pages.get(columnKey(title));
+  return queue && queue.length ? queue.shift() : null;
+}
+
+function recordToNode(record, { title, page, kind }) {
+  const source = page?.text ?? "";
+  const notionId = notionIdOf(page?.file ?? "") || `title:${columnKey(title)}`;
+  const meta = { notionId };
+  const name = title.trim() || "Untitled";
+  const relations = [];
+
+  if (kind === "cinema") {
+    const types = list(cell(record, "types"));
+    const series = types.some((value) => /series/i.test(value)) || /series/i.test(cell(record, "seriesType"));
+    Object.assign(meta, {
+      status: cell(record, "status"),
+      types,
+      seriesType: cell(record, "seriesType"),
+      genres: list(cell(record, "genres")),
+      languages: list(cell(record, "languages")),
+      movieSeries: cell(record, "movieSeries"),
+      runTime: cell(record, "runTime"),
+      directors: list(cell(record, "directors")),
+      actors: list(cell(record, "actors")),
+      awards: list(cell(record, "awards")),
+      whereToWatch: list(cell(record, "whereToWatch")),
+      rewatch: cell(record, "rewatch"),
+      watchedOn: date(cell(record, "watchedOn")),
+      basedOn: cell(record, "basedOn"),
+      // The reader resolves this title with findByTitle, so it is stored plain;
+      // linkRelations adds the [[Title]] link that makes the backlink.
+      adaptedFrom: list(cell(record, "adaptedFrom"))[0],
+      year: cell(record, "year"),
+    });
+    relations.push(...list(cell(record, "movie", "movies")));
+    return { type: series ? "series" : "movie", title: name, content: cleanBody(source, name), meta: compact(meta), relations };
+  }
+
+  if (kind === "book") {
+    const bookType = list(cell(record, "types"))[0] || BOOK_TYPE_VALUES[0];
+    Object.assign(meta, {
+      author: cell(record, "author"),
+      bookType: BOOK_TYPE_VALUES.includes(bookType) ? bookType : bookType,
+      genres: list(cell(record, "genres")),
+      languages: list(cell(record, "languages")),
+      ratingLabel: cell(record, "ratingLabel"),
+      year: cell(record, "year"),
+      series: cell(record, "series"),
+      status: cell(record, "status"),
+      firstRead: date(cell(record, "firstRead")),
+      timesRead: cell(record, "timesRead"),
+      adaptedMovie: list(cell(record, "adaptedMovie"))[0],
+    });
+    if (cell(record, "done")) meta.done = bool(cell(record, "done"));
+    relations.push(...list(cell(record, "book", "books")));
+    return { type: "book", title: name, content: cleanBody(source, name), meta: compact(meta), relations };
+  }
+
+  const type = ["area", "project", "task", "note", "resource"].includes(kind) ? kind : "note";
+  const status = cell(record, "status");
+  const priority = cell(record, "priority");
+  Object.assign(meta, {
+    status: type === "project" ? status || "Inbox" : undefined,
+    priority: type === "task" ? (TASK_PRIORITY.includes(priority) ? priority : priority || "Medium") : undefined,
+    dueDate: type === "task" ? date(cell(record, "dueDate")) : undefined,
+    startDate: type === "project" ? date(cell(record, "startDate")) : undefined,
+    endDate: type === "project" ? date(cell(record, "endDate")) : undefined,
+    url: type === "resource" ? cell(record, "url") : undefined,
+    notebook: type === "note" ? cell(record, "notebook") : undefined,
+    topic: type === "note" ? cell(record, "topic") : undefined,
+  });
+  if (cell(record, "done")) meta.done = bool(cell(record, "done"));
+  if (cell(record, "archive")) meta.archive = bool(cell(record, "archive"));
+  if (cell(record, "favorite")) meta.favorite = bool(cell(record, "favorite"));
+  if (type === "project" && !PROJECT_STATUS.includes(meta.status)) meta.status = "Inbox";
+
+  for (const field of ["area", "project", "note", "task", "resource"]) {
+    relations.push(...list(cell(record, field)));
+  }
+  return { type, title: name, content: cleanBody(source, name), meta: compact(meta), relations };
+}
+
+// Relations are kept as `[[Title]]` in the body: the store reads links from
+// content only, and that is what fills backlinks and the project rollup.
+function linkRelations(plan) {
+  const byTitle = new Map();
+  for (const node of plan.nodes) byTitle.set(columnKey(node.title), node);
+  const backlinks = new Map();
+
+  for (const node of plan.nodes) {
+    const titles = [...(node.relations ?? [])];
+    if (node.meta?.adaptedFrom) titles.push(node.meta.adaptedFrom);
+    if (node.meta?.adaptedMovie) titles.push(node.meta.adaptedMovie);
+    for (const title of titles) {
+      const target = byTitle.get(columnKey(title));
+      if (target === node) continue;
+      appendLink(node, title, Boolean(target));
+      if (target) {
+        if (!backlinks.has(target)) backlinks.set(target, new Set());
+        backlinks.get(target).add(node.title);
+      }
+    }
+  }
+
+  for (const [node, titles] of backlinks) {
+    for (const title of titles) appendLink(node, title);
+  }
+}
+
+// A relation naming the node's own title is only skipped when it really points
+// at nothing: a film and its book can share a title, and that link must exist.
+function appendLink(node, title, sameTitledTarget = false) {
+  const clean = String(title ?? "").trim();
+  if (!clean) return;
+  if (!sameTitledTarget && columnKey(clean) === columnKey(node.title)) return;
+  const token = `[[${clean}]]`;
+  if (node.content.includes(token)) return;
+  node.content = node.content ? `${node.content}\n\n${token}` : token;
+}
+
+export function summarise(plan) {
+  const order = ["area", "project", "task", "note", "resource", "cinema", "book"];
+  const labels = {
+    area: "areas",
+    project: "projects",
+    task: "tasks",
+    note: "notes",
+    resource: "resources",
+    cinema: "films & series",
+    book: "books",
+  };
+  const parts = order
+    .filter((key) => plan.counts[key])
+    .map((key) => `${plan.counts[key]} ${labels[key]}`);
+  if (plan.counts.lookupRows) parts.push(`${plan.counts.lookupRows} lookup rows skipped`);
+  return {
+    total: plan.nodes.length,
+    text: parts.length ? parts.join(" · ") : "No importable rows found.",
+  };
+}
+
+// Writes the plan through the store, yielding so a large workspace does not
+// freeze the tab while the sync queue fills.
+export async function applyImport(plan, { save, onProgress } = {}) {
+  let done = 0;
+  for (const node of plan.nodes) {
+    save({
+      id: node.id,
+      title: node.title,
+      type: node.type,
+      content: node.content,
+      createdAt: node.createdAt,
+      meta: node.meta,
+    });
+    done += 1;
+    if (onProgress) onProgress(done, plan.nodes.length);
+    if (done % 25 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  return done;
+}

@@ -1,4 +1,4 @@
-const CACHE = "second-brain-v19";
+const CACHE = "second-brain-v20";
 
 const PRECACHE = [
   "./",
@@ -19,6 +19,7 @@ const PRECACHE = [
   "./js/media-sheet.js",
   "./js/catalog.js",
   "./js/para.js",
+  "./js/notion-import.js",
   "./js/firebase-config.js",
   "./js/firebase.js",
   "./js/sync-core.js",
