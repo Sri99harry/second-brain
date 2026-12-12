@@ -1,6 +1,5 @@
 import {
   CINEMA_CONTENT_TYPES,
-  CINEMA_DIRECTORY,
   CINEMA_SORTS,
   CINEMA_STATUS_BUCKETS,
   MEDIA_CATALOG,
@@ -9,25 +8,13 @@ import {
   isCinemaType,
 } from "./catalog.js";
 
-// Everything the Cinema page decides about a title, without touching the DOM:
-// the URL state, the matching, the sorting and the counts. `views/cinema.js`
-// draws it; `/tmp/probe/cinema-check.mjs` drives it in plain Node.
-
-// Multi-select groups inside the Filter drawer. Values inside one group are ORed
-// (Telugu or Hindi), groups are ANDed (… and Thriller and Completed).
-export const CINEMA_FILTERS = [
-  { key: "genre", label: "Genres", read: (node) => listOf(node.meta?.genres) },
-  { key: "director", label: "Directors", read: (node) => listOf(node.meta?.directors) },
-  { key: "actor", label: "Actors", read: (node) => listOf(node.meta?.actors) },
-  { key: "lang", label: "Languages", read: (node) => listOf(node.meta?.languages) },
-  { key: "rating", label: "Ratings", read: (node) => listOf([node.meta?.ratingLabel]) },
-  { key: "year", label: "Years", read: (node) => listOf([node.meta?.year]) },
-];
-
-export const CINEMA_FILTER_KEYS = CINEMA_FILTERS.map((filter) => filter.key);
+// What the Cinema hub and its category pages decide about a title, without
+// touching the DOM: the categories, their counts, the sub-page route, the
+// search and the sorting. `views/cinema.js` draws it; `/tmp/probe/cinema-check.mjs`
+// drives it in plain Node.
 
 const SORT_KEYS = CINEMA_SORTS.map((sort) => sort.key);
-const STATUS_KEYS = CINEMA_STATUS_BUCKETS.map((bucket) => bucket.key);
+const STATUS_SHELVES = ["watching", "todo", "completed", "rewatch"];
 
 function listOf(value) {
   return [value ?? []]
@@ -39,7 +26,9 @@ function listOf(value) {
 // The Notion Type on a card: the saved values first, folded onto the eight
 // content types; a title with none still reads as a Film or a TV Series.
 export function contentTypeOf(node) {
-  const saved = listOf(node?.meta?.types).map(cinemaContentType).filter(Boolean);
+  const saved = listOf(node?.meta?.types)
+    .map(cinemaContentType)
+    .filter((type) => CINEMA_CONTENT_TYPES.includes(type));
   if (saved.length) return saved[0];
   if (node?.type === "movie") return "Movie";
   if (node?.type === "series") return "TV Series";
@@ -47,82 +36,131 @@ export function contentTypeOf(node) {
 }
 
 export function contentTypesOf(node) {
-  const saved = listOf(node?.meta?.types).map(cinemaContentType).filter(Boolean);
+  const saved = listOf(node?.meta?.types)
+    .map(cinemaContentType)
+    .filter((type) => CINEMA_CONTENT_TYPES.includes(type));
   return saved.length ? [...new Set(saved)] : [contentTypeOf(node)];
 }
 
-const one = (value) => (Array.isArray(value) ? value[0] ?? "" : String(value ?? ""));
-const many = (value) =>
-  new Set(
-    String(value ?? "")
-      .split(",")
-      .map((entry) => entry.trim())
-      .filter(Boolean),
-  );
+// ── the hub's categories ──────────────────────────────────────────────────
+// One section per axis, each a grid of cards that links to `#/cinema/<path>/<slug>`.
+export const CINEMA_HUB_SECTIONS = [
+  { key: "type", path: "type", label: "Types of Pictures" },
+  { key: "language", path: "language", label: "Languages" },
+  { key: "genre", path: "genre", label: "Genres" },
+  { key: "status", path: "status", label: "Status" },
+];
 
-// `#/cinema?q=…&status=watching&type=TV+Series&genre=Drama,Thriller&sort=year`
-// is the whole page state, so a filtered shelf can be linked and reloaded.
-export function readCinemaState(query) {
-  const get = (key) => (query?.get ? query.get(key) : "");
-  const status = get("status");
-  const type = get("type");
-  const sort = get("sort");
-  const view = get("view");
-
-  const filters = {};
-  for (const filter of CINEMA_FILTERS) filters[filter.key] = many(get(filter.key));
-
-  // Old links carried one status *value* ("In progress"); the pills take a
-  // bucket key now, so a saved bookmark still lands on the right shelf.
-  const bucket = STATUS_KEYS.includes(status)
-    ? status
-    : CINEMA_STATUS_BUCKETS.find((entry) => entry.statuses?.includes(status))?.key ?? "";
-
-  return {
-    q: String(get("q") ?? "").trim(),
-    status: bucket === "all" ? "" : bucket,
-    type: type && type !== "all" ? type : "",
-    filters,
-    sort: SORT_KEYS.includes(sort) ? sort : "added",
-    view: view === "list" ? "list" : "grid",
-    adapted: get("adapted") === "1",
-  };
+export function cinemaSlug(value) {
+  return String(value ?? "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
 }
 
-export function cinemaFilterCount(state) {
-  let count = 0;
-  for (const key of CINEMA_FILTER_KEYS) count += state.filters[key]?.size ?? 0;
-  if (state.adapted) count += 1;
-  return count;
+export function isCinemaHubSection(kind) {
+  return CINEMA_HUB_SECTIONS.some((section) => section.key === kind);
 }
 
-export function hasCinemaFilters(state) {
-  return Boolean(state.status || state.type || state.q || cinemaFilterCount(state));
+const valuesOf = {
+  type: (node) => contentTypesOf(node),
+  language: (node) => listOf(node.meta?.languages),
+  genre: (node) => listOf(node.meta?.genres),
+};
+
+function counted(nodes, read) {
+  const counts = new Map();
+  for (const node of nodes) {
+    for (const value of new Set(read(node))) counts.set(value, (counts.get(value) ?? 0) + 1);
+  }
+  return counts;
 }
 
-export function cinemaHref(state) {
+// Every card carries the value it filters by, a slug for the URL and a count of
+// the whole shelf — counts never move when a search is running on a sub-page.
+export function hubCards(nodes, kind) {
+  const shelf = nodes.filter((node) => isCinemaType(node.type));
+
+  if (kind === "type") {
+    const counts = counted(shelf, valuesOf.type);
+    return CINEMA_CONTENT_TYPES.map((type) => ({
+      name: type,
+      value: type,
+      slug: cinemaSlug(type),
+      count: counts.get(type) ?? 0,
+    }));
+  }
+
+  if (kind === "status") {
+    const cards = [
+      { name: "All Titles", value: "", slug: "all", count: shelf.length },
+    ];
+    for (const key of STATUS_SHELVES) {
+      const bucket = CINEMA_STATUS_BUCKETS.find((entry) => entry.key === key);
+      if (!bucket) continue;
+      cards.push({
+        name: bucket.label,
+        value: bucket.key,
+        slug: cinemaSlug(bucket.label),
+        count: shelf.filter((node) => cinemaBucketKeys(node).includes(bucket.key)).length,
+      });
+    }
+    return cards;
+  }
+
+  const read = valuesOf[kind];
+  if (!read) return [];
+  return [...counted(shelf, read).entries()]
+    .map(([name, count]) => ({ name, value: name, slug: cinemaSlug(name), count }))
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+}
+
+export function hubSections(nodes) {
+  return CINEMA_HUB_SECTIONS.map((section) => ({
+    ...section,
+    cards: hubCards(nodes, section.key).filter((card) => card.count > 0),
+  }));
+}
+
+// A sub-page is the card the URL names, resolved back against the live shelf so
+// a renamed or emptied category lands on a plain not-found page, not a crash.
+export function subPage(nodes, kind, slug) {
+  if (!isCinemaHubSection(kind) || !slug) return null;
+  const card = hubCards(nodes, kind).find((entry) => entry.slug === slug);
+  if (!card) return null;
+  const section = CINEMA_HUB_SECTIONS.find((entry) => entry.key === kind);
+  return { kind, path: section?.path ?? kind, slug, name: card.name, value: card.value, count: card.count };
+}
+
+export function matchesCategory(node, kind, value) {
+  if (kind === "status") return !value || cinemaBucketKeys(node).includes(value);
+  const read = valuesOf[kind];
+  if (!read) return false;
+  return read(node).includes(value);
+}
+
+export function subHref(kind, slug, state = {}) {
+  const section = CINEMA_HUB_SECTIONS.find((entry) => entry.key === kind);
   const params = new URLSearchParams();
   if (state.q) params.set("q", state.q);
-  if (state.status) params.set("status", state.status);
-  if (state.type) params.set("type", state.type);
-  for (const key of CINEMA_FILTER_KEYS) {
-    const values = [...(state.filters[key] ?? [])];
-    if (values.length) params.set(key, values.join(","));
-  }
-  if (state.adapted) params.set("adapted", "1");
   if (state.sort && state.sort !== "added") params.set("sort", state.sort);
   if (state.view === "list") params.set("view", "list");
   const search = params.toString();
-  return `#/cinema${search ? `?${search}` : ""}`;
+  return `#/cinema/${section?.path ?? kind}/${slug}${search ? `?${search}` : ""}`;
 }
 
-export function cloneCinemaState(state) {
-  const filters = {};
-  for (const key of CINEMA_FILTER_KEYS) filters[key] = new Set(state.filters[key] ?? []);
-  return { ...state, filters };
+// ── state, search and sorting ─────────────────────────────────────────────
+export function readSubState(query) {
+  const get = (key) => (query?.get ? query.get(key) : "");
+  const sort = get("sort");
+  return {
+    q: String(get("q") ?? "").trim(),
+    sort: SORT_KEYS.includes(sort) ? sort : "added",
+    view: get("view") === "list" ? "list" : "grid",
+  };
 }
 
-// Search reads every field the page shows or filters by, so "kubrick 1971" and
+// Search reads every field the pages show or filter by, so "kubrick 1971" and
 // "telugu thriller" both work; every word has to appear somewhere.
 export function searchTokens(query) {
   return String(query ?? "")
@@ -160,27 +198,6 @@ export function matchesSearch(node, query) {
   return tokens.every((token) => haystack.includes(token));
 }
 
-export function matchesStatus(node, status) {
-  if (!status) return true;
-  return cinemaBucketKeys(node).includes(status);
-}
-
-export function matchesState(node, state) {
-  if (!isCinemaType(node.type)) return false;
-  if (!matchesSearch(node, state.q)) return false;
-  if (!matchesStatus(node, state.status)) return false;
-  if (state.type && !contentTypesOf(node).includes(state.type)) return false;
-  if (state.adapted && !(node.meta?.adaptedFrom || node.meta?.basedOn)) return false;
-
-  for (const filter of CINEMA_FILTERS) {
-    const wanted = state.filters[filter.key];
-    if (!wanted || !wanted.size) continue;
-    const values = filter.read(node);
-    if (!values.some((value) => wanted.has(value))) return false;
-  }
-  return true;
-}
-
 function ratingValue(node) {
   const numeric = Number(node.meta?.rating);
   if (Number.isFinite(numeric) && numeric > 0) return numeric;
@@ -207,85 +224,31 @@ export function sortCinema(nodes, sort) {
   return list.sort((a, b) => addedValue(b) - addedValue(a) || String(a.title).localeCompare(String(b.title)));
 }
 
-// Pill and tile counts describe the whole shelf, never the filtered result:
-// picking one genre must not shrink the other pills out of reach.
-export function shelfCounts(nodes) {
-  const byStatus = Object.fromEntries(CINEMA_STATUS_BUCKETS.map((bucket) => [bucket.key, 0]));
-  const byType = Object.fromEntries(CINEMA_CONTENT_TYPES.map((type) => [type, 0]));
-
-  for (const node of nodes) {
-    byStatus.all += 1;
-    for (const key of cinemaBucketKeys(node)) if (key in byStatus) byStatus[key] += 1;
-    const type = contentTypeOf(node);
-    byType[type] = (byType[type] ?? 0) + 1;
-  }
-  return { total: nodes.length, byStatus, byType };
+// One sub-page's titles: the category, then the page's own search and sort.
+export function subTitles(nodes, page, state) {
+  if (!page) return [];
+  return sortCinema(
+    nodes.filter(
+      (node) =>
+        isCinemaType(node.type) && matchesCategory(node, page.kind, page.value) && matchesSearch(node, state.q),
+    ),
+    state.sort,
+  );
 }
 
-// One row per value actually saved on a title, so an import adds its own
-// vocabulary and the drawer never offers a Notion option nobody uses.
-export function filterOptions(nodes, filter) {
-  const counts = new Map();
-  for (const node of nodes) {
-    for (const value of filter.read(node)) counts.set(value, (counts.get(value) ?? 0) + 1);
-  }
-  return [...counts.entries()]
-    .map(([value, count]) => ({ value, count }))
-    .sort((a, b) => b.count - a.count || a.value.localeCompare(b.value));
+// The hub's own live search: matching titles across every category at once.
+export function hubSearch(nodes, query) {
+  return sortCinema(
+    nodes.filter((node) => isCinemaType(node.type) && matchesSearch(node, query)),
+    "added",
+  );
 }
 
-// The removable chips above the results: every active filter, in one row.
-export function activeChips(state) {
-  const chips = [];
-  if (state.q) chips.push({ key: "q", value: state.q, label: `“${state.q}”` });
-  const bucket = CINEMA_STATUS_BUCKETS.find((entry) => entry.key === state.status);
-  if (bucket) chips.push({ key: "status", value: bucket.key, label: bucket.label });
-  if (state.type) chips.push({ key: "type", value: state.type, label: state.type });
-  if (state.adapted) chips.push({ key: "adapted", value: "1", label: "Adapted from a book" });
-  for (const filter of CINEMA_FILTERS) {
-    for (const value of state.filters[filter.key] ?? []) {
-      chips.push({ key: filter.key, value, label: value });
-    }
-  }
-  return chips;
+// "Telugu · 3 titles", and the shelf total when a search is running inside it.
+export function countLabel(page, shown) {
+  const total = page.count === 1 ? "1 title" : `${page.count} titles`;
+  if (shown === page.count) return total;
+  return `${shown} of ${total}`;
 }
 
-export function clearCinemaFilters(state) {
-  const next = cloneCinemaState(state);
-  next.status = "";
-  next.type = "";
-  next.adapted = false;
-  for (const key of CINEMA_FILTER_KEYS) next.filters[key] = new Set();
-  return next;
-}
-
-// The Types / Genres / Languages / Ratings directories from the Notion hub, kept
-// as tiles in Library tools so the main row stays a single content-type bar.
-export function directoryEntries(nodes, directory) {
-  const counts = new Map();
-  for (const node of nodes) {
-    const values =
-      directory.key === "types"
-        ? contentTypesOf(node)
-        : listOf(node.meta?.[directory.metaKey]);
-    for (const value of values) counts.set(value, (counts.get(value) ?? 0) + 1);
-  }
-  const order = directory.order ?? [];
-  const rank = (value) => {
-    const index = order.indexOf(value);
-    return index < 0 ? 999 : index;
-  };
-  return [...counts.entries()]
-    .map(([name, count]) => ({ name, count }))
-    .sort((a, b) => rank(a.name) - rank(b.name) || a.name.localeCompare(b.name));
-}
-
-// A directory tile links straight to the filter that wears its name.
-export function directoryHref(directory, name, state) {
-  const next = cloneCinemaState(state);
-  if (directory.key === "types") next.type = name;
-  else next.filters[directory.filter] = new Set([name]);
-  return cinemaHref(next);
-}
-
-export { CINEMA_DIRECTORY };
+export { CINEMA_STATUS_BUCKETS };

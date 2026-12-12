@@ -1,10 +1,21 @@
 export function parseRoute() {
   const raw = location.hash.replace(/^#/, "") || "/home";
   const [pathPart, queryPart = ""] = raw.split("?");
-  const segments = pathPart.split("/").filter(Boolean);
+  const segments = pathPart
+    .split("/")
+    .filter(Boolean)
+    .map((segment) => {
+      try {
+        return decodeURIComponent(segment);
+      } catch {
+        return segment;
+      }
+    });
   return {
     name: segments[0] || "home",
-    param: segments[1] ? decodeURIComponent(segments[1]) : null,
+    param: segments[1] ?? null,
+    param2: segments[2] ?? null,
+    segments,
     query: new URLSearchParams(queryPart),
   };
 }
