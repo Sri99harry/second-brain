@@ -234,6 +234,12 @@ export function agentError(code, detail = "") {
   return error;
 }
 
+// Gemini answers 503 UNAVAILABLE on gemini-3.8-flash when it is busy, often on
+// the very first question of a session. Two retries turn that into a wait.
+export const RETRY_DELAYS_MS = [700, 2000];
+const TRANSIENT_STATUS = new Set([429, 500, 502, 503, 504]);
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 export const ERROR_COPY = {
   "missing-key": {
     title: "No Gemini key yet",
@@ -316,22 +322,27 @@ export async function askGemini({
 
   const { body, context } = buildRequest({ question: trimmed, nodes, history, limit });
 
-  let response;
-  try {
-    response = await fetchImpl(ENDPOINT, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "x-goog-api-key": String(key).trim() },
-      body: JSON.stringify(body),
-    });
-  } catch (error) {
-    throw agentError("network", error?.message ?? "");
-  }
-
+  let response = null;
   let data = null;
-  try {
-    data = await response.json();
-  } catch {
-    data = null;
+  for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt += 1) {
+    try {
+      response = await fetchImpl(ENDPOINT, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-goog-api-key": String(key).trim() },
+        body: JSON.stringify(body),
+      });
+    } catch (error) {
+      throw agentError("network", error?.message ?? "");
+    }
+
+    try {
+      data = await response.json();
+    } catch {
+      data = null;
+    }
+
+    if (response.ok || !TRANSIENT_STATUS.has(response.status) || attempt === RETRY_DELAYS_MS.length) break;
+    await sleep(RETRY_DELAYS_MS[attempt]);
   }
 
   if (!response.ok) throw agentError(codeForStatus(response.status, data));
