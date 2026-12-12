@@ -1,5 +1,6 @@
 import { all, backlinksOf, get, outgoingLinks, remove, save } from "../store.js";
 import { renderBody, TYPES, TYPE_LABEL, TYPE_MARK } from "../parser.js";
+import { MEDIA_CATALOG, MEDIA_TYPES as MEDIA_TYPE_LIST } from "../catalog.js";
 import { emptyState } from "../rows.js";
 import { esc, fmtDateTime, fmtRelative, toast } from "../util.js";
 import { go } from "../router.js";
@@ -37,7 +38,7 @@ function notFound(view, id) {
   `;
 }
 
-const MEDIA_TYPES = new Set(["movie", "book", "playlist"]);
+const MEDIA_TYPES = new Set(MEDIA_TYPE_LIST);
 
 function monogram(node) {
   const letters = node.title
@@ -77,16 +78,17 @@ function factsLine(node) {
   return bits.filter(Boolean).join(" · ");
 }
 
+function artFor(node, meta) {
+  const entry = MEDIA_CATALOG[node.type];
+  if (!entry?.artKey) return "";
+  return artBlock(node, meta[entry.artKey], entry.artVariant);
+}
+
 function mediaPanel(node) {
   if (!MEDIA_TYPES.has(node.type)) return "";
   const meta = node.meta ?? {};
   const facts = factsLine(node);
-  const art =
-    node.type === "movie"
-      ? artBlock(node, meta.poster, "is-poster")
-      : node.type === "book"
-        ? artBlock(node, meta.cover, "is-cover")
-        : "";
+  const art = artFor(node, meta);
   const player =
     node.type === "playlist" && meta.embedUrl
       ? `<div class="media-player"><iframe src="${esc(meta.embedUrl)}" title="${esc(
@@ -160,11 +162,14 @@ function wireMediaPanel(view, node) {
 }
 
 function modeFor(type) {
-  if (type === "movie") return "tmdb";
-  if (type === "book") return "books";
-  if (type === "playlist") return "playlist";
-  return "";
+  const entry = MEDIA_CATALOG[type];
+  if (!entry) return "";
+  if (entry.source === "tmdb") return "tmdb";
+  if (entry.source === "books") return "books";
+  return "playlist";
 }
+
+const settingsLink = `<button class="btn btn-primary btn-sm" type="button" data-goto-settings>Open Settings</button>`;
 
 const MODE_COPY = {
   tmdb: { label: "Find on TMDB", placeholder: "Film or series name" },
@@ -215,14 +220,14 @@ function wireEditorMedia(view, node) {
   let controller = null;
   let resultItems = [];
 
-  const keyNotice = `<a href="#/settings">Add your TMDB key in Settings</a> and search will fill the poster, year and genres for you.`;
+  const keyNotice = `<span>Add your TMDB key in Settings and search will fill the poster, year and genres for you.</span>${settingsLink}`;
 
   function baseMeta() {
     const meta = node.meta ?? {};
     if (mode === "tmdb") {
       return {
         tmdbId: meta.tmdbId ?? null,
-        mediaType: meta.mediaType ?? "movie",
+        mediaType: meta.mediaType ?? MEDIA_CATALOG[typeSelect.value]?.tmdbKind ?? "movie",
         poster: meta.poster ?? "",
         year: meta.year ?? null,
         genres: meta.genres ?? [],
@@ -315,7 +320,7 @@ function wireEditorMedia(view, node) {
     results.hidden = false;
     resultItems = [];
     if (error instanceof MediaError && (error.kind === "no-key" || error.kind === "key")) {
-      results.innerHTML = `<p class="media-status">${keyNotice}</p>`;
+      results.innerHTML = `<div class="media-status media-key-note">${keyNotice}</div>`;
       hint.innerHTML = "";
       return;
     }
@@ -370,7 +375,7 @@ function wireEditorMedia(view, node) {
     queryInput.value = "";
     hint.innerHTML =
       mode === "tmdb" && !hasTmdbKey()
-        ? `<a href="#/settings">Add your TMDB key in Settings</a> to fill posters, years and genres automatically.`
+        ? `<span>Add your TMDB key in Settings to fill posters, years and genres automatically.</span> ${settingsLink}`
         : mode === "tmdb"
           ? "Pick a result and the poster, year, genres and overview are filled in."
           : mode === "books"
@@ -428,8 +433,12 @@ function wireEditorMedia(view, node) {
   applyMode();
   queryInput.value = "";
   if (mode === "tmdb" && !hasTmdbKey()) {
-    hint.innerHTML = `<a href="#/settings">Add your TMDB key in Settings</a> to fill posters, years and genres automatically.`;
+    hint.innerHTML = `<span>Add your TMDB key in Settings to fill posters, years and genres automatically.</span> ${settingsLink}`;
   }
+
+  section.addEventListener("click", (event) => {
+    if (event.target.closest("[data-goto-settings]")) go("/settings");
+  });
   paintPicked();
 
   return readMeta;

@@ -1,23 +1,16 @@
 import { esc } from "./util.js";
+import { ALL_TYPES, BASE_LABEL, BASE_MARK, MEDIA_CATALOG } from "./catalog.js";
 
-export const TYPES = ["thought", "research", "task", "movie", "book", "playlist"];
+export const TYPES = ALL_TYPES;
 
 export const TYPE_LABEL = {
-  thought: "Thought",
-  research: "Research",
-  task: "Task",
-  movie: "Movie",
-  book: "Book",
-  playlist: "Playlist",
+  ...BASE_LABEL,
+  ...Object.fromEntries(Object.entries(MEDIA_CATALOG).map(([type, entry]) => [type, entry.label])),
 };
 
 export const TYPE_MARK = {
-  thought: "~",
-  research: "?",
-  task: "✓",
-  movie: "▷",
-  book: "▤",
-  playlist: "♪",
+  ...BASE_MARK,
+  ...Object.fromEntries(Object.entries(MEDIA_CATALOG).map(([type, entry]) => [type, entry.mark])),
 };
 
 const TAG_PREFIX = "(?:^|[\\s([{>*,;:!?])";

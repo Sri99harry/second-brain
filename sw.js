@@ -1,4 +1,4 @@
-const CACHE = "second-brain-v3";
+const CACHE = "second-brain-v6";
 
 const PRECACHE = [
   "./",
@@ -15,6 +15,8 @@ const PRECACHE = [
   "./js/util.js",
   "./js/agent.js",
   "./js/media.js",
+  "./js/media-sheet.js",
+  "./js/catalog.js",
   "./js/views/home.js",
   "./js/views/search.js",
   "./js/views/shelves.js",

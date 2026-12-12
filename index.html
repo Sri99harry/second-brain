@@ -127,18 +127,33 @@
         ></textarea>
         <div class="sheet-row">
           <label class="sr-only" for="capture-type">Node type</label>
-          <select class="select" id="capture-type" name="type">
-            <option value="thought">Thought</option>
-            <option value="research">Research</option>
-            <option value="task">Task</option>
-            <option value="movie">Movie</option>
-            <option value="book">Book</option>
-            <option value="playlist">Playlist</option>
-          </select>
+          <select class="select" id="capture-type" name="type" data-types></select>
           <button class="btn btn-primary" type="submit">Save</button>
         </div>
+        <button class="sheet-media-btn" type="button" data-open-media>
+          <span class="sheet-media-mark" aria-hidden="true">▷</span>
+          <span>
+            <strong>+ Add media</strong>
+            <span class="hint">Movie, web series, book or playlist — details fill themselves in.</span>
+          </span>
+        </button>
         <p class="hint">First line becomes the title. Saved to this device.</p>
       </form>
+    </div>
+
+    <div class="sheet-layer media-layer" id="media-layer" hidden>
+      <div class="sheet-backdrop" data-close-media></div>
+      <div class="sheet media-sheet" id="media-sheet" role="dialog" aria-modal="true" aria-labelledby="media-title">
+        <div class="sheet-grab" aria-hidden="true"></div>
+        <div class="sheet-head">
+          <h2 id="media-title">Add media</h2>
+          <button class="icon-btn" type="button" data-close-media aria-label="Close add media">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+          </button>
+        </div>
+        <div class="media-kinds" id="media-kinds" role="group" aria-label="Media category"></div>
+        <div class="media-add-body" id="media-add-body"></div>
+      </div>
     </div>
 
     <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>

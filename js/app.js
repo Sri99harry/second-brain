@@ -1,5 +1,8 @@
 import { boot, findByTitle, save, subscribe } from "./store.js";
 import { parseRoute, go, setActive } from "./router.js";
+import { TYPES, TYPE_LABEL } from "./parser.js";
+import { isMediaType } from "./catalog.js";
+import { closeMediaSheet, isMediaSheetOpen, openMediaSheet } from "./media-sheet.js";
 import { renderHome } from "./views/home.js";
 import { renderSearch } from "./views/search.js";
 import { renderTags } from "./views/tags.js";
@@ -13,6 +16,10 @@ const layer = document.getElementById("sheet-layer");
 const form = document.getElementById("capture-form");
 const captureText = document.getElementById("capture-text");
 const captureType = document.getElementById("capture-type");
+
+for (const select of document.querySelectorAll("select[data-types]")) {
+  select.innerHTML = TYPES.map((type) => `<option value="${type}">${TYPE_LABEL[type]}</option>`).join("");
+}
 
 const routes = {
   home: renderHome,
@@ -99,7 +106,7 @@ form.addEventListener("submit", (event) => {
   const title = first.trim();
   const content = rest.join("\n").trim();
   const node = save({ title, type: captureType.value, content, tags: [] });
-  const isMedia = ["movie", "book", "playlist"].includes(node.type);
+  const isMedia = isMediaType(node.type);
   closeSheet();
   resetSheet();
   if (parseRoute().name !== "home") go("/home");
@@ -129,6 +136,14 @@ fab.addEventListener("pointerup", (event) => {
 });
 
 document.addEventListener("click", (event) => {
+  const media = event.target.closest("[data-open-media]");
+  if (media) {
+    event.preventDefault();
+    if (!layer.hidden) closeSheet();
+    openMediaSheet(media.dataset.openMediaGroup);
+    return;
+  }
+
   const open = event.target.closest("[data-open-capture]");
   if (open) {
     event.preventDefault();
@@ -168,6 +183,10 @@ document.addEventListener("keydown", (event) => {
   const inField = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName ?? "");
 
   if (event.key === "Escape") {
+    if (isMediaSheetOpen()) {
+      closeMediaSheet();
+      return;
+    }
     if (!layer.hidden) {
       closeSheet();
       return;
@@ -201,11 +220,12 @@ window.addEventListener("sb:agent-blocked", () => {
 
 subscribe(() => {
   if (!booted) return;
-  if (!layer.hidden) return;
+  if (!layer.hidden || isMediaSheetOpen()) return;
   render();
 });
 
 window.addEventListener("hashchange", () => {
+  if (isMediaSheetOpen()) closeMediaSheet();
   if (sheetOpen) closeSheet();
   render();
 });

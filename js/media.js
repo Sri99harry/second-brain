@@ -1,4 +1,5 @@
 import { getSettings } from "./store.js";
+import { category, typeForSource } from "./catalog.js";
 
 const TMDB_BASE = "https://api.themoviedb.org/3";
 const TMDB_IMG = "https://image.tmdb.org/t/p";
@@ -62,22 +63,29 @@ export async function searchTmdb(query, signal) {
   return (data.results ?? [])
     .filter((item) => item.media_type === "movie" || item.media_type === "tv")
     .slice(0, 8)
-    .map((item) => ({
-      tmdbId: item.id,
-      mediaType: item.media_type,
-      title: item.title || item.name || "Untitled",
-      year: tmdbYear(item.release_date || item.first_air_date),
-      poster: tmdbImage(item.poster_path, "w342"),
-      thumb: tmdbImage(item.poster_path, "w185"),
-      overview: item.overview ?? "",
-    }));
+    .map((item) => {
+      const type = typeForSource("tmdb", item.media_type);
+      return {
+        tmdbId: item.id,
+        mediaType: item.media_type,
+        type,
+        typeLabel: category(type)?.label ?? "Title",
+        title: item.title || item.name || "Untitled",
+        year: tmdbYear(item.release_date || item.first_air_date),
+        poster: tmdbImage(item.poster_path, "w342"),
+        thumb: tmdbImage(item.poster_path, "w185"),
+        overview: item.overview ?? "",
+      };
+    });
 }
 
 export async function tmdbDetail(pick, signal) {
   const path = `/${pick.mediaType === "tv" ? "tv" : "movie"}/${pick.tmdbId}`;
   const data = await tmdbGet(path, {}, signal);
+  const type = typeForSource("tmdb", pick.mediaType);
   return {
     ...pick,
+    type,
     title: data.title || data.name || pick.title,
     year: tmdbYear(data.release_date || data.first_air_date) ?? pick.year,
     overview: data.overview || pick.overview,
@@ -120,6 +128,8 @@ export async function searchBooks(query, signal) {
 
   const data = await response.json();
   return (data.docs ?? []).slice(0, 8).map((doc) => ({
+    type: "book",
+    typeLabel: "Book",
     olKey: doc.key ?? "",
     title: doc.title || "Untitled",
     author: (doc.author_name ?? [])[0] ?? "",
@@ -200,6 +210,21 @@ export function playlistMeta(parsed, notes = "") {
     embedUrl: parsed.embedUrl,
     thumb: parsed.thumb ?? "",
     notes,
+  };
+}
+
+export function metaForType(type, pick, { rating = null, notes = "" } = {}) {
+  if (type === "book") return bookMeta(pick, rating, notes);
+  if (type === "playlist") return playlistMeta(pick, notes);
+  return movieMeta(pick, rating, notes);
+}
+
+export function mediaNodeInput(type, pick, { rating = null, notes = "", content = "" } = {}) {
+  return {
+    title: String(pick?.title || "Untitled").trim() || "Untitled",
+    type,
+    content,
+    meta: metaForType(type, pick, { rating, notes }),
   };
 }
 
