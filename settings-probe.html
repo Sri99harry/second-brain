@@ -81,6 +81,13 @@
       const result = await applyImport(plan, { save: async () => {} });
       const summary = summarise(plan);
       const dupes = duplicateProjectNotes(nodes);
+      // The Skip Movies & Books path, on its own plan so the link counts above
+      // stay comparable with earlier runs.
+      const mediaFiles = new Map([
+        ["Movies aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_all.csv", enc("Name\nDune\n")],
+        ["Movies/Dune bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.md", enc("# Dune\n\nFilm page.\n")],
+      ]);
+      const skipPlan = buildImportPlan({ files: mediaFiles, existing: nodes, skipMedia: true });
 
       const saved = [];
       const save = () => saved.push(1);
@@ -114,9 +121,10 @@
             <summary>Inspect detected CSVs &amp; folders</summary>
             <div class="notion-report" id="notion-report">${esc(breakdownText(plan))}</div>
           </details>
+          <p class="hint" id="notion-skip-line">Skip Movies &amp; Books: ${skipPlan.skippedMedia} film/book row(s) left out, ${skipPlan.nodes.length} node(s) imported</p>
         </div>`;
 
-      document.title = `PARA-IMPORT ${summary.links.areasToProjects}/${summary.links.notesToProjects}/${summary.links.notesToAreas} new=${result.created} upd=${result.updated} dupes=${dupes.length}`;
+      document.title = `PARA-IMPORT ${summary.links.areasToProjects}/${summary.links.notesToProjects}/${summary.links.notesToAreas} new=${result.created} upd=${result.updated} dupes=${dupes.length} skip=${skipPlan.skippedMedia}/${skipPlan.nodes.length}`;
       void esc;
 
       const { boot, all, remove } = await import("./js/store.js");

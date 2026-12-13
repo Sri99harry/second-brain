@@ -34,6 +34,9 @@ function keyState(isSet) {
 export function renderSettings(view) {
   const settings = getSettings();
   const counts = stats();
+  // A brain that already keeps films and books defaults to leaving the export's
+  // catalog out: those entries are curated (TMDB / Open Library art and ids).
+  const hasMedia = ["movie", "series", "book", "cinema"].some((type) => counts.byType[type]);
 
   view.innerHTML = `
     <div class="section-head" style="margin-bottom: var(--s4)">
@@ -130,6 +133,11 @@ export function renderSettings(view) {
           <button class="btn btn-primary" type="button" id="notion-apply" hidden>Import</button>
         </div>
         <p class="hint" id="notion-status">Nothing chosen yet.</p>
+        <label class="check">
+          <input type="checkbox" id="notion-skip-media" ${hasMedia ? "checked" : ""} />
+          Skip Movies &amp; Books (leave out the films, series and books in the zip; the ones already in this brain stay
+          untouched)
+        </label>
         <div class="notion-summary" id="notion-summary" hidden></div>
         <details id="notion-breakdown" hidden>
           <summary>Inspect detected CSVs &amp; folders</summary>
@@ -278,10 +286,12 @@ export function renderSettings(view) {
   });
 
   let notionPlan = null;
+  let notionFiles = null;
   const notionStatus = view.querySelector("#notion-status");
   const notionApply = view.querySelector("#notion-apply");
   const notionBreakdown = view.querySelector("#notion-breakdown");
   const notionReport = view.querySelector("#notion-report");
+  const notionSkipMedia = view.querySelector("#notion-skip-media");
 
   function paintNotionSummary(plan, result = null) {
     const box = view.querySelector("#notion-summary");
@@ -320,29 +330,40 @@ export function renderSettings(view) {
     box.hidden = false;
   }
 
+  function planNotion() {
+    if (!notionFiles) return;
+    const plan = buildImportPlan({ files: notionFiles, existing: all(), skipMedia: notionSkipMedia.checked });
+    const summary = summarise(plan);
+    notionStatus.textContent = plan.nodes.length
+      ? `Found ${summary.text}. Nothing is saved until you import.`
+      : `${summary.text} This zip may be one part of a larger export — upload the part that holds your databases.`;
+    notionReport.textContent = breakdownText(plan);
+    notionBreakdown.open = true;
+    notionPlan = plan;
+    if (plan.nodes.length) {
+      paintNotionSummary(plan);
+      notionBreakdown.hidden = false;
+      notionApply.textContent = `Import ${plan.nodes.length} nodes`;
+      notionApply.hidden = false;
+    } else {
+      notionApply.hidden = true;
+      notionBreakdown.hidden = false;
+    }
+  }
+
+  notionSkipMedia.addEventListener("change", planNotion);
+
   view.querySelector("#notion-file").addEventListener("change", async (event) => {
     const file = event.target.files?.[0];
     if (!file) return;
     notionPlan = null;
+    notionFiles = null;
     notionApply.hidden = true;
     notionBreakdown.hidden = true;
     notionStatus.textContent = `Reading “${file.name}”…`;
     try {
-      const files = await unzip(new Uint8Array(await file.arrayBuffer()));
-      const plan = buildImportPlan({ files, existing: all() });
-      const summary = summarise(plan);
-      notionStatus.textContent = plan.nodes.length
-        ? `Found ${summary.text}. Nothing is saved until you import.`
-        : `${summary.text} This zip may be one part of a larger export — upload the part that holds your databases.`;
-      notionReport.textContent = breakdownText(plan);
-      notionBreakdown.hidden = false;
-      notionBreakdown.open = true;
-      if (plan.nodes.length) {
-        paintNotionSummary(plan);
-        notionPlan = plan;
-        notionApply.textContent = `Import ${plan.nodes.length} nodes`;
-        notionApply.hidden = false;
-      }
+      notionFiles = await unzip(new Uint8Array(await file.arrayBuffer()));
+      planNotion();
     } catch (error) {
       notionStatus.textContent = `Could not read that zip: ${error.message}`;
     } finally {
@@ -378,7 +399,9 @@ export function renderSettings(view) {
           notionStatus.textContent = `Importing ${done} of ${total}…`;
         },
       });
-      notionStatus.textContent = `Imported ${result.total} nodes — ${result.created} new, ${result.updated} updated in place.`;
+      notionStatus.textContent = `Imported ${result.total} nodes — ${result.created} new, ${result.updated} updated in place${
+        result.retyped ? `, ${result.retyped} retyped` : ""
+      }.`;
       paintNotionSummary(plan, result);
       toast(`Imported ${result.total} nodes from Notion`);
     } catch (error) {

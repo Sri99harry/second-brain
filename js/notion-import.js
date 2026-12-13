@@ -734,7 +734,13 @@ export function cleanBody(markdown, title) {
 
 // ── the plan ────────────────────────────────────────────────────────────────
 
-export function buildImportPlan({ files, existing = [] }) {
+const MEDIA_KINDS = new Set(["cinema", "book"]);
+const MEDIA_NODE_TYPES = new Set(["movie", "series", "book", "cinema"]);
+// A page stored as a bare note before its database was understood becomes its
+// real type on the next import — upward only, never back to a note.
+const RETYPE_TYPES = new Set(["area", "notebook", "topic", "project", "task", "resource"]);
+
+export function buildImportPlan({ files, existing = [], skipMedia = false }) {
   const texts = new Map();
   for (const [path, bytes] of files) {
     if (/\.(md|csv)$/i.test(path)) texts.set(path, new TextDecoder("utf-8").decode(bytes));
@@ -753,7 +759,16 @@ export function buildImportPlan({ files, existing = [] }) {
     }
   }
 
-  const plan = { nodes: [], counts: {}, warnings: [], sources: [], folders: [], unrecognised: [] };
+  const plan = {
+    nodes: [],
+    counts: {},
+    warnings: [],
+    sources: [],
+    folders: [],
+    unrecognised: [],
+    skipMedia,
+    skippedMedia: 0,
+  };
   const bump = (key, by = 1) => {
     plan.counts[key] = (plan.counts[key] ?? 0) + by;
   };
@@ -762,6 +777,12 @@ export function buildImportPlan({ files, existing = [] }) {
   // by an older build) are matched by what they are, never by a bare title: a
   // type + title pair is only used when it is unique in the store.
   const byTypeTitle = new Map();
+  // Retype candidates: a stored generic note, matched by its relaxed title so a
+  // page that gained its database type is updated, not duplicated.
+  const byNoteTitle = new Map();
+  // A film or a book with no notion id still matches the reader's own entry by
+  // name, so a re-import fills gaps instead of adding a twin.
+  const byMediaTitle = new Map();
   for (const node of existing) {
     const id = node?.meta?.notionId;
     if (id) known.set(String(id), node.id);
@@ -769,12 +790,27 @@ export function buildImportPlan({ files, existing = [] }) {
       const key = `${node.type}:${columnKey(node.title)}`;
       byTypeTitle.set(key, byTypeTitle.has(key) ? null : node);
     }
+    if (node?.type === "note" && node?.title) {
+      const key = relaxedKey(node.title);
+      byNoteTitle.set(key, byNoteTitle.has(key) ? null : node);
+    }
+    if (MEDIA_NODE_TYPES.has(node?.type) && node?.title) {
+      const key = `${node.type === "cinema" ? "cinema" : node.type}:${relaxedKey(node.title)}`;
+      byMediaTitle.set(key, byMediaTitle.has(key) ? null : node);
+    }
   }
   const matchExisting = (notionId, type, title) => {
     const byId = known.get(String(notionId));
     if (byId) return existing.find((node) => node.id === byId) ?? null;
     const candidate = byTypeTitle.get(`${type}:${columnKey(title)}`);
-    return candidate && candidate.type === type ? candidate : null;
+    if (candidate && candidate.type === type) return candidate;
+    const key = relaxedKey(title);
+    if (!key) return null;
+    if (type === "movie" || type === "series" || type === "book") {
+      return byMediaTitle.get(`${type}:${key}`) ?? null;
+    }
+    if (RETYPE_TYPES.has(type)) return byNoteTitle.get(key) ?? null;
+    return null;
   };
 
   // A database is a CSV, and Notion often writes two copies of it — `<Name> <hex>.csv`
@@ -794,6 +830,10 @@ export function buildImportPlan({ files, existing = [] }) {
 
   const databaseFolders = new Map();
   const databaseRows = new Set();
+  const ambiguousPages = new Set();
+  // Folders of the databases the reader chose to leave out; their .md pages must
+  // not fall through to the notes sweep and come back as plain notes.
+  const mediaFolders = new Set();
   // Notion's row folders hold no files of their own, so the folder list has to
   // include ancestors, not only folders that directly contain a file.
   const allFolders = new Set(byFolder.keys());
@@ -866,6 +906,24 @@ export function buildImportPlan({ files, existing = [] }) {
 
     databaseFolders.set(folder, resolved.type);
     for (const rowFolder of rowFolders) databaseFolders.set(rowFolder, resolved.type);
+    if (skipMedia && MEDIA_KINDS.has(resolved.type)) {
+      // The reader's films and books are their own catalog: the import neither
+      // adds rows nor touches an existing film or book.
+      mediaFolders.add(folder);
+      for (const rowFolder of rowFolders) mediaFolders.add(rowFolder);
+      plan.skippedMedia += sheet.records.length;
+      bump("skippedMedia", sheet.records.length);
+      plan.sources.push({
+        path: csvPath,
+        type: resolved.type,
+        matchedBy: resolved.matchedBy,
+        skipped: true,
+        rows: sheet.records.length,
+        headers: sheet.headers,
+        columns: describeColumns(sheet),
+      });
+      continue;
+    }
     plan.sources.push({
       path: csvPath,
       type: resolved.type,
@@ -876,9 +934,11 @@ export function buildImportPlan({ files, existing = [] }) {
     });
 
     const pages = pagesByTitle(paths, texts);
+    pages.ambiguous = ambiguousPages;
+    const rowTitles = sheet.records.map((record) => cell(record, "title") || "Untitled");
     for (const record of sheet.records) {
       const title = cell(record, "title") || "Untitled";
-      const page = takePage(pages, title, titleIds.get(relaxedKey(title)) ?? "");
+      const page = takePage(pages, title, titleIds.get(relaxedKey(title)) ?? "", rowTitles);
       if (page) databaseRows.add(page.path);
       const node = recordToNode(record, { title, page, kind: resolved.type });
       if (node.unrecognised?.length) {
@@ -923,7 +983,7 @@ export function buildImportPlan({ files, existing = [] }) {
   // page, a page in a database folder that claimed no row, or a note.
   const folderDetail = new Map();
   const detailFor = (top) => {
-    if (!folderDetail.has(top)) folderDetail.set(top, { rowPages: 0, dbPages: 0, unclaimed: [] });
+    if (!folderDetail.has(top)) folderDetail.set(top, { rowPages: 0, dbPages: 0, unclaimed: [], typed: 0, mediaPages: 0 });
     return folderDetail.get(top);
   };
   for (const path of texts.keys()) {
@@ -932,15 +992,46 @@ export function buildImportPlan({ files, existing = [] }) {
 
     const top = path.includes("/") ? path.slice(0, path.indexOf("/")) : "";
     const folder = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
+    if (ancestorsOf(path).some((ancestor) => mediaFolders.has(ancestor))) {
+      detailFor(top).mediaPages += 1;
+      continue; // films and books the reader asked to leave out
+    }
     if (databaseRows.has(path)) {
       detailFor(top).rowPages += 1;
       continue; // the row's own page: the CSV carries its data
     }
+    if (ambiguousPages.has(path)) {
+      detailFor(top).unclaimed.push(path.split("/").pop());
+      continue; // a truncated name two rows claim: report it, never guess
+    }
     if (folder && databaseFolders.has(folder)) {
       const detail = detailFor(top);
       detail.dbPages += 1;
-      detail.unclaimed.push(path.split("/").pop());
-      continue; // a database folder holds only rows
+      const file = path.split("/").pop();
+      const title = stripNotionId(file) || "Untitled";
+      const pageText = texts.get(path) ?? "";
+      // The database's own index page and Notion's empty placeholders carry no
+      // row, so they are reported, not imported.
+      if (isDatabaseIndexPage(file, folder) || isEmptyStub(title, pageText)) {
+        detail.unclaimed.push(file);
+        continue;
+      }
+      // A page written into a typed folder is a row in that database even when
+      // the sheet never listed it (`Tasks/Task 1.md` with an empty CSV).
+      const node = recordToNode({}, {
+        title,
+        page: { path, file, text: pageText },
+        kind: databaseFolders.get(folder),
+      });
+      if (node.unrecognised?.length) plan.unrecognised.push({ path, keys: node.unrecognised });
+      delete node.unrecognised;
+      const prior = matchExisting(node.meta.notionId, node.type, node.title);
+      if (prior) node.id = prior.id;
+      node.previous = prior;
+      plan.nodes.push(node);
+      bump(node.type === "movie" || node.type === "series" ? "cinema" : node.type);
+      detail.typed += 1;
+      continue;
     }
 
     const ancestors = ancestorsOf(path);
@@ -998,6 +1089,8 @@ export function buildImportPlan({ files, existing = [] }) {
         notes: importedPerFolder.get(folder) ?? 0,
         rowPages: detail.rowPages,
         dbPages: detail.dbPages,
+        typed: detail.typed,
+        mediaPages: detail.mediaPages,
         unclaimed: detail.unclaimed,
       };
     });
@@ -1015,6 +1108,20 @@ function ancestorsOf(path) {
   return parts.map((_, index) => parts.slice(0, index + 1).join("/"));
 }
 
+// The database's own page sits in its folder under the database's name; it is
+// the index, not a row.
+function isDatabaseIndexPage(file, folder) {
+  const database = folder.split("/").pop();
+  return columnKey(stripNotionId(file)) === columnKey(stripNotionId(database));
+}
+
+// Notion writes an empty page for every property it could not fill; those must
+// not become empty tasks or projects.
+function isEmptyStub(title, text) {
+  if (!/^untitled$/i.test(String(title).trim())) return false;
+  return cleanBody(text, "").trim() === "";
+}
+
 // The id inside a title or a URL cell: Notion writes relation cells as
 // "Title (https://www.notion.so/Title-<id>)", so the id can end at a bracket.
 function idInText(text) {
@@ -1026,7 +1133,7 @@ function idInText(text) {
 }
 
 function pagesByTitle(paths, texts) {
-  const pages = { byKey: new Map(), byRelaxed: new Map(), byId: new Map(), claimed: new Set() };
+  const pages = { byKey: new Map(), byRelaxed: new Map(), byId: new Map(), claimed: new Set(), all: [] };
   const push = (map, key, entry) => {
     if (!map.has(key)) map.set(key, []);
     map.get(key).push(entry);
@@ -1036,6 +1143,7 @@ function pagesByTitle(paths, texts) {
     if (!/\.md$/i.test(file)) continue;
     const entry = { path, file, text: texts.get(path) };
     const title = stripNotionId(file);
+    pages.all.push(entry);
     push(pages.byKey, columnKey(title), entry);
     push(pages.byRelaxed, relaxedKey(title), entry);
     const id = notionIdOf(file);
@@ -1046,8 +1154,10 @@ function pagesByTitle(paths, texts) {
 
 // A row's page is matched by the Notion id in its filename first — that survives
 // an emoji or a renamed word on either side — then by the exact name, then by
-// the relaxed one. A page is handed out once.
-function takePage(pages, title, idHint = "") {
+// the relaxed one. A page is handed out once. Notion cuts long page filenames at
+// 50 characters, so last the row pairs with a page whose name is a long prefix
+// of its title, provided exactly one row on the sheet claims that prefix.
+function takePage(pages, title, idHint = "", rowTitles = []) {
   const take = (entry) => {
     if (!entry || pages.claimed.has(entry.path)) return null;
     pages.claimed.add(entry.path);
@@ -1065,7 +1175,35 @@ function takePage(pages, title, idHint = "") {
     }
     return null;
   };
-  return shift(pages.byKey.get(columnKey(title))) ?? shift(pages.byRelaxed.get(relaxedKey(title)));
+  const exact = shift(pages.byKey.get(columnKey(title))) ?? shift(pages.byRelaxed.get(relaxedKey(title)));
+  if (exact) return exact;
+  const rowKey = relaxedKey(title);
+  if (rowKey.length < 28) return null;
+  const pageKey = (entry) => relaxedKey(stripNotionId(entry.file));
+  const candidates = pages.all.filter((entry) => {
+    if (pages.claimed.has(entry.path)) return false;
+    const key = pageKey(entry);
+    return key.length >= 28 && rowKey.startsWith(key);
+  });
+  const matches = candidates.filter(
+    (entry) => rowTitles.filter((other) => relaxedKey(other).startsWith(pageKey(entry))).length === 1,
+  );
+  if (candidates.length && !matches.length) {
+    // Two rows share this prefix: the page cannot belong to either, and it must
+    // not come back later as a note or a stray row.
+    for (const entry of candidates) pages.ambiguous?.add(entry.path);
+    return null;
+  }
+  if (!matches.length) return null;
+  // The longest prefix is the most specific page; a tie is ambiguous, so the
+  // page stays unclaimed and the breakdown reports it.
+  const longest = Math.max(...matches.map((entry) => pageKey(entry).length));
+  const best = matches.filter((entry) => pageKey(entry).length === longest);
+  if (best.length !== 1) {
+    for (const entry of best) pages.ambiguous?.add(entry.path);
+    return null;
+  }
+  return take(best[0]);
 }
 
 function recordToNode(cells, { title, page, kind }) {
@@ -1222,13 +1360,14 @@ function linkRelations(plan, existing = []) {
     const notionId = typeof entry === "string" ? "" : String(entry?.notionId ?? "").toLowerCase();
     if (notionId && byId.has(notionId)) {
       const target = byTitle.get(columnKey(byId.get(notionId)));
-      if (target) return { title: target.title, target };
-      return { title: byId.get(notionId), target: null };
+      if (target) return { title: target.title, target, known: true };
+      return { title: byId.get(notionId), target: null, known: true };
     }
     const key = relaxedKey(title);
     const target = byTitle.get(columnKey(title)) ?? byRelaxed.get(key) ?? null;
-    if (target) return { title: target.title, target };
-    return { title: storedTitles.get(key) ?? title, target: null };
+    if (target) return { title: target.title, target, known: true };
+    const stored = storedTitles.get(key);
+    return { title: stored ?? title, target: null, known: Boolean(stored) };
   };
   const backlinks = new Map();
 
@@ -1266,8 +1405,12 @@ function linkRelations(plan, existing = []) {
     if (node.meta?.adaptedFrom) entries.push(node.meta.adaptedFrom);
     if (node.meta?.adaptedMovie) entries.push(node.meta.adaptedMovie);
     for (const entry of entries) {
-      const { title, target } = resolve(entry);
+      const { title, target, known } = resolve(entry);
       if (target === node) continue;
+      // A free-text Notes cell ("Studies") is prose, not a relation: it links
+      // only when it names a page this plan or the store really has, or the
+      // `[[Studies]]` token dangles in the brain forever.
+      if (!target && !known && typeof entry === "object" && entry.field === "note" && !entry.notionId) continue;
       // Write the node's own title, never the CSV cell text: the store resolves
       // [[tokens]] by exact (lowercased) title, so "Health - Fitness" for a node
       // named "Health & Fitness" would leave the relation dangling.
@@ -1323,6 +1466,11 @@ export function cleanImportedProse(content) {
 // Re-import over a node the store already holds: the local prose is master, and
 // only the relations the export proves are missing are added. Meta fills empty
 // keys and never overwrites a value the reader edited.
+const IMPORT_PROTECTED_META = new Set([
+  "poster", "backdrop", "tmdbId", "imdbId", "overview", "cover", "pages",
+  "olKey", "olChecked", "adaptation",
+]);
+
 export function mergeImport(prior, incoming) {
   if (!prior) {
     return { content: String(incoming.content ?? ""), meta: { ...(incoming.meta ?? {}) }, addedLinks: 0, removedLines: 0 };
@@ -1346,6 +1494,8 @@ export function mergeImport(prior, incoming) {
       if (!meta.notionId) meta.notionId = value;
       continue;
     }
+    // TMDB / Open Library fields belong to the enricher, never to a re-import.
+    if (IMPORT_PROTECTED_META.has(key)) continue;
     if (meta[key] == null || meta[key] === "") meta[key] = value;
   }
   return { content: merged, meta, addedLinks, removedLines: cleaned.removedLines };
@@ -1372,7 +1522,11 @@ export function duplicateProjectNotes(nodes) {
 export function breakdownText(plan) {
   const lines = ["EXPORT BREAKDOWN", `CSVs found: ${plan.sources.length}`];
   for (const source of plan.sources) {
-    const via = source.type === "lookup" ? "" : ` (${source.matchedBy})`;
+    const via = source.type === "lookup"
+      ? ""
+      : source.skipped
+        ? " (skipped)"
+        : ` (${source.matchedBy}${source.matchedBy === "fallback" ? " — no name or column signature matched" : ""})`;
     lines.push(`  ${source.path}`);
     lines.push(`    → ${source.type}${via} · ${source.rows} rows · ${source.headers.join(" | ") || "no headers"}`);
     // Every column, not the first six: a duplicate relation column ("Projects 1")
@@ -1387,6 +1541,8 @@ export function breakdownText(plan) {
     lines.push(
       `  ${folder.folder} → ${folder.md} .md: ${folder.rowPages} row pages, ${folder.dbPages} unclaimed in a database folder, ${folder.notes} imported as notes`,
     );
+    if (folder.typed) lines.push(`    ${folder.typed} page(s) imported with their database's type (no row on the sheet)`);
+    if (folder.mediaPages) lines.push(`    ${folder.mediaPages} film/book page(s) left out (Skip Movies & Books)`);
     if (folder.unclaimed?.length) lines.push(`    unclaimed: ${folder.unclaimed.join(", ")}`);
   }
   if (plan.unrecognised?.length) {
@@ -1423,6 +1579,7 @@ export function summarise(plan, existing = plan.existing ?? []) {
     .filter((key) => counts[key])
     .map((key) => `${counts[key]} ${labels[key]}`);
   if (plan.counts.lookupRows) parts.push(`${plan.counts.lookupRows} lookup rows skipped`);
+  if (plan.skippedMedia) parts.push(`${plan.skippedMedia} films & books skipped`);
 
   const byTitle = new Map();
   for (const node of plan.nodes) byTitle.set(columnKey(node.title), node);
@@ -1483,13 +1640,25 @@ export async function applyImport(plan, { save, onProgress } = {}) {
   let done = 0;
   let created = 0;
   let updated = 0;
+  let retyped = 0;
   let cleanedLines = 0;
   let cleanedNotes = 0;
-  for (const node of plan.nodes) {
+  // With "Skip Movies & Books" on, a film or book never reaches the store, even
+  // if a plan built without the option is applied.
+  const nodes = plan.skipMedia ? plan.nodes.filter((node) => !MEDIA_NODE_TYPES.has(node.type)) : plan.nodes;
+  for (const node of nodes) {
     const prior = node.previous ?? null;
     if (prior) {
       const merged = mergeImport(prior, node);
-      save({ id: prior.id, content: merged.content, meta: merged.meta });
+      // A page that was a bare note before its database was understood takes its
+      // real type in place; a typed page is never turned back into a note.
+      const type = prior.type === "note" && RETYPE_TYPES.has(node.type) ? node.type : prior.type;
+      const payload = { id: prior.id, content: merged.content, meta: merged.meta };
+      if (type !== prior.type) {
+        payload.type = type;
+        retyped += 1;
+      }
+      save(payload);
       updated += 1;
       if (merged.removedLines) {
         cleanedLines += merged.removedLines;
@@ -1507,8 +1676,8 @@ export async function applyImport(plan, { save, onProgress } = {}) {
       created += 1;
     }
     done += 1;
-    if (onProgress) onProgress(done, plan.nodes.length);
+    if (onProgress) onProgress(done, nodes.length);
     if (done % 25 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
   }
-  return { total: done, created, updated, cleanedLines, cleanedNotes };
+  return { total: done, created, updated, retyped, cleanedLines, cleanedNotes };
 }
