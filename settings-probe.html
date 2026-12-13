@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
+    <title>PARA-IMPORT</title>
+    <link rel="stylesheet" href="css/tokens.css" />
+    <link rel="stylesheet" href="css/app.css" />
+    <link rel="stylesheet" href="css/media.css" />
+    <style>
+      body { margin: 0; background: var(--bg); }
+      .probe-banner {
+        margin: 0;
+        padding: 8px var(--s4);
+        background: var(--surface-2);
+        border-bottom: 1px solid var(--border);
+        color: var(--muted);
+        font-family: var(--font-mono);
+        font-size: 12px;
+      }
+      .probe-card { padding: var(--s5) var(--s4); max-width: 720px; }
+    </style>
+  </head>
+  <body>
+    <p class="probe-banner">Test fixture · settings import summary · your own shelf is put back when you leave this page</p>
+    <main class="app"><div class="probe-card" id="view"></div></main>
+    <script type="module">
+      const NODES_KEY = "sb:v1:nodes";
+      const SEEDED_KEY = "sb:v1:seeded";
+      const BACKUP_KEY = "sb:v1:probe-backup";
+
+      const restore = () => {
+        const backup = localStorage.getItem(BACKUP_KEY);
+        if (backup === null) return;
+        const parsed = JSON.parse(backup);
+        if (parsed.nodes === null) localStorage.removeItem(NODES_KEY);
+        else localStorage.setItem(NODES_KEY, parsed.nodes);
+        if (parsed.seeded === null) localStorage.removeItem(SEEDED_KEY);
+        else localStorage.setItem(SEEDED_KEY, parsed.seeded);
+        localStorage.removeItem(BACKUP_KEY);
+      };
+
+      restore();
+      localStorage.setItem(
+        BACKUP_KEY,
+        JSON.stringify({ nodes: localStorage.getItem(NODES_KEY), seeded: localStorage.getItem(SEEDED_KEY) }),
+      );
+
+      const at = (day) => `2026-12-${String(day).padStart(2, "0")}T10:00:00.000Z`;
+      const node = (id, title, type, content, meta = {}, day = 5) => ({
+        id, title, type, content, createdAt: at(day), updatedAt: at(day), tags: [], links: [], meta,
+      });
+
+      const nodes = [
+        node("a1", "Health & Fitness", "area", "", { status: "Ongoing" }, 1),
+        node("p1", "Build Garden", "project", "Beds by spring.", { status: "Planned" }, 2),
+        node("n1", "Garden ideas", "note", "Raised beds.", {}, 5),
+        node("n2", "Build Garden", "note", "Duplicate of the project page.", {}, 6),
+      ];
+      localStorage.setItem(NODES_KEY, JSON.stringify(nodes));
+      localStorage.setItem(SEEDED_KEY, "1");
+      window.addEventListener("beforeunload", restore);
+
+      const enc = (text) => new TextEncoder().encode(text);
+      const files = new Map([
+        ["Areas.csv", enc("Name\nHealth & Fitness\n")],
+        ["Projects.csv", enc("Name,Related to Area(s)\nBuild Garden,Health & Fitness\n")],
+        ["Notes.csv", enc("Name,Related to Project(s)\nGarden ideas,Build Garden\n")],
+      ]);
+
+      const { buildImportPlan, summarise, applyImport, duplicateProjectNotes } = await import("./js/notion-import.js");
+      const { esc } = await import("./js/util.js");
+
+      const plan = buildImportPlan({ files, existing: nodes });
+      const result = await applyImport(plan, { save: async () => {} });
+      const summary = summarise(plan);
+      const dupes = duplicateProjectNotes(nodes);
+
+      const saved = [];
+      const save = () => saved.push(1);
+      void save;
+
+      const view = document.getElementById("view");
+      view.innerHTML = `
+        <h2>Notion import</h2>
+        <div class="notion-summary" id="notion-summary">
+          <div class="notion-lines">
+            <p>Areas linked to Projects: ${summary.links.areasToProjects}</p>
+            <p>Notes linked to Projects: ${summary.links.notesToProjects}</p>
+            <p>Notes linked to Areas: ${summary.links.notesToAreas}</p>
+            <p>New nodes added: ${result.created} · Existing nodes updated with links: ${result.updated}</p>
+          </div>
+          ${
+            dupes.length
+              ? `<p class="hint">${dupes.length} note${dupes.length === 1 ? " duplicates" : "s duplicate"} a project's own page.</p>
+                 <button class="btn btn-quiet btn-sm" type="button" id="notion-dedupe">Remove duplicate project notes (${dupes.length})</button>`
+              : `<p class="hint">No duplicate project notes.</p>`
+          }
+        </div>`;
+
+      document.title = `PARA-IMPORT ${summary.links.areasToProjects}/${summary.links.notesToProjects}/${summary.links.notesToAreas} new=${result.created} upd=${result.updated} dupes=${dupes.length}`;
+      void esc;
+
+      const { boot, all, remove } = await import("./js/store.js");
+      boot();
+      window.confirm = () => true;
+      view.querySelector("#notion-dedupe")?.addEventListener("click", () => {
+        const list = duplicateProjectNotes(all());
+        const titles = list.slice(0, 5).map((item) => `“${item.title}”`).join(", ");
+        const more = list.length > 5 ? ` and ${list.length - 5} more` : "";
+        if (!window.confirm(`Remove ${list.length} duplicate project note${list.length === 1 ? "" : "s"}? This deletes ${titles}${more}.`)) return;
+        for (const item of list) remove(item.id);
+        const left = duplicateProjectNotes(all()).length;
+        view.querySelector(".notion-summary").innerHTML =
+          `<div class="notion-lines"><p>Areas linked to Projects: ${summary.links.areasToProjects}</p></div>` +
+          `<p class="hint" id="dedupe-status">Removed ${list.length} duplicate project note${list.length === 1 ? "" : "s"}; ${left} left.</p>` +
+          `<p class="hint">${left ? "Still duplicated." : "No duplicate project notes."}</p>`;
+      });
+    </script>
+  </body>
+</html>

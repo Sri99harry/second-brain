@@ -147,13 +147,20 @@ export function csvRecords(text) {
   return parseSheet(text).records;
 }
 
+// "Related to Area(s)" normalises to "related to area s" — the trailing "s"
+// is the optional plural, so a second lookup without it still finds the alias.
+function columnAlias(name) {
+  const key = columnKey(name);
+  return COLUMNS[key] ?? COLUMNS[key.replace(/ s$/, "")] ?? key;
+}
+
 // The raw header row is kept alongside the mapped keys: database detection
 // reads the workspace's own property names ("Name Of The Picture", "First Read").
 export function parseSheet(text) {
   const [header, ...rows] = parseCsv(text);
   if (!header) return { headers: [], keys: [], records: [] };
   const headers = header.map((name) => String(name ?? "").trim());
-  const keys = headers.map((name) => COLUMNS[columnKey(name)] ?? columnKey(name));
+  const keys = headers.map(columnAlias);
   const records = rows.map((cells) =>
     Object.fromEntries(cells.map((cell, i) => [keys[i] ?? `column${i}`, cell])),
   );
