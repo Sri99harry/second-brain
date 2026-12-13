@@ -250,13 +250,20 @@ function editorParaSection(node) {
         <div class="editor-row">
           <div class="field">
             <label class="label" for="ed-notebook">Notebook</label>
-            <input class="input" id="ed-notebook" maxlength="80" value="${esc(meta.notebook ?? "")}" placeholder="Notion-style notebook" />
+            <input class="input" id="ed-notebook" maxlength="80" list="notebook-options" value="${esc(
+              meta.notebook ?? "",
+            )}" placeholder="Pick or name a notebook" autocomplete="off" />
+            <datalist id="notebook-options"></datalist>
           </div>
           <div class="field">
             <label class="label" for="ed-topic">Topic</label>
-            <input class="input" id="ed-topic" maxlength="80" value="${esc(meta.topic ?? "")}" placeholder="e.g. Memory" />
+            <input class="input" id="ed-topic" maxlength="80" list="topic-options" value="${esc(
+              meta.topic ?? "",
+            )}" placeholder="e.g. Memory" autocomplete="off" />
+            <datalist id="topic-options"></datalist>
           </div>
         </div>
+        <span class="hint">A name that matches a notebook or topic links to it; any other name stays as text.</span>
       </div>
       <div class="editor-para-group" data-para-for="resource" hidden>
         <div class="field">
@@ -292,9 +299,17 @@ function wireEditorPara(view, node) {
     } else if (NOTE_TYPES.includes(type)) {
       wants.add("note");
       wants.add("flags");
+    } else if (type === "notebook") {
+      wants.add("flags");
     }
-    // A project carries its area; a note or a task carries the project it feeds.
-    const relationType = type === "project" ? "area" : NOTE_TYPES.includes(type) || type === "task" ? "project" : "";
+    // A project and a notebook carry their area; a note or a task carries the
+    // project it feeds.
+    const relationType =
+      type === "project" || type === "notebook"
+        ? "area"
+        : NOTE_TYPES.includes(type) || type === "task"
+          ? "project"
+          : "";
     if (relationType) {
       wants.add("relation");
       const current = linkedWith(node, [relationType])[0]?.title ?? "";
@@ -314,21 +329,48 @@ function wireEditorPara(view, node) {
     });
     section.hidden = !wants.size;
   };
+  // Existing notebooks and topics are offered by name; picking one links it.
+  const suggestions = (inputId, type) => {
+    const list = view.querySelector(`#${inputId}-options`);
+    const input = view.querySelector(`#${inputId}`);
+    if (!list || !input) return;
+    list.innerHTML = nodesOfType(type)
+      .filter((other) => other.id !== node.id)
+      .map((other) => `<option value="${esc(other.title)}"></option>`)
+      .join("");
+    const linked = linkedWith(node, [type])[0];
+    if (!input.value && linked) input.value = linked.title;
+  };
+  suggestions("ed-notebook", "notebook");
+  suggestions("ed-topic", "topic");
   typeSelect.addEventListener("change", paint);
   paint();
 }
 
 // The pickers edit the same [[Title]] words the importer writes, so there is one
 // relation model and no parallel field to drift.
-function relationPatch(content, view) {
+function relationPatch(content, view, node) {
+  let out = content;
   const group = view.querySelector('[data-para-for="relation"]');
   const select = view.querySelector("#ed-relation");
-  if (!group || group.hidden || !select) return content;
-  const current = select.dataset.current ?? "";
-  const next = select.value;
-  let out = content;
-  if (current && current !== next) out = dropRelation(out, current);
-  if (next) out = setRelation(out, next);
+  if (group && !group.hidden && select) {
+    const current = select.dataset.current ?? "";
+    const next = select.value;
+    if (current && current !== next) out = dropRelation(out, current);
+    if (next) out = setRelation(out, next);
+  }
+  // A typed Notebook or Topic links when a node carries that name; any other
+  // name stays plain text in meta, where the reader still shows it.
+  for (const [inputId, type] of [["ed-notebook", "notebook"], ["ed-topic", "topic"]]) {
+    const input = view.querySelector(`#${inputId}`);
+    if (!input || input.closest("[data-para-for]")?.hidden) continue;
+    const current = linkedWith(node, [type])[0]?.title ?? "";
+    const typed = input.value.trim().toLowerCase();
+    const match = typed ? nodesOfType(type).find((other) => other.title.trim().toLowerCase() === typed) : null;
+    const next = match?.title ?? "";
+    if (current && current !== next) out = dropRelation(out, current);
+    if (next) out = setRelation(out, next);
+  }
   return out;
 }
 
@@ -352,8 +394,15 @@ export function readParaMeta(view, type) {
   }
   if (type === "resource") meta.url = text("ed-url");
   if (NOTE_TYPES.includes(type)) {
-    meta.notebook = text("ed-notebook");
-    meta.topic = text("ed-topic");
+    // A name that matches a notebook or topic is carried by the link instead.
+    const loose = (id, kind) => {
+      const value = text(id);
+      if (!value) return "";
+      const hit = nodesOfType(kind).some((other) => other.title.trim().toLowerCase() === value.toLowerCase());
+      return hit ? "" : value;
+    };
+    meta.notebook = loose("ed-notebook", "notebook");
+    meta.topic = loose("ed-topic", "topic");
   }
   if (type === "project" || NOTE_TYPES.includes(type)) {
     meta.favorite = on("ed-favorite");
@@ -748,6 +797,12 @@ function paraPill(text, kind = "") {
   return `<span class="pill${kind ? ` pill-${kind}` : ""}">${esc(text)}</span>`;
 }
 
+// A pill that is also a way in: a note's notebook and topics are pages of their
+// own now, so the reader can step straight to one.
+function pillLink(node, label) {
+  return `<a class="pill pill-link" href="#/node/${esc(node.id)}">${esc(label)} · ${esc(node.title)}</a>`;
+}
+
 // The project's area, editable where the project is read. It writes the same
 // [[Area]] token the editor writes, so both paths leave identical data.
 function areaPicker(node) {
@@ -897,15 +952,49 @@ function paraPanel(node) {
       </section>`;
   }
 
+  if (node.type === "notebook") {
+    const notes = linkedWith(node, NOTE_TYPES);
+    return `<section class="panel para-panel" aria-labelledby="para-heading">
+        <div class="panel-head"><h2 id="para-heading">In this notebook</h2><span class="para-count">${notes.length}</span></div>
+        ${paraGroup("Notes", notes)}
+        ${paraGroup("Areas", linkedWith(node, ["area"]))}
+        ${paraGroup("Topics", linkedWith(node, ["topic"]))}
+        ${
+          notes.length || linkedWith(node).length
+            ? ""
+            : `<p class="hint">A note joins this notebook when it links <code>[[${esc(node.title)}]]</code> — pick the notebook in the note's editor.</p>`
+        }
+      </section>`;
+  }
+
+  if (node.type === "topic") {
+    const notes = linkedWith(node, NOTE_TYPES);
+    return `<section class="panel para-panel" aria-labelledby="para-heading">
+        <div class="panel-head"><h2 id="para-heading">On this topic</h2><span class="para-count">${notes.length}</span></div>
+        ${paraGroup("Notes", notes)}
+        ${paraGroup("Notebooks", linkedWith(node, ["notebook"]))}
+        ${paraGroup("Areas", linkedWith(node, ["area"]))}
+        ${
+          notes.length || linkedWith(node).length
+            ? ""
+            : `<p class="hint">A note joins this topic when it links <code>[[${esc(node.title)}]]</code> — pick the topic in the note's editor.</p>`
+        }
+      </section>`;
+  }
+
   if (NOTE_TYPES.includes(node.type)) {
-    const notebook = String(meta.notebook ?? "").trim();
-    const topic = String(meta.topic ?? "").trim();
-    if (!notebook && !topic) return "";
+    const notebooks = linkedWith(node, ["notebook"]);
+    const topics = linkedWith(node, ["topic"]);
+    const looseNotebook = String(meta.notebook ?? "").trim();
+    const looseTopic = String(meta.topic ?? "").trim();
+    if (!notebooks.length && !topics.length && !looseNotebook && !looseTopic) return "";
     return `<section class="panel para-panel" aria-labelledby="para-heading">
         <div class="panel-head"><h2 id="para-heading">Filed under</h2></div>
         <div class="pill-row">
-          ${notebook ? paraPill(`notebook · ${notebook}`) : ""}
-          ${topic ? paraPill(`topic · ${topic}`) : ""}
+          ${notebooks.map((other) => pillLink(other, "notebook")).join("")}
+          ${topics.map((other) => pillLink(other, "topic")).join("")}
+          ${!notebooks.length && looseNotebook ? paraPill(`notebook · ${looseNotebook}`) : ""}
+          ${!topics.length && looseTopic ? paraPill(`topic · ${looseTopic}`) : ""}
         </div>
       </section>`;
   }
@@ -1238,7 +1327,7 @@ function renderEditor(view, node) {
       id: node.id,
       title,
       type: nextType,
-      content: relationPatch(textarea.value, view),
+      content: relationPatch(textarea.value, view, node),
       tags,
       meta: {
         ...node.meta,

@@ -2563,6 +2563,16 @@ a.node-title {
   white-space: nowrap;
 }
 
+.pill-link {
+  color: var(--accent);
+  border-color: var(--accent-soft);
+  text-decoration: none;
+}
+
+.pill-link:hover {
+  background: var(--accent-soft);
+}
+
 .pill-status[data-status="Done"] {
   color: var(--ok);
   border-color: rgba(74, 222, 128, 0.35);

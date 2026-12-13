@@ -67,6 +67,11 @@
         ["Areas.csv", enc("Name\nHealth & Fitness\n")],
         ["Projects.csv", enc("Name,Related to Area(s)\nBuild Garden,Health & Fitness\n")],
         ["Notes.csv", enc("Name,Related to Project(s)\nGarden ideas,Build Garden\n")],
+        ["Notebooks eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee_all.csv", enc("Name,Related to Areas\nGarden Log,Health & Fitness\n")],
+        ["Notebooks/Garden Log eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.md", enc("# Garden Log\n\nWeekly entries.\n")],
+        ["Topics ffffffffffffffffffffffffffffffff_all.csv", enc("Name\nSoil\n")],
+        ["Projects/Build Garden 33333333333333333333333333333333.md", enc("# Build Garden\n\nNotebook: Garden Log\nConfidence: High\n")],
+        ["Notes/Garden ideas 44444444444444444444444444444444.md", enc("# Garden ideas\n\nTopic: Soil\n\n[[Build Garden]]\n")],
       ]);
 
       const { buildImportPlan, summarise, applyImport, duplicateProjectNotes } = await import("./js/notion-import.js");
@@ -89,8 +94,16 @@
             <p>Areas linked to Projects: ${summary.links.areasToProjects}</p>
             <p>Notes linked to Projects: ${summary.links.notesToProjects}</p>
             <p>Notes linked to Areas: ${summary.links.notesToAreas}</p>
+            <p>Notebooks linked to Areas: ${summary.links.notebooksToAreas}</p>
+            <p>Notes linked to Notebooks: ${summary.links.notesToNotebooks}</p>
+            <p>Notes linked to Topics: ${summary.links.notesToTopics}</p>
             <p>New nodes added: ${result.created} · Existing nodes updated with links: ${result.updated}</p>
           </div>
+          ${
+            summary.unrecognised.length
+              ? `<p class="hint">${summary.unrecognised.reduce((sum, entry) => sum + entry.keys.length, 0)} property line(s) not recognised (kept as prose).</p>`
+              : ""
+          }
           ${
             dupes.length
               ? `<p class="hint">${dupes.length} note${dupes.length === 1 ? " duplicates" : "s duplicate"} a project's own page.</p>

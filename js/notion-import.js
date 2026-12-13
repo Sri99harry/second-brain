@@ -264,6 +264,23 @@ const COLUMNS = {
   "note relation": "note",
   "task relation": "task",
   "resource relation": "resource",
+  // Notebooks and topics arrive as a relation ("Notebooks", "Related to Topics")
+  // and as a plain property ("Notebook": "Garden Log"); both map to the one
+  // field, and the importer keeps the text when no node of that name exists.
+  notebooks: "notebook",
+  "related to notebook": "notebook",
+  "related to notebooks": "notebook",
+  "parent notebook": "notebook",
+  "notebook relation": "notebook",
+  "belongs to notebook": "notebook",
+  "linked notebook": "notebook",
+  "linked notebooks": "notebook",
+  topics: "topic",
+  "related to topic": "topic",
+  "related to topics": "topic",
+  "topic relation": "topic",
+  "linked topic": "topic",
+  "linked topics": "topic",
   book: "book",
   books: "book",
   movie: "movie",
@@ -277,6 +294,8 @@ const DATABASES = [
   { names: ["task", "tasks"], type: "task" },
   { names: ["note", "notes"], type: "note" },
   { names: ["resource", "resources"], type: "resource" },
+  { names: ["notebook", "notebooks", "journal", "journals"], type: "notebook" },
+  { names: ["topic", "topics"], type: "topic" },
   { names: ["pictures", "movie data", "movies", "cinema", "web series", "films"], type: "cinema" },
   { names: ["book", "books", "book world", "novels", "plays", "novel series", "reading"], type: "book" },
 ];
@@ -455,24 +474,73 @@ export function relationTitles(value) {
   return relationEntries(value).map((entry) => entry.title);
 }
 
-// A page exported on its own may carry its relations as leading `Projects:` /
-// `Areas:` / `Related to …:` lines instead of database columns. Returns those
-// values joined by newlines, so relationEntries sees each line as its own list.
-const HEADER_RELATION = /^(areas?|projects?|notes?|tasks?|resources?|related to .+?)\s*:\s*(.+)$/i;
+// A page body opens with its properties as `Key: Value` lines — the same names
+// the database CSV uses ("Areas: Health", "Status: In progress"). Notion writes
+// them for every page, inside a database or not, so they are read for row pages
+// too: a relation the CSV left out still links, and the text never shows as prose.
+const RELATION_FIELDS = ["area", "project", "note", "task", "resource", "notebook", "topic"];
+const PROPERTY_FIELDS = new Set(
+  Object.values(COLUMNS).filter(
+    (key) => key !== "title" && !["area", "project", "note", "task", "resource"].includes(key),
+  ),
+);
+const PROPERTY_LINE = /^([A-Za-z][\w &/'’().-]{0,40}?)\s*[:：]\s*(.+)$/;
+const PROPERTY_SCAN_LINES = 24;
 
-export function pageHeader(markdown) {
-  const values = [];
+// Reads the leading block only: a blank line, a heading or a line without a
+// `Key:` ends it, so prose that happens to contain a colon is left alone.
+function scanProperties(markdown) {
   const lines = String(markdown ?? "").split("\n");
-  for (let i = 0; i < lines.length && i < 12; i += 1) {
+  const relations = [];
+  const props = {};
+  const unknown = [];
+  const drop = new Set();
+  let started = false;
+  let read = 0;
+  for (let i = 0; i < lines.length && read < PROPERTY_SCAN_LINES; i += 1) {
     const text = lines[i].replace(/^[*>\s-]+/, "").trim();
-    const match = text.match(HEADER_RELATION);
-    if (match) {
-      values.push(match[2]);
+    if (!text || /^#{1,6}\s/.test(text)) {
+      if (started) break;
       continue;
     }
-    if (values.length && (!text || /^#{1,6}\s/.test(text))) break;
+    read += 1;
+    const match = text.match(PROPERTY_LINE);
+    if (!match) break;
+    const field = columnAlias(match[1]);
+    const value = match[2].trim();
+    started = true;
+    drop.add(i);
+    if (RELATION_FIELDS.includes(field)) relations.push({ field, value });
+    if (PROPERTY_FIELDS.has(field)) {
+      if (props[field] == null) props[field] = value;
+      continue;
+    }
+    if (!RELATION_FIELDS.includes(field)) unknown.push(match[1].trim());
   }
-  return values.join("\n");
+  return { relations, props, unknown, drop, lines };
+}
+
+// The relations a page carries about itself, with the property they came from
+// so the plan can tell a Notebook edge from a Topic edge when it links.
+export function readPageProperties(markdown) {
+  const scan = scanProperties(markdown);
+  const relations = [];
+  for (const { field, value } of scan.relations) {
+    for (const entry of relationEntries(value)) relations.push({ ...entry, field });
+  }
+  return { relations, props: scan.props, unknown: scan.unknown };
+}
+
+export function pageHeader(markdown) {
+  return readPageProperties(markdown)
+    .relations.map((entry) => entry.title)
+    .join("\n");
+}
+
+function stripPropertyLines(text) {
+  const scan = scanProperties(text);
+  if (!scan.drop.size) return text;
+  return scan.lines.filter((_, index) => !scan.drop.has(index)).join("\n");
 }
 
 const bool = (value) => /^(yes|true|1|y|✓|checked|done)$/i.test(String(value ?? "").trim());
@@ -525,7 +593,7 @@ export function cleanBody(markdown, title) {
       text = text.slice(0, heading.index) + text.slice(heading.index + heading[0].length);
     }
   }
-  return stripViewBlocks(text)
+  return stripViewBlocks(stripPropertyLines(text))
     .replace(/!\[[^\]]*\]\([^)]*\)/g, "") // images are not exported, so their paths would be dead
     .replace(/\[([^\]\n]+)\]\(([^)\n]*?)(?:%20|\s)?[0-9a-f]{32}\.md(?:#[^)]*)?\)/gi, "[[$1]]")
     .replace(/\[([^\]\n]+)\]\(\1\.md\)/g, "[[$1]]")
@@ -555,7 +623,7 @@ export function buildImportPlan({ files, existing = [] }) {
     }
   }
 
-  const plan = { nodes: [], counts: {}, warnings: [], sources: [], folders: [] };
+  const plan = { nodes: [], counts: {}, warnings: [], sources: [], folders: [], unrecognised: [] };
   const bump = (key, by = 1) => {
     plan.counts[key] = (plan.counts[key] ?? 0) + by;
   };
@@ -653,6 +721,10 @@ export function buildImportPlan({ files, existing = [] }) {
       const page = takePage(pages, title);
       if (page) databaseRows.add(page.path);
       const node = recordToNode(record, { title, page, kind: resolved.type });
+      if (node.unrecognised?.length) {
+        plan.unrecognised.push({ path: page?.path ?? csvPath, keys: node.unrecognised });
+      }
+      delete node.unrecognised;
       const prior = matchExisting(node.meta.notionId, node.type, node.title);
       if (prior) node.id = prior.id;
       node.previous = prior;
@@ -690,8 +762,11 @@ export function buildImportPlan({ files, existing = [] }) {
     const pageText = texts.get(path);
     // A page's own `Areas:` / `Projects:` header line is a relation too — Notion
     // writes it into markdown pages exported on their own, with no column to read.
-    const headerRelations = relationEntries(pageHeader(pageText));
-    const relations = [...headerRelations];
+    const pageProperties = readPageProperties(pageText);
+    if (pageProperties.unknown.length) {
+      plan.unrecognised.push({ path, keys: pageProperties.unknown });
+    }
+    const relations = [...pageProperties.relations];
     if (owner && owner.title !== title) {
       const ownerId = owner.meta?.notionId ?? "";
       const dup = relations.some(
@@ -746,12 +821,19 @@ function takePage(pages, title) {
   return queue && queue.length ? queue.shift() : null;
 }
 
-function recordToNode(record, { title, page, kind }) {
+function recordToNode(cells, { title, page, kind }) {
   const source = page?.text ?? "";
   const notionId = notionIdOf(page?.file ?? "") || `title:${columnKey(title)}`;
   const meta = { notionId };
   const name = title.trim() || "Untitled";
-  const relations = [];
+  // The page's own property lines fill what the CSV left out — a relation column
+  // missing from the sheet still links, and "Status: Done" on the page counts.
+  const properties = readPageProperties(source);
+  const record = { ...cells };
+  for (const [key, value] of Object.entries(properties.props)) {
+    if (!cell(record, key)) record[key] = value;
+  }
+  const relations = properties.relations.map((entry) => ({ ...entry }));
 
   if (kind === "cinema") {
     const types = list(cell(record, "types"));
@@ -800,9 +882,13 @@ function recordToNode(record, { title, page, kind }) {
     return { type: "book", title: name, content: cleanBody(source, name), meta: compact(meta), relations };
   }
 
-  const type = ["area", "project", "task", "note", "resource"].includes(kind) ? kind : "note";
+  const type = ["area", "project", "task", "note", "resource", "notebook", "topic"].includes(kind)
+    ? kind
+    : "note";
   const status = cell(record, "status");
   const priority = cell(record, "priority");
+  const looseNotebook = relationTitles(cell(record, "notebook")).join(", ");
+  const looseTopic = relationTitles(cell(record, "topic")).join(", ");
   Object.assign(meta, {
     status: type === "project" ? status || "Inbox" : undefined,
     priority: type === "task" ? (TASK_PRIORITY.includes(priority) ? priority : priority || "Medium") : undefined,
@@ -810,18 +896,43 @@ function recordToNode(record, { title, page, kind }) {
     startDate: type === "project" ? date(cell(record, "startDate")) : undefined,
     endDate: type === "project" ? date(cell(record, "endDate")) : undefined,
     url: type === "resource" ? cell(record, "url") : undefined,
-    notebook: type === "note" ? cell(record, "notebook") : undefined,
-    topic: type === "note" ? cell(record, "topic") : undefined,
+    // The text is a fallback for a name with no node behind it; the link is the
+    // real edge and the reader prefers it.
+    notebook: type === "note" ? looseNotebook || undefined : undefined,
+    topic: type === "note" ? looseTopic || undefined : undefined,
   });
   if (cell(record, "done")) meta.done = bool(cell(record, "done"));
   if (cell(record, "archive")) meta.archive = bool(cell(record, "archive"));
   if (cell(record, "favorite")) meta.favorite = bool(cell(record, "favorite"));
   if (type === "project" && !PROJECT_STATUS.includes(meta.status)) meta.status = "Inbox";
 
-  for (const field of ["area", "project", "note", "task", "resource"]) {
-    relations.push(...relationEntries(cell(record, field)));
+  for (const field of RELATION_FIELDS) {
+    for (const entry of relationEntries(cell(record, field))) {
+      relations.push({ ...entry, field });
+    }
   }
-  return { type, title: name, content: cleanBody(source, name), meta: compact(meta), relations };
+  return {
+    type,
+    title: name,
+    content: cleanBody(source, name),
+    meta: compact(meta),
+    relations: dedupeRelations(relations),
+    unrecognised: properties.unknown,
+  };
+}
+
+// The same edge can arrive twice — a CSV column and the page's own `Areas:` line
+// — so entries collapse on the relaxed title, which is what the store links by.
+function dedupeRelations(relations) {
+  const seen = new Set();
+  const kept = [];
+  for (const entry of relations) {
+    const key = columnKey(entry.title);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    kept.push(entry);
+  }
+  return kept;
 }
 
 // Relations are kept as `[[Title]]` in the body: the store reads links from
@@ -856,6 +967,35 @@ function linkRelations(plan, existing = []) {
     return { title: target ? target.title : title, target };
   };
   const backlinks = new Map();
+
+  // A note may name a Notebook or Topic the export never included as a row. The
+  // link has to land anyway, so the plan grows one stub of that type — unless a
+  // node of that type and title already exists in the store.
+  const stubKey = (type, title) => `${type}:${columnKey(title)}`;
+  const held = new Set(existing.filter((node) => node?.type && node?.title).map((node) => stubKey(node.type, node.title)));
+  const stubs = new Set();
+  for (const node of plan.nodes) {
+    for (const entry of node.relations ?? []) {
+      if (typeof entry !== "object" || !["notebook", "topic"].includes(entry.field)) continue;
+      const { title, target } = resolve(entry);
+      const key = columnKey(title);
+      if (target || !key || held.has(stubKey(entry.field, title)) || stubs.has(stubKey(entry.field, title))) {
+        continue;
+      }
+      const stub = {
+        title,
+        type: entry.field,
+        content: "",
+        meta: entry.notionId ? { notionId: entry.notionId } : {},
+        relations: [],
+        previous: null,
+      };
+      stubs.add(stubKey(entry.field, title));
+      plan.nodes.push(stub);
+      byTitle.set(key, stub);
+      if (entry.notionId) byId.set(entry.notionId.toLowerCase(), title);
+    }
+  }
 
   for (const node of plan.nodes) {
     const entries = [...(node.relations ?? [])];
@@ -949,9 +1089,11 @@ export function duplicateProjectNotes(nodes) {
 }
 
 export function summarise(plan) {
-  const order = ["area", "project", "task", "note", "resource", "cinema", "book"];
+  const order = ["area", "notebook", "topic", "project", "task", "note", "resource", "cinema", "book"];
   const labels = {
     area: "areas",
+    notebook: "notebooks",
+    topic: "topics",
     project: "projects",
     task: "tasks",
     note: "notes",
@@ -959,14 +1101,29 @@ export function summarise(plan) {
     cinema: "films & series",
     book: "books",
   };
+  // Counted from the plan's nodes, not from the rows: a Notebook or Topic stub
+  // the export never listed is still a node the import creates.
+  const counts = {};
+  for (const node of plan.nodes) {
+    const key = node.type === "movie" || node.type === "series" ? "cinema" : node.type;
+    counts[key] = (counts[key] ?? 0) + 1;
+  }
   const parts = order
-    .filter((key) => plan.counts[key])
-    .map((key) => `${plan.counts[key]} ${labels[key]}`);
+    .filter((key) => counts[key])
+    .map((key) => `${counts[key]} ${labels[key]}`);
   if (plan.counts.lookupRows) parts.push(`${plan.counts.lookupRows} lookup rows skipped`);
 
   const byTitle = new Map();
   for (const node of plan.nodes) byTitle.set(columnKey(node.title), node);
-  const edges = { "area+project": new Set(), "note+project": new Set(), "area+note": new Set() };
+  const edges = {
+    "area+project": new Set(),
+    "note+project": new Set(),
+    "area+note": new Set(),
+    "area+notebook": new Set(),
+    "note+notebook": new Set(),
+    "note+topic": new Set(),
+    "notebook+topic": new Set(),
+  };
   for (const node of plan.nodes) {
     for (const title of linkTitles(node.content)) {
       const other = byTitle.get(columnKey(title));
@@ -988,7 +1145,12 @@ export function summarise(plan) {
       areasToProjects: edges["area+project"].size,
       notesToProjects: edges["note+project"].size,
       notesToAreas: edges["area+note"].size,
+      notebooksToAreas: edges["area+notebook"].size,
+      notesToNotebooks: edges["note+notebook"].size,
+      notesToTopics: edges["note+topic"].size,
+      notebooksToTopics: edges["notebook+topic"].size,
     },
+    unrecognised: plan.unrecognised ?? [],
     created: plan.nodes.length - updated,
     updated,
   };

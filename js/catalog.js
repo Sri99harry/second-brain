@@ -2,7 +2,17 @@
 // group to MEDIA_GROUPS. Shelves filters, the Add Media dialog, the node reader
 // and the editor all read from here.
 
-export const BASE_TYPES = ["thought", "note", "research", "task", "area", "project", "resource"];
+export const BASE_TYPES = [
+  "thought",
+  "note",
+  "research",
+  "task",
+  "area",
+  "notebook",
+  "topic",
+  "project",
+  "resource",
+];
 
 // The PARA backbone. A node joins the backbone by linking another one with
 // [[Title]]; areas, projects, tasks and resources need no extra relation field,
@@ -20,6 +30,13 @@ export const TASK_PRIORITY = ["Low", "Medium", "High"];
 export const NOTE_TYPES = ["thought", "note", "research"];
 
 export const PARA_TYPES = ["area", "project", "resource"];
+
+// Notebooks sit between an Area and the notes filed in it; a Topic is the
+// cross-cutting thread a note or a notebook follows. Both are real nodes, so a
+// note reaches them the same way it reaches a project — through a [[link]].
+export const NOTEBOOK_TYPES = ["notebook"];
+
+export const TOPIC_TYPES = ["topic"];
 
 // What the + capture sheet offers as one-tap chips, in the order a thought
 // usually moves through the brain.
@@ -135,6 +152,8 @@ export const BASE_LABEL = {
   research: "Research",
   task: "Task",
   area: "Area",
+  notebook: "Notebook",
+  topic: "Topic",
   project: "Project",
   resource: "Resource",
 };
@@ -144,6 +163,8 @@ export const BASE_MARK = {
   research: "?",
   task: "✓",
   area: "◇",
+  notebook: "▤",
+  topic: "#",
   project: "◈",
   resource: "↗",
 };

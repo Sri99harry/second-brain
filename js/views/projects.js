@@ -9,6 +9,8 @@ import { emptyState, progressBar } from "../rows.js";
 const TABS = [
   { id: "", label: "Projects" },
   { id: "areas", label: "Areas" },
+  { id: "notebooks", label: "Notebooks" },
+  { id: "topics", label: "Topics" },
   { id: "resources", label: "Resources" },
 ];
 
@@ -110,6 +112,30 @@ function resourceCard(resource) {
     </a>`;
 }
 
+function notebookCard(notebook) {
+  const notes = linkedWith(notebook, NOTE_TYPES);
+  const areas = linkedWith(notebook, ["area"]);
+  const topics = linkedWith(notebook, ["topic"]);
+  const filed = areas.length ? areas.map((area) => area.title).join(" · ") : "no area yet";
+  return `<a class="link-card" href="#/node/${esc(notebook.id)}">
+      <span class="link-card-title">${esc(notebook.title)}</span>
+      <span class="hint">${notes.length} note${notes.length === 1 ? "" : "s"} · ${
+        topics.length ? `${topics.length} topic${topics.length === 1 ? "" : "s"}` : "no topics yet"
+      } · ${esc(filed)}</span>
+    </a>`;
+}
+
+function topicCard(topic) {
+  const notes = linkedWith(topic, NOTE_TYPES);
+  const notebooks = linkedWith(topic, ["notebook"]);
+  return `<a class="link-card" href="#/node/${esc(topic.id)}">
+      <span class="link-card-title">${esc(topic.title)}</span>
+      <span class="hint">${notes.length} note${notes.length === 1 ? "" : "s"} · ${
+        notebooks.length ? `${notebooks.length} notebook${notebooks.length === 1 ? "" : "s"}` : "no notebooks yet"
+      }</span>
+    </a>`;
+}
+
 function projectsTab(route) {
   const areas = nodesOfType("area");
   const areaId = route.query.get("area") ?? "";
@@ -148,6 +174,16 @@ function projectsTab(route) {
         <div class="link-list">${areas.map(areaCard).join("")}</div>
       </section>`
     : "";
+  const notebooks = nodesOfType("notebook");
+  const notebookShelf = notebooks.length
+    ? `<section class="panel para-shelf" aria-labelledby="notebooks-heading">
+        <div class="panel-head">
+          <h2 id="notebooks-heading">Notebooks</h2>
+          <a class="hint" href="#/projects/notebooks">All ${notebooks.length} →</a>
+        </div>
+        <div class="link-list">${notebooks.slice(0, 4).map(notebookCard).join("")}</div>
+      </section>`
+    : "";
   const resources = nodesOfType("resource");
   const resourceShelf = resources.length
     ? `<section class="panel para-shelf" aria-labelledby="resources-heading">
@@ -174,7 +210,7 @@ function projectsTab(route) {
     </header>
     ${filters}
     ${body}
-    ${groups.length ? `<div class="para-shelves">${areaShelf}${resourceShelf}</div>` : ""}`;
+    ${groups.length ? `<div class="para-shelves">${areaShelf}${notebookShelf}${resourceShelf}</div>` : ""}`;
 }
 
 function areasTab() {
@@ -192,6 +228,40 @@ function areasTab() {
       <button class="btn btn-primary btn-sm" type="button" data-open-capture data-capture-type="area">New area</button>
     </header>
     <div class="link-list">${areas.map(areaCard).join("")}</div>`;
+}
+
+function notebooksTab() {
+  const notebooks = nodesOfType("notebook");
+  if (!notebooks.length) {
+    return emptyState({
+      title: "No notebooks yet",
+      body: "A notebook holds the notes of one subject inside an area. Link a note to it with [[Notebook name]], or pick it in the note's editor, and the note appears inside.",
+      actionLabel: "New notebook",
+      actionAttr: "data-open-capture data-capture-type=\"notebook\"",
+    });
+  }
+  return `<header class="page-head">
+      <h1 class="page-title">Notebooks</h1>
+      <button class="btn btn-primary btn-sm" type="button" data-open-capture data-capture-type="notebook">New notebook</button>
+    </header>
+    <div class="link-list">${notebooks.map(notebookCard).join("")}</div>`;
+}
+
+function topicsTab() {
+  const topics = nodesOfType("topic");
+  if (!topics.length) {
+    return emptyState({
+      title: "No topics yet",
+      body: "A topic is the thread that runs through notes in different notebooks — Memory, Soil, Pricing. A note joins a topic through [[Topic name]], a notebook through its own link.",
+      actionLabel: "New topic",
+      actionAttr: "data-open-capture data-capture-type=\"topic\"",
+    });
+  }
+  return `<header class="page-head">
+      <h1 class="page-title">Topics</h1>
+      <button class="btn btn-primary btn-sm" type="button" data-open-capture data-capture-type="topic">New topic</button>
+    </header>
+    <div class="link-list">${topics.map(topicCard).join("")}</div>`;
 }
 
 function resourcesTab() {
@@ -215,6 +285,15 @@ export function renderProjects(view, route) {
   const tab = route.param ?? "";
   const known = TABS.some((entry) => entry.id === tab);
   const active = known ? tab : "";
-  const content = active === "areas" ? areasTab() : active === "resources" ? resourcesTab() : projectsTab(route);
+  const content =
+    active === "areas"
+      ? areasTab()
+      : active === "notebooks"
+        ? notebooksTab()
+        : active === "topics"
+          ? topicsTab()
+          : active === "resources"
+            ? resourcesTab()
+            : projectsTab(route);
   view.innerHTML = `${tabBar(active)}${content}`;
 }

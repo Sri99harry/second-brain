@@ -292,15 +292,22 @@ export function renderSettings(view) {
           `Areas linked to Projects: ${summary.links.areasToProjects}`,
           `Notes linked to Projects: ${summary.links.notesToProjects}`,
           `Notes linked to Areas: ${summary.links.notesToAreas}`,
+          `Notebooks linked to Areas: ${summary.links.notebooksToAreas}`,
+          `Notes linked to Notebooks: ${summary.links.notesToNotebooks}`,
+          `Notes linked to Topics: ${summary.links.notesToTopics}`,
           `New nodes added: ${result.created} · Existing nodes updated with links: ${result.updated}`,
         ]
       : [
           `Areas linked to Projects: ${summary.links.areasToProjects}`,
           `Notes linked to Projects: ${summary.links.notesToProjects}`,
           `Notes linked to Areas: ${summary.links.notesToAreas}`,
+          `Notebooks linked to Areas: ${summary.links.notebooksToAreas}`,
+          `Notes linked to Notebooks: ${summary.links.notesToNotebooks}`,
+          `Notes linked to Topics: ${summary.links.notesToTopics}`,
           `${summary.created} new · ${summary.updated} existing to update (edited prose is kept)`,
         ];
     box.innerHTML = `<ul class="notion-lines">${lines.map((line) => `<li>${esc(line)}</li>`).join("")}</ul>
+      ${unrecognisedLines(summary.unrecognised)}
       ${
         duplicates.length
           ? `<p class="hint">${duplicates.length} note${duplicates.length === 1 ? " duplicates" : "s duplicate"} a project's own page.</p>
@@ -440,5 +447,24 @@ function breakdownText(plan) {
   for (const folder of plan.folders) {
     lines.push(`  ${folder.folder} → ${folder.md} .md, ${folder.notes} imported as notes`);
   }
+  if (plan.unrecognised?.length) {
+    lines.push("", "PROPERTY LINES NOT RECOGNISED (kept as prose)");
+    for (const entry of plan.unrecognised) {
+      lines.push(`  ${entry.path}`);
+      lines.push(`    ${entry.keys.join(", ")}`);
+    }
+  }
   return lines.join("\n");
+}
+
+// A `Key: Value` line the importer does not know stays in the page's prose; it is
+// listed here so a property that did not arrive is visible instead of silent.
+function unrecognisedLines(entries) {
+  if (!entries?.length) return "";
+  const total = entries.reduce((sum, entry) => sum + entry.keys.length, 0);
+  const items = entries
+    .map((entry) => `<li><code>${esc(entry.path)}</code> — ${entry.keys.map(esc).join(", ")}</li>`)
+    .join("");
+  return `<p class="hint">${total} property line${total === 1 ? "" : "s"} not recognised (kept as prose):</p>
+    <ul class="notion-lines">${items}</ul>`;
 }
