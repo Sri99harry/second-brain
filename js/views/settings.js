@@ -1,5 +1,5 @@
-import { all, clearAll, exportData, getSettings, importData, save, setSettings, stats, storageStatus } from "../store.js";
-import { applyImport, buildImportPlan, summarise, unzip } from "../notion-import.js";
+import { all, clearAll, exportData, getSettings, importData, remove, save, setSettings, stats, storageStatus } from "../store.js";
+import { applyImport, buildImportPlan, duplicateProjectNotes, summarise, unzip } from "../notion-import.js";
 import { fillCardHtml, wireFillCard } from "./tmdb-fill.js";
 import { bookFillCardHtml, wireBookFillCard } from "./books-fill.js";
 import { hasFirebaseKey } from "../firebase-config.js";
@@ -130,6 +130,7 @@ export function renderSettings(view) {
           <button class="btn btn-primary" type="button" id="notion-apply" hidden>Import</button>
         </div>
         <p class="hint" id="notion-status">Nothing chosen yet.</p>
+        <div class="notion-summary" id="notion-summary" hidden></div>
         <details id="notion-breakdown" hidden>
           <summary>Inspect detected CSVs &amp; folders</summary>
           <div class="notion-report" id="notion-report"></div>
@@ -282,6 +283,33 @@ export function renderSettings(view) {
   const notionBreakdown = view.querySelector("#notion-breakdown");
   const notionReport = view.querySelector("#notion-report");
 
+  function paintNotionSummary(plan, result = null) {
+    const box = view.querySelector("#notion-summary");
+    const summary = summarise(plan);
+    const duplicates = duplicateProjectNotes(all());
+    const lines = result
+      ? [
+          `Areas linked to Projects: ${summary.links.areasToProjects}`,
+          `Notes linked to Projects: ${summary.links.notesToProjects}`,
+          `Notes linked to Areas: ${summary.links.notesToAreas}`,
+          `New nodes added: ${result.created} · Existing nodes updated with links: ${result.updated}`,
+        ]
+      : [
+          `Areas linked to Projects: ${summary.links.areasToProjects}`,
+          `Notes linked to Projects: ${summary.links.notesToProjects}`,
+          `Notes linked to Areas: ${summary.links.notesToAreas}`,
+          `${summary.created} new · ${summary.updated} existing to update (edited prose is kept)`,
+        ];
+    box.innerHTML = `<ul class="notion-lines">${lines.map((line) => `<li>${esc(line)}</li>`).join("")}</ul>
+      ${
+        duplicates.length
+          ? `<p class="hint">${duplicates.length} note${duplicates.length === 1 ? " duplicates" : "s duplicate"} a project's own page.</p>
+             <button class="btn btn-quiet btn-sm" type="button" id="notion-dedupe">Remove duplicate project notes (${duplicates.length})</button>`
+          : `<p class="hint">No duplicate project notes.</p>`
+      }`;
+    box.hidden = false;
+  }
+
   view.querySelector("#notion-file").addEventListener("change", async (event) => {
     const file = event.target.files?.[0];
     if (!file) return;
@@ -300,6 +328,7 @@ export function renderSettings(view) {
       notionBreakdown.hidden = false;
       notionBreakdown.open = true;
       if (plan.nodes.length) {
+        paintNotionSummary(plan);
         notionPlan = plan;
         notionApply.textContent = `Import ${plan.nodes.length} nodes`;
         notionApply.hidden = false;
@@ -331,7 +360,7 @@ export function renderSettings(view) {
     notionApply.disabled = true;
     try {
       let shown = 0;
-      await applyImport(plan, {
+      const result = await applyImport(plan, {
         save,
         onProgress: (done, total) => {
           if (done - shown < 10 && done !== total) return;
@@ -339,14 +368,36 @@ export function renderSettings(view) {
           notionStatus.textContent = `Importing ${done} of ${total}…`;
         },
       });
-      notionStatus.textContent = `Imported ${plan.nodes.length} nodes. Lookup tables stayed out, and a re-import will update these in place.`;
-      toast(`Imported ${plan.nodes.length} nodes from Notion`);
+      notionStatus.textContent = `Imported ${result.total} nodes — ${result.created} new, ${result.updated} updated in place.`;
+      paintNotionSummary(plan, result);
+      toast(`Imported ${result.total} nodes from Notion`);
     } catch (error) {
       notionStatus.textContent = `Import stopped: ${error.message}. What was written so far is kept.`;
     } finally {
       notionApply.hidden = true;
       notionApply.disabled = false;
     }
+  });
+
+  view.querySelector("#notion-summary").addEventListener("click", (event) => {
+    const button = event.target.closest("#notion-dedupe");
+    if (!button) return;
+    const duplicates = duplicateProjectNotes(all());
+    if (!duplicates.length) return;
+    const names = duplicates.slice(0, 5).map((note) => note.title);
+    const more = duplicates.length > names.length ? ` and ${duplicates.length - names.length} more` : "";
+    if (
+      !window.confirm(
+        `Delete ${duplicates.length} note${duplicates.length === 1 ? "" : "s"} that duplicate a project's own page?\n\n${names.join(
+          " · ",
+        )}${more}\n\nThe projects stay; their notes stay. This cannot be undone.`,
+      )
+    ) {
+      return;
+    }
+    duplicates.forEach((note) => remove(note.id));
+    toast(`Removed ${duplicates.length} duplicate notes`);
+    renderSettings(view);
   });
 
   view.querySelector("#wipe-all").addEventListener("click", () => {

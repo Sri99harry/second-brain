@@ -12,6 +12,8 @@ import {
   PROJECT_STATUS,
   TASK_PRIORITY,
 } from "./catalog.js";
+import { relaxedKey } from "./util.js";
+import { setRelation } from "./para.js";
 
 // ── zip ─────────────────────────────────────────────────────────────────────
 // A full workspace export can arrive as `Part-1.zip` inside the outer zip, so
@@ -230,6 +232,31 @@ const COLUMNS = {
   tasks: "task",
   resource: "resource",
   resources: "resource",
+  // Notion names relation properties after the target's other side, so the same
+  // edge arrives as "Related to Projects", "Belongs to Project", "Parent area"…
+  "related to area": "area",
+  "related to areas": "area",
+  "related to project": "project",
+  "related to projects": "project",
+  "related to note": "note",
+  "related to notes": "note",
+  "related to task": "task",
+  "related to tasks": "task",
+  "related to resource": "resource",
+  "related to resources": "resource",
+  "belongs to project": "project",
+  "belongs to area": "area",
+  "parent project": "project",
+  "parent area": "area",
+  "linked project": "project",
+  "linked projects": "project",
+  "linked area": "area",
+  "linked areas": "area",
+  "project relation": "project",
+  "area relation": "area",
+  "note relation": "note",
+  "task relation": "task",
+  "resource relation": "resource",
   book: "book",
   books: "book",
   movie: "movie",
@@ -341,6 +368,54 @@ const list = (value) =>
     .map((item) => item.trim())
     .filter(Boolean);
 
+// A relation cell holds titles, sometimes wrapped as a Notion link
+// ("[Build Garden](Build%20Garden%20aaa….md)") and sometimes as a bare page
+// name with its id ("Seed list bbb….md"). A cell split must not cut a title at a
+// comma inside its link text, so the split walks the string and tracks brackets.
+export function relationTitles(value) {
+  const raw = String(value ?? "");
+  const parts = [];
+  let depth = 0;
+  let buffer = "";
+  for (const char of raw) {
+    if (char === "[" || char === "(") depth += 1;
+    else if (char === "]" || char === ")") depth = Math.max(0, depth - 1);
+    if (depth === 0 && (char === "," || char === ";" || char === "·")) {
+      parts.push(buffer);
+      buffer = "";
+      continue;
+    }
+    buffer += char;
+  }
+  parts.push(buffer);
+
+  const seen = new Set();
+  const titles = [];
+  for (const part of parts) {
+    let text = part.trim();
+    if (!text) continue;
+    const link = text.match(/\[([^\]\n]+)\]\([^)\n]*\)/);
+    if (link) text = link[1];
+    text = text.replace(/^[-*]\s+/, "").trim();
+    if (/\.md$/i.test(text)) {
+      const tail = text.split("/").pop();
+      text = stripNotionId(tail);
+    }
+    try {
+      text = decodeURIComponent(text);
+    } catch {
+      // A stray % is not worth dropping the relation over.
+    }
+    text = text.replace(/\s+/g, " ").trim();
+    if (!text) continue;
+    const key = relaxedKey(text);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    titles.push(text);
+  }
+  return titles;
+}
+
 const bool = (value) => /^(yes|true|1|y|✓|checked|done)$/i.test(String(value ?? "").trim());
 
 const date = (value) => {
@@ -402,10 +477,24 @@ export function buildImportPlan({ files, existing = [] }) {
     plan.counts[key] = (plan.counts[key] ?? 0) + by;
   };
   const known = new Map();
+  // Notes and projects that predate meta.notionId (captured by hand, or imported
+  // by an older build) are matched by what they are, never by a bare title: a
+  // type + title pair is only used when it is unique in the store.
+  const byTypeTitle = new Map();
   for (const node of existing) {
     const id = node?.meta?.notionId;
     if (id) known.set(String(id), node.id);
+    if (node?.type && node?.title) {
+      const key = `${node.type}:${columnKey(node.title)}`;
+      byTypeTitle.set(key, byTypeTitle.has(key) ? null : node);
+    }
   }
+  const matchExisting = (notionId, type, title) => {
+    const byId = known.get(String(notionId));
+    if (byId) return existing.find((node) => node.id === byId) ?? null;
+    const candidate = byTypeTitle.get(`${type}:${columnKey(title)}`);
+    return candidate && candidate.type === type ? candidate : null;
+  };
 
   // A database is a CSV, and Notion often writes two copies of it — `<Name> <hex>.csv`
   // and `<Name> <hex>_all.csv` — with the row pages in a folder of the same name.
@@ -481,7 +570,9 @@ export function buildImportPlan({ files, existing = [] }) {
       const page = takePage(pages, title);
       if (page) databaseRows.add(page.path);
       const node = recordToNode(record, { title, page, kind: resolved.type });
-      node.id = known.get(node.meta.notionId) ?? undefined;
+      const prior = matchExisting(node.meta.notionId, node.type, node.title);
+      if (prior) node.id = prior.id;
+      node.previous = prior;
       if (page) rowFolderOwner.set(folderOf(page.path), node);
       plan.nodes.push(node);
       bump(node.type === "movie" || node.type === "series" ? "cinema" : node.type);
@@ -512,12 +603,14 @@ export function buildImportPlan({ files, existing = [] }) {
       .reverse()
       .map((ancestor) => rowFolderOwner.get(ancestor))
       .find(Boolean);
+    const prior = matchExisting(notionId, "note", title);
     plan.nodes.push({
-      id: known.get(notionId) ?? undefined,
+      id: prior?.id,
       title,
       type: "note",
       content: cleanBody(texts.get(path), title),
       meta: { notionId },
+      previous: prior,
       relations: owner && owner.title !== title ? [owner.title] : [],
     });
     bump("note");
@@ -631,7 +724,7 @@ function recordToNode(record, { title, page, kind }) {
   if (type === "project" && !PROJECT_STATUS.includes(meta.status)) meta.status = "Inbox";
 
   for (const field of ["area", "project", "note", "task", "resource"]) {
-    relations.push(...list(cell(record, field)));
+    relations.push(...relationTitles(cell(record, field)));
   }
   return { type, title: name, content: cleanBody(source, name), meta: compact(meta), relations };
 }
@@ -677,6 +770,63 @@ function appendLink(node, title, sameTitledTarget = false) {
   node.content = node.content ? `${node.content}\n\n${token}` : token;
 }
 
+const TOKEN = /\[\[([^[\]\n]{1,140})\]\]/g;
+
+function linkTitles(content) {
+  const titles = [];
+  for (const match of String(content ?? "").matchAll(TOKEN)) {
+    const title = match[1].trim();
+    if (title) titles.push(title);
+  }
+  return titles;
+}
+
+// Re-import over a node the store already holds: the local prose is master, and
+// only the relations the export proves are missing are added. Meta fills empty
+// keys and never overwrites a value the reader edited.
+export function mergeImport(prior, incoming) {
+  if (!prior) {
+    return { content: String(incoming.content ?? ""), meta: { ...(incoming.meta ?? {}) }, addedLinks: 0 };
+  }
+  const content = String(prior.content ?? "");
+  const present = new Set(linkTitles(content).map(relaxedKey));
+  let merged = content;
+  let addedLinks = 0;
+  for (const title of linkTitles(incoming.content)) {
+    const key = relaxedKey(title);
+    if (!key || present.has(key)) continue;
+    merged = setRelation(merged, title);
+    present.add(key);
+    addedLinks += 1;
+  }
+  const meta = { ...(prior.meta ?? {}) };
+  for (const [key, value] of Object.entries(incoming.meta ?? {})) {
+    if (value == null || value === "" || (Array.isArray(value) && !value.length)) continue;
+    if (key === "notionId") {
+      if (!meta.notionId) meta.notionId = value;
+      continue;
+    }
+    if (meta[key] == null || meta[key] === "") meta[key] = value;
+  }
+  return { content: merged, meta, addedLinks };
+}
+
+// A note whose title is a project's title is the project's own page imported as a
+// page before nested row folders were understood. Reported, never deleted here.
+export function duplicateProjectNotes(nodes) {
+  const projects = new Map();
+  for (const node of nodes) {
+    if (node?.type === "project") projects.set(columnKey(node.title), node);
+  }
+  return nodes.filter((node) => {
+    if (node?.type !== "note") return false;
+    const project = projects.get(columnKey(node.title));
+    if (!project) return false;
+    const noteId = String(node.meta?.notionId ?? "");
+    return !noteId || noteId !== String(project.meta?.notionId ?? "");
+  });
+}
+
 export function summarise(plan) {
   const order = ["area", "project", "task", "note", "resource", "cinema", "book"];
   const labels = {
@@ -692,9 +842,34 @@ export function summarise(plan) {
     .filter((key) => plan.counts[key])
     .map((key) => `${plan.counts[key]} ${labels[key]}`);
   if (plan.counts.lookupRows) parts.push(`${plan.counts.lookupRows} lookup rows skipped`);
+
+  const byTitle = new Map();
+  for (const node of plan.nodes) byTitle.set(columnKey(node.title), node);
+  const edges = { "area+project": new Set(), "note+project": new Set(), "area+note": new Set() };
+  for (const node of plan.nodes) {
+    for (const title of linkTitles(node.content)) {
+      const other = byTitle.get(columnKey(title));
+      if (!other || other === node) continue;
+      const pair = [node, other]
+        .map((side) => `${side.type}:${columnKey(side.title)}`)
+        .sort()
+        .join("|");
+      const types = [node.type, other.type].sort().join("+");
+      if (edges[types]) edges[types].add(pair);
+    }
+  }
+  const updated = plan.nodes.filter((node) => node.previous).length;
+
   return {
     total: plan.nodes.length,
     text: parts.length ? parts.join(" · ") : "No importable rows found.",
+    links: {
+      areasToProjects: edges["area+project"].size,
+      notesToProjects: edges["note+project"].size,
+      notesToAreas: edges["area+note"].size,
+    },
+    created: plan.nodes.length - updated,
+    updated,
   };
 }
 
@@ -702,18 +877,28 @@ export function summarise(plan) {
 // freeze the tab while the sync queue fills.
 export async function applyImport(plan, { save, onProgress } = {}) {
   let done = 0;
+  let created = 0;
+  let updated = 0;
   for (const node of plan.nodes) {
-    save({
-      id: node.id,
-      title: node.title,
-      type: node.type,
-      content: node.content,
-      createdAt: node.createdAt,
-      meta: node.meta,
-    });
+    const prior = node.previous ?? null;
+    if (prior) {
+      const merged = mergeImport(prior, node);
+      save({ id: prior.id, content: merged.content, meta: merged.meta });
+      updated += 1;
+    } else {
+      save({
+        id: node.id,
+        title: node.title,
+        type: node.type,
+        content: node.content,
+        createdAt: node.createdAt,
+        meta: node.meta,
+      });
+      created += 1;
+    }
     done += 1;
     if (onProgress) onProgress(done, plan.nodes.length);
     if (done % 25 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
   }
-  return done;
+  return { total: done, created, updated };
 }

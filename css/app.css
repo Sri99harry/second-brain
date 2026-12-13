@@ -2452,6 +2452,31 @@ a.node-title {
   color: var(--accent);
 }
 
+.notion-summary {
+  margin: var(--s3) 0;
+  padding: var(--s3) var(--s4);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+}
+
+.notion-lines {
+  margin: 0 0 var(--s2);
+  padding-left: 18px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--text);
+}
+
+.notion-summary .hint {
+  margin: 0 0 var(--s2);
+}
+
+.notion-summary .btn {
+  margin-top: var(--s1);
+}
+
 .progress {
   display: flex;
   align-items: center;
