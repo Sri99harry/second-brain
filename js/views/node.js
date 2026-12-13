@@ -22,7 +22,16 @@ import {
 } from "../catalog.js";
 import { emptyState, progressBar } from "../rows.js";
 import { PLAYLIST_MOODS } from "../playlists-lib.js";
-import { LINK_HOSTS, bulkCandidates, bulkLinkable, bulkLinkUpdates, bulkMatch } from "../link-lib.js";
+import {
+  LINK_HOSTS,
+  bulkCandidates,
+  bulkLinkable,
+  bulkLinkUpdates,
+  bulkMatch,
+  contentsLabel,
+  contentsSelection,
+  contentsSources,
+} from "../link-lib.js";
 import {
   cinemaPanel,
   editorCinemaSection,
@@ -1179,7 +1188,10 @@ const KIND_LABEL = { note: "Notes", resource: "Resources", project: "Projects" }
 
 function bulkRow(item, checked) {
   const mark = TYPE_MARK[item.node.type] ?? "·";
-  const snippet = String(item.node.content ?? "").replace(/#+\*[\[\]]/g, " ").slice(0, 90);
+  const snippet = String(item.node.content ?? "")
+    .replace(/\[\[|\]\]/g, "")
+    .replace(/#+\*[\[\]]/g, " ")
+    .slice(0, 90);
   return `<label class="bulk-row">
       <input type="checkbox" data-bulk-id="${esc(item.node.id)}" ${checked ? "checked" : ""} />
       <span class="type-mark" aria-hidden="true">${esc(mark)}</span>
@@ -1197,8 +1209,9 @@ function paintBulkList() {
   const query = sheet.querySelector("[data-bulk-search]")?.value ?? "";
   const chip = sheet.querySelector("[data-bulk-kind].is-active");
   const hideLinked = sheet.querySelector("[data-bulk-hide]")?.classList.contains("is-active") ?? false;
+  const titleOnly = sheet.querySelector("[data-bulk-title-only]")?.classList.contains("is-active") ?? false;
   const kind = chip?.dataset.bulkKind ?? "all";
-  const shown = bulkMatch(bulkState.candidates, { query, kind, hideLinked });
+  const shown = bulkMatch(bulkState.candidates, { query, kind, hideLinked, titleOnly });
   const list = sheet.querySelector("[data-bulk-list]");
   const status = sheet.querySelector("[data-bulk-status]");
   list.innerHTML = shown.length
@@ -1235,8 +1248,11 @@ function closeBulkSheet() {
 
 function openBulkSheet(view, node) {
   const nodes = all();
+  const contents = contentsSources(nodes, node);
   bulkState = {
     node,
+    nodes,
+    contents,
     candidates: bulkCandidates(node, nodes),
     selected: new Set(),
     returnFocus: view.querySelector("[data-bulk-link]"),
@@ -1252,13 +1268,30 @@ function openBulkSheet(view, node) {
         <h2>Bulk link into ${esc(node.title)}</h2>
         <button class="btn btn-quiet btn-sm" type="button" data-bulk-dismiss>Close</button>
       </div>
+      ${
+        contents.length
+          ? `<label class="bulk-contents">
+        <span class="bulk-contents-label">Select from a Contents note…</span>
+        <select class="select" data-bulk-contents aria-label="Select every note linked from a Contents page">
+          <option value="">— none —</option>
+          ${contents
+            .map(
+              (source) =>
+                `<option value="${esc(source.node.id)}">${esc(contentsLabel(source))}</option>`,
+            )
+            .join("")}
+        </select>
+        <span class="hint" data-bulk-contents-note hidden></span>
+      </label>`
+          : ""
+      }
       <input
         class="input"
         type="search"
         data-bulk-search
         autocomplete="off"
         spellcheck="false"
-        placeholder="Search titles, text, #tags"
+        placeholder="Search titles"
         aria-label="Search candidates"
       />
       <div class="bulk-chips" role="group" aria-label="Filter by kind">
@@ -1266,7 +1299,8 @@ function openBulkSheet(view, node) {
         <button class="chip" type="button" data-bulk-kind="note">Notes</button>
         <button class="chip" type="button" data-bulk-kind="resource">Resources</button>
         ${node.type === "area" ? `<button class="chip" type="button" data-bulk-kind="project">Projects</button>` : ""}
-        <button class="chip" type="button" data-bulk-hide aria-pressed="false">Hide linked</button>
+        <button class="chip is-active" type="button" data-bulk-hide aria-pressed="true">Hide linked</button>
+        <button class="chip is-active" type="button" data-bulk-title-only aria-pressed="true">Title only</button>
       </div>
       <div class="bulk-bar">
         <span class="hint" data-bulk-status></span>
@@ -1303,6 +1337,30 @@ function openBulkSheet(view, node) {
     chip.setAttribute("aria-pressed", chip.classList.contains("is-active") ? "true" : "false");
     paintBulkList();
   });
+  layer.querySelector("[data-bulk-title-only]").addEventListener("click", (event) => {
+    const chip = event.currentTarget;
+    chip.classList.toggle("is-active");
+    const on = chip.classList.contains("is-active");
+    chip.setAttribute("aria-pressed", on ? "true" : "false");
+    layer.querySelector("[data-bulk-search]").placeholder = on ? "Search titles" : "Search titles, text, #tags";
+    paintBulkList();
+  });
+  layer.querySelector("[data-bulk-contents]")?.addEventListener("change", (event) => {
+    const source = bulkState.contents.find((item) => item.node.id === event.currentTarget.value);
+    const note = layer.querySelector("[data-bulk-contents-note]");
+    if (!source) {
+      note.hidden = true;
+      note.textContent = "";
+      return;
+    }
+    const { ids, missing } = contentsSelection(source.node, bulkState.candidates, bulkState.nodes);
+    for (const id of ids) bulkState.selected.add(id);
+    note.hidden = false;
+    note.textContent = `Selected ${ids.length} of ${source.linkCount} from ${source.node.title}${
+      missing.length ? `; ${missing.length} link target${missing.length === 1 ? " is" : "s are"} not linkable here` : ""
+    }.`;
+    paintBulkList();
+  });
   layer.querySelector("[data-bulk-list]").addEventListener("change", (event) => {
     const box = event.target.closest("[data-bulk-id]");
     if (!box) return;
@@ -1314,13 +1372,26 @@ function openBulkSheet(view, node) {
     const query = layer.querySelector("[data-bulk-search]")?.value ?? "";
     const chip = layer.querySelector("[data-bulk-kind].is-active");
     const hideLinked = layer.querySelector("[data-bulk-hide]")?.classList.contains("is-active") ?? false;
-    for (const item of bulkMatch(bulkState.candidates, { query, kind: chip?.dataset.bulkKind ?? "all", hideLinked })) {
+    const titleOnly = layer.querySelector("[data-bulk-title-only]")?.classList.contains("is-active") ?? false;
+    for (const item of bulkMatch(bulkState.candidates, {
+      query,
+      kind: chip?.dataset.bulkKind ?? "all",
+      hideLinked,
+      titleOnly,
+    })) {
       bulkState.selected.add(item.node.id);
     }
     paintBulkList();
   });
   layer.querySelector("[data-bulk-clear]").addEventListener("click", () => {
     bulkState.selected.clear();
+    const pick = layer.querySelector("[data-bulk-contents]");
+    const note = layer.querySelector("[data-bulk-contents-note]");
+    if (pick) pick.value = "";
+    if (note) {
+      note.hidden = true;
+      note.textContent = "";
+    }
     paintBulkList();
   });
   layer.querySelectorAll("[data-bulk-dismiss]").forEach((button) => {

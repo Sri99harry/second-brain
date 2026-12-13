@@ -695,24 +695,45 @@ const compact = (meta) => {
 // configuration lines. Neither is part of the page's prose, and left in place the
 // title becomes a dangling `[[Untitled]]` link, so the pair is dropped together —
 // only when the view lines really follow it.
-const VIEW_LINK = /^\[[^\]\n]*\]\(\s*https?:\/\/(?:www\.)?notion\.so\/[^)\n]*\)\s*$/;
+const VIEW_LINK = /^(?:\[\[([^[\]\n]{1,80})\]\]|\[([^\]\n]{1,120})\]\(([^)\n]{0,300})\))\s*$/;
 const VIEW_OPTION = /^\s*(filters?|sorts?|sort|show|calculations?|properties?|group\s*by|filter\s+by)\s*:/i;
+const VIEW_HEADING = /^#{1,6}\s*(tasks?|resources?|notes?|databases?|pages?|untitled)\s*$/i;
+
+// The view's link line comes in three shapes: `[db](notion.so/…)` from an export,
+// `[Untitled](Untitled.md)` from a Markdown export, and `[[Untitled]]` after an
+// older build already turned the .md link into a wiki link.
+function isViewLink(line) {
+  const match = line.trim().match(VIEW_LINK);
+  if (!match) return false;
+  const title = (match[1] ?? match[2] ?? "").trim();
+  if (/^untitled$/i.test(title)) return true;
+  return /notion\.so|\.md(?:#|$)/i.test((match[3] ?? "").trim());
+}
+
+// A heading whose whole section was the view (`### Tasks` above `[[Untitled]]`)
+// would otherwise be left standing over nothing.
+function dropTrailingHeading(kept) {
+  let last = kept.length - 1;
+  while (last >= 0 && !kept[last].trim()) last -= 1;
+  if (last >= 0 && VIEW_HEADING.test(kept[last].trim())) kept.length = last;
+}
 
 function stripViewBlocks(text) {
   const lines = text.split("\n");
   const kept = [];
   for (let i = 0; i < lines.length; i += 1) {
-    if (VIEW_LINK.test(lines[i].trim())) {
+    if (isViewLink(lines[i])) {
       let next = i + 1;
       while (next < lines.length && VIEW_OPTION.test(lines[next])) next += 1;
       if (next > i + 1) {
         i = next - 1;
+        dropTrailingHeading(kept);
         continue;
       }
     }
     kept.push(lines[i]);
   }
-  return kept.join("\n");
+  return kept.join("\n").replace(/\n{3,}/g, "\n\n");
 }
 
 export function cleanBody(markdown, title) {
@@ -1461,6 +1482,43 @@ export function cleanImportedProse(content) {
   const kept = scan.drop.size ? scan.lines.filter((_, index) => !scan.drop.has(index)).join("\n") : text;
   const cleaned = stripViewBlocks(kept);
   return { content: cleaned, removedLines: Math.max(0, before - cleaned.split("\n").length) };
+}
+
+// The Settings "Clean Notion view blocks" pass over what the store already
+// holds: one update per page still carrying property lines or a view block, and
+// the leftover `Untitled` stubs — empty, untagged, and named by nothing anymore.
+export function notionViewCleanup(nodes) {
+  const list = (nodes ?? []).filter(Boolean);
+  const updates = [];
+  const after = new Map();
+  for (const node of list) {
+    const content = String(node.content ?? "");
+    const cleaned = content.trim() ? cleanImportedProse(content) : { content, removedLines: 0 };
+    if (cleaned.content !== content) {
+      updates.push({ id: node.id, title: node.title, content: cleaned.content, removedLines: cleaned.removedLines });
+      after.set(node.id, cleaned.content);
+    } else {
+      after.set(node.id, content);
+    }
+  }
+
+  const referenced = new Set();
+  for (const node of list) {
+    for (const title of linkTitles(after.get(node.id))) referenced.add(relaxedKey(title));
+    if (after.get(node.id) === node.content && node.content) {
+      for (const link of node.links ?? []) if (link?.title) referenced.add(relaxedKey(link.title));
+    }
+  }
+
+  const stubs = [];
+  for (const node of list) {
+    if (relaxedKey(String(node.title ?? "")) !== "untitled") continue;
+    if (String(after.get(node.id) ?? "").trim()) continue;
+    if ((node.tags ?? []).length) continue;
+    if (referenced.has("untitled")) continue;
+    stubs.push({ id: node.id, title: node.title });
+  }
+  return { updates, stubs };
 }
 
 // Re-import over a node the store already holds: the local prose is master, and

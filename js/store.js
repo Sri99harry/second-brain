@@ -249,14 +249,16 @@ export function flush() {
   return saved;
 }
 
-export function remove(id) {
+export function remove(id, { silent = false } = {}) {
   const before = nodes.length;
   nodes = nodes.filter((node) => node.id !== id);
   if (nodes.length !== before) {
     tombstones.add(id);
     persistTombstones();
-    persistNodes();
-    emit();
+    if (!silent) {
+      persistNodes();
+      emit();
+    }
   }
 }
 

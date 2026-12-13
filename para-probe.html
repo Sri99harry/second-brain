@@ -85,6 +85,15 @@
         node("t2", "Clear the shed", "task", "[[Build Garden]]", { done: false }, 5),
         node("t3", "Measure the beds", "task", "[[Build Garden]]", { done: false }, 5),
         node("r1", "Notion guide", "resource", "[[Work]]", { url: "https://www.notion.so/help" }, 5),
+        node("ca", "Contents", "note", "[[1.1 Introduction to Shakespeare's Life and Times]]\n\n[[1.2 The Elizabethan Stage]]\n\n[[2.1 Hamlet: Revenge and Delay]]", {}, 3),
+        node("cb", "Contents", "note", "[[2.2 Othello and Jealousy]]\n\n[[3.1 King Lear]]\n\n[[3.2 The Tempest]]", {}, 3),
+        node("l1", "1.1 Introduction to Shakespeare's Life and Times", "note", "Lecture one.", {}, 3),
+        node("l2", "1.2 The Elizabethan Stage", "note", "Lecture two.", {}, 3),
+        node("l3", "2.1 Hamlet: Revenge and Delay", "note", "Lecture three.", {}, 3),
+        node("l4", "2.2 Othello and Jealousy", "note", "Lecture four.", {}, 3),
+        node("l5", "3.1 King Lear", "note", "Lecture five.", {}, 3),
+        node("l6", "3.2 The Tempest", "note", "Lecture six.", {}, 3),
+        node("d1", "Psychology lecture 4", "note", "Hindu philosophy opens the lecture, then memory.", {}, 3),
       ];
       localStorage.setItem(NODES_KEY, JSON.stringify(nodes));
       localStorage.setItem(SEEDED_KEY, "1");

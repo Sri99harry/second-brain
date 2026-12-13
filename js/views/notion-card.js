@@ -2,7 +2,15 @@
 // Every store write repaints the whole Settings page, so the plan, the result
 // and the last status live out here — a repaint redraws them instead of
 // resetting the card the moment "Import" is pressed.
-import { applyImport, breakdownText, buildImportPlan, duplicateProjectNotes, summarise, unzip } from "../notion-import.js";
+import {
+  applyImport,
+  breakdownText,
+  buildImportPlan,
+  duplicateProjectNotes,
+  notionViewCleanup,
+  summarise,
+  unzip,
+} from "../notion-import.js";
 import { all, flush, remove, save } from "../store.js";
 import { esc, toast } from "../util.js";
 
@@ -52,6 +60,28 @@ function unrecognisedLines(entries) {
     .join("");
   return `<p class="hint">${total} property line${total === 1 ? "" : "s"} not recognised (kept as prose):</p>
     <ul class="notion-lines">${items}</ul>`;
+}
+
+let cleanupCache = { key: "", result: { updates: [], stubs: [] } };
+
+// The cleanup counts walk every page, so they are memoised until the store's
+// size or newest write changes — a repaint during an import stays cheap.
+function cleanupSummary() {
+  const nodes = all();
+  const newest = nodes.reduce((latest, node) => (String(node.updatedAt ?? "") > latest ? String(node.updatedAt) : latest), "");
+  const key = `${nodes.length}:${newest}`;
+  if (cleanupCache.key !== key) cleanupCache = { key, result: notionViewCleanup(nodes) };
+  return cleanupCache.result;
+}
+
+function maintenanceHtml() {
+  const { updates, stubs } = cleanupSummary();
+  const notes = updates.length === 1 ? "1 note still carries" : `${updates.length} notes still carry`;
+  const stubsText = `${stubs.length} empty Untitled note${stubs.length === 1 ? "" : "s"}`;
+  return `<p class="hint" id="notion-clean-line">${esc(`${notes} Notion view blocks · ${stubsText}`)}</p>
+    <button class="btn btn-quiet btn-sm" type="button" id="notion-clean" ${
+      updates.length || stubs.length ? "" : "disabled"
+    }>Clean Notion view blocks</button>`;
 }
 
 function summaryHtml(plan, result) {
@@ -106,6 +136,7 @@ export function notionCardHtml() {
     <div class="notion-summary" id="notion-summary" ${planned ? "" : "hidden"}>${
       planned ? summaryHtml(plan, state.result) : ""
     }</div>
+    <div class="notion-maintenance" id="notion-maintenance">${maintenanceHtml()}</div>
     <details id="notion-breakdown" ${planned ? "open" : "hidden"}>
       <summary>Inspect detected CSVs &amp; folders</summary>
       <div class="notion-report" id="notion-report">${plan ? esc(breakdownText(plan)) : ""}</div>
@@ -241,6 +272,38 @@ function attach() {
     }
     duplicates.forEach((note) => remove(note.id));
     toast(`Removed ${duplicates.length} duplicate notes`);
+    repaint();
+  });
+
+  view.querySelector("#notion-maintenance").addEventListener("click", (event) => {
+    const button = event.target.closest("#notion-clean");
+    if (!button) return;
+    const { updates, stubs } = cleanupSummary();
+    if (!updates.length && !stubs.length) return;
+    const names = [...updates.map((item) => item.title), ...stubs.map((item) => item.title)].filter(Boolean);
+    const shown = names.slice(0, 5);
+    const more = names.length > shown.length ? ` and ${names.length - shown.length} more` : "";
+    const parts = [];
+    if (updates.length) parts.push(`strip Notion view blocks from ${updates.length} note${updates.length === 1 ? "" : "s"}`);
+    if (stubs.length) parts.push(`delete ${stubs.length} empty Untitled note${stubs.length === 1 ? "" : "s"}`);
+    if (!window.confirm(`${parts.join(" and ")}?\n\n${shown.join(" · ")}${more}\n\nProse below the blocks stays as it is.`)) {
+      return;
+    }
+    try {
+      for (const update of updates) save({ id: update.id, content: update.content }, { silent: true });
+      for (const stub of stubs) remove(stub.id, { silent: true });
+      const saved = flush();
+      cleanupCache = { key: "", result: { updates: [], stubs: [] } };
+      state.status = `Cleaned ${updates.length} note${updates.length === 1 ? "" : "s"}, removed ${stubs.length} empty Untitled note${
+        stubs.length === 1 ? "" : "s"
+      }`;
+      state.error = "";
+      if (!saved) toast("Storage is full — the cleanup could not be saved.");
+      else toast(state.status);
+    } catch (error) {
+      state.status = "";
+      state.error = `Cleanup stopped: ${error.message}`;
+    }
     repaint();
   });
 }
