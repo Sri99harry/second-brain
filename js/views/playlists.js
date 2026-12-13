@@ -9,7 +9,9 @@ import {
   isPlaylistPlayable,
   moodGradient,
   moodTagsOf,
+  playlistAppUrl,
   playlistByRef,
+  playlistEmbedUrl,
   playlistOf,
   playlistSubHref,
   playlistSubPage,
@@ -271,10 +273,38 @@ function renderSubPage(view, route) {
   draw();
 }
 
+// YouTube refuses to embed a private playlist. Rather than leave a dead
+// "Video unavailable" frame, the detail page keeps the artwork, says why, and
+// hands the reader to YT Music, where the link still works.
+function playlistFallback(node, openUrl, art) {
+  const hint =
+    node.meta?.embedOk === false
+      ? "YouTube would not share this playlist — it is probably private. Make sure the playlist is set to Unlisted or Public in YouTube Music, or open it there."
+      : "Play the whole playlist in YT Music.";
+  return `<div class="playlist-fallback">
+      ${
+        art
+          ? `<span class="playlist-fallback-art"><img src="${esc(art)}" alt="" referrerpolicy="no-referrer" /></span>`
+          : `<span class="playlist-fallback-mark" aria-hidden="true">♪</span>`
+      }
+      <div class="playlist-fallback-body">
+        <h3>${esc(node.title)}</h3>
+        <p>${esc(hint)}</p>
+        ${
+          openUrl
+            ? `<a class="btn btn-primary" href="${esc(openUrl)}" target="_blank" rel="noopener noreferrer">Open in YT Music ↗</a>`
+            : ""
+        }
+      </div>
+    </div>`;
+}
+
 function renderDetail(view, route, node) {
   const meta = node.meta ?? {};
   const moods = moodTagsOf(node);
   const art = String(meta.thumb ?? "").trim();
+  const embed = playlistEmbedUrl(node);
+  const openUrl = playlistAppUrl(node);
 
   view.innerHTML = `
     <header class="cinema-head">
@@ -285,8 +315,8 @@ function renderDetail(view, route, node) {
       </div>
       <div class="cinema-head-actions">
         ${
-          meta.appUrl || meta.sourceUrl
-            ? `<a class="btn btn-primary" href="${esc(meta.appUrl || meta.sourceUrl)}" target="_blank" rel="noopener noreferrer">Open in YT Music ↗</a>`
+          openUrl
+            ? `<a class="btn btn-primary" href="${esc(openUrl)}" target="_blank" rel="noopener noreferrer">Open in YT Music ↗</a>`
             : ""
         }
       </div>
@@ -296,13 +326,11 @@ function renderDetail(view, route, node) {
       ${meta.language ? `<span class="chip chip-lang">${esc(meta.language)}</span>` : ""}
     </div>
     ${
-      meta.embedUrl
-        ? `<div class="media-player playlist-player"><iframe src="${esc(meta.embedUrl)}" title="${esc(
+      embed
+        ? `<div class="media-player playlist-player"><iframe src="${esc(embed)}" title="${esc(
             node.title,
           )} player" loading="lazy" allow="autoplay; encrypted-media; picture-in-picture" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe></div>`
-        : art
-          ? `<span class="playlist-hero" aria-hidden="true"><img src="${esc(art)}" alt="" referrerpolicy="no-referrer" /></span>`
-          : ""
+        : playlistFallback(node, openUrl, art)
     }
     ${
       meta.sourceUrl

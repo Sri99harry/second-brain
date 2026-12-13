@@ -566,7 +566,20 @@ function wireEditorMedia(view, node) {
         hint.innerHTML = "Linked. Add moods below, then save.";
       } catch (error) {
         if (error?.name === "AbortError") return;
-        hint.innerHTML = "Link attached. YouTube did not share its title — name it yourself.";
+        // A 401/403/404 from oEmbed means YouTube will not share the playlist —
+        // in practice it is private. Record that so the reader shows the YT Music
+        // card and the fix, instead of a dead "Video unavailable" frame.
+        const refused =
+          error instanceof MediaError &&
+          error.kind === "http" &&
+          [401, 403, 404].includes(error.status);
+        if (refused && parsed.kind === "playlist") {
+          pick = { ...parsed, embedOk: false };
+          hint.innerHTML =
+            "YouTube will not share this playlist — it may be private. Set it to Unlisted or Public to play it here, or open it in YT Music.";
+        } else {
+          hint.innerHTML = "Link attached. YouTube did not share its title — name it yourself.";
+        }
       }
       paintPicked();
       return;

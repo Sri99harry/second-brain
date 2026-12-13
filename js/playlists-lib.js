@@ -54,7 +54,41 @@ export function moodFacets(nodes) {
 
 export const playlistOf = (nodes) => (nodes ?? []).filter((node) => node.type === "playlist");
 
-export const isPlaylistPlayable = (node) => Boolean(String(node?.meta?.embedUrl ?? "").trim());
+// A playlist id is everything after `list=`: the 34-character ids and the short
+// 12–13 character PL… ids newer exports use, with their case intact.
+export const isPlaylistId = (value) => /^[\w-]{12,}$/.test(String(value ?? ""));
+
+export const youtubePlaylistEmbedUrl = (list) =>
+  `https://www.youtube.com/embed?listType=playlist&list=${encodeURIComponent(list)}`;
+
+export const youtubePlaylistAppUrl = (list) =>
+  `https://music.youtube.com/playlist?list=${encodeURIComponent(list)}`;
+
+// The address a reader can always reach, even when YouTube refuses to embed the
+// playlist (private, or oEmbed did not answer).
+export function playlistAppUrl(node) {
+  const meta = node?.meta ?? {};
+  const direct = String(meta.appUrl ?? "").trim();
+  if (direct) return direct;
+  const list = String(meta.ytList ?? "").trim();
+  if (isPlaylistId(list)) return youtubePlaylistAppUrl(list);
+  return String(meta.sourceUrl ?? "").trim();
+}
+
+export function playlistEmbedUrl(node) {
+  const meta = node?.meta ?? {};
+  if (meta.embedOk === false) return "";
+  // Rebuild from the list id first, so rows saved before the listType form are
+  // read correctly too.
+  const list = String(meta.ytList ?? "").trim();
+  if (isPlaylistId(list)) return youtubePlaylistEmbedUrl(list);
+  const direct = String(meta.embedUrl ?? "").trim();
+  if (!direct) return "";
+  const legacy = /^https:\/\/www\.youtube(?:-nocookie)?\.com\/embed\/videoseries\?list=([\w-]{12,})$/.exec(direct);
+  return legacy ? youtubePlaylistEmbedUrl(legacy[1]) : direct;
+}
+
+export const isPlaylistPlayable = (node) => Boolean(playlistEmbedUrl(node));
 
 // The hub's counts are library-wide, so a mood pill never moves while a search
 // is running.

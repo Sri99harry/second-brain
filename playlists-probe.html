@@ -69,7 +69,7 @@
         pl("y2", "Deep Work Lo-Fi", { provider: "YouTube", moods: ["Focus", "Chill"], language: "English", musicDirectors: ["Idealism"], singers: ["Idealism"], sourceUrl: "https://www.youtube.com/playlist?list=PLFgquLnL59alCl_2TQvOiD5Vgm1hCaGSI", appUrl: "https://music.youtube.com/playlist?list=PLFgquLnL59alCl_2TQvOiD5Vgm1hCaGSI", embedUrl: "https://www.youtube.com/embed/videoseries?list=PLFgquLnL59alCl_2TQvOiD5Vgm1hCaGSI", thumb: art("#2b5876", "#10243e") }, 2),
         pl("y3", "Telugu Melodies", { provider: "YT Music", moods: ["Telugu", "Chill"], language: "Telugu", musicDirectors: ["A. R. Rahman", "Devi Sri Prasad"], singers: ["Sid Sriram", "Shreya Ghoshal"], sourceUrl: "https://www.youtube.com/playlist?list=PL_1111111111111111", appUrl: "https://music.youtube.com/playlist?list=PL_1111111111111111", embedUrl: "https://www.youtube.com/embed/videoseries?list=PL_1111111111111111", thumb: art("#f2994a", "#99330f") }, 3),
         pl("y4", "Late Night Drive", { provider: "YouTube", moods: ["Late Night"], language: "English", musicDirectors: ["M83"], singers: [], sourceUrl: "https://www.youtube.com/watch?v=dQw4w9WgXcQ", embedUrl: "https://www.youtube.com/embed/dQw4w9WgXcQ", thumb: art("#35244f", "#0b0e1a") }, 4),
-        pl("y5", "Sunday Chai", { provider: "YT Music", moods: ["Chill", "Rainy Mornings"], language: "Telugu", musicDirectors: ["Ilaiyaraaja"], singers: ["K. S. Chithra"], sourceUrl: "", embedUrl: "", thumb: "", notes: "No link yet — just the vibe." }, 5),
+        pl("y5", "Sunday Chai", { provider: "YT Music", ytList: "PLZN_S-R5IyA", embedOk: false, moods: ["Chill", "Rainy Mornings"], language: "Telugu", musicDirectors: ["Ilaiyaraaja"], singers: ["K. S. Chithra"], sourceUrl: "", embedUrl: "", thumb: art("#5b4636", "#22150f"), notes: "No link yet — just the vibe." }, 5),
         pl("y6", "Favourites Mix", { provider: "YouTube", moods: ["Favorites"], language: "English", musicDirectors: ["A. R. Rahman"], singers: ["Sid Sriram"], sourceUrl: "https://www.youtube.com/playlist?list=PL_2222222222222222", embedUrl: "https://www.youtube.com/embed/videoseries?list=PL_2222222222222222", thumb: art("#f7b733", "#b31217") }, 6),
       ];
 
@@ -120,7 +120,12 @@
         const list = overlaps();
         const width = document.documentElement.scrollWidth;
         report.textContent = list.length || width > window.innerWidth + 1 ? "GEOM BAD" : "GEOM OK";
-        detail.textContent = `GEOM detail n=${list.length} width=${width}/${window.innerWidth} grid=${document.querySelectorAll(".playlists-grid .playlist-card").length} cols=${getComputedStyle(document.querySelector(".playlists-grid") ?? document.body).gridTemplateColumns} ${list.slice(0, 3).join(" | ")}`;
+        // What the browser will actually load, so the embed form is assertable
+        // as text instead of guessed from the source.
+        const frame = document.querySelector(".playlist-player iframe");
+        const fallback = document.querySelector(".playlist-fallback");
+        const link = document.querySelector(".cinema-head-actions a, .playlist-fallback a");
+        detail.textContent = `GEOM detail n=${list.length} width=${width}/${window.innerWidth} grid=${document.querySelectorAll(".playlists-grid .playlist-card").length} cols=${getComputedStyle(document.querySelector(".playlists-grid") ?? document.body).gridTemplateColumns} frame=${frame ? frame.getAttribute("src") : "none"} fallback=${fallback ? "yes" : "no"} link=${link ? link.getAttribute("href") : "none"} ${list.slice(0, 3).join(" | ")}`;
       };
       measure();
       setInterval(measure, 250);

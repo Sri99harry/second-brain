@@ -1,5 +1,10 @@
 import { getSettings } from "./store.js";
 import { category, CINEMA_STATUS_DEFAULT, typeForSource } from "./catalog.js";
+import {
+  isPlaylistId,
+  youtubePlaylistAppUrl,
+  youtubePlaylistEmbedUrl,
+} from "./playlists-lib.js";
 
 const TMDB_BASE = "https://api.themoviedb.org/3";
 const TMDB_IMG = "https://image.tmdb.org/t/p";
@@ -494,20 +499,20 @@ export function parseMediaUrl(rawUrl) {
       // plays, but the list is kept so the app link can reopen the playlist.
       const list = url.searchParams.get("list");
       const video = youTube(url.searchParams.get("v"), url);
-      if (video && list && /^[\w-]{12,}$/.test(list)) return youTubeWithList(video, list);
+      if (video && isPlaylistId(list)) return youTubeWithList(video, list);
       return video;
     }
     if (url.pathname === "/playlist") {
       const list = url.searchParams.get("list");
-      if (!list || !/^[\w-]{12,}$/.test(list)) return null;
+      if (!isPlaylistId(list)) return null;
       return {
         provider: host === "music.youtube.com" ? "YT Music" : "YouTube",
         kind: "playlist",
         ytList: list,
         ytKey: "",
         sourceUrl: `https://www.youtube.com/playlist?list=${list}`,
-        appUrl: `https://music.youtube.com/playlist?list=${list}`,
-        embedUrl: `https://www.youtube.com/embed/videoseries?list=${list}`,
+        appUrl: youtubePlaylistAppUrl(list),
+        embedUrl: youtubePlaylistEmbedUrl(list),
         thumb: "",
       };
     }
@@ -549,7 +554,7 @@ function youTube(id, url) {
 // A track remembered with the playlist it was queued from: the player plays the
 // video, "Open in YT Music" still lands on the whole playlist.
 function youTubeWithList(track, list) {
-  return { ...track, ytList: list, appUrl: `https://music.youtube.com/playlist?list=${list}` };
+  return { ...track, ytList: list, appUrl: youtubePlaylistAppUrl(list) };
 }
 
 // YouTube's public oEmbed endpoint: no key, CORS-enabled, returns { title,
@@ -583,14 +588,15 @@ export async function fetchYouTubeMeta(refs, signal) {
 }
 
 export function playlistMeta(parsed, notes = "") {
+  const ytList = parsed.ytList ?? "";
   return {
     provider: parsed.provider,
     sourceUrl: parsed.sourceUrl,
-    appUrl: parsed.appUrl ?? "",
-    embedUrl: parsed.embedUrl,
+    appUrl: parsed.appUrl || (ytList ? youtubePlaylistAppUrl(ytList) : ""),
+    embedUrl: parsed.embedUrl || (ytList ? youtubePlaylistEmbedUrl(ytList) : ""),
     thumb: parsed.thumb ?? "",
     ytKey: parsed.ytKey ?? "",
-    ytList: parsed.ytList ?? "",
+    ytList,
     notes,
   };
 }

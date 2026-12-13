@@ -2286,6 +2286,84 @@
   margin-top: var(--s3);
 }
 
+/* YouTube will not embed a private playlist, so the detail page shows the
+   artwork and a way out rather than a dead frame. */
+.playlist-fallback {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: var(--s4);
+  margin-top: var(--s3);
+  max-width: 720px;
+  padding: var(--s4);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+}
+
+.playlist-fallback-art,
+.playlist-fallback-mark {
+  flex: 0 0 auto;
+  width: 132px;
+  aspect-ratio: 1 / 1;
+  border-radius: var(--r-sm);
+  overflow: hidden;
+  background: var(--surface-3);
+}
+
+.playlist-fallback-mark {
+  display: grid;
+  place-items: center;
+  font-size: 32px;
+  line-height: 1;
+  color: var(--accent);
+}
+
+.playlist-fallback-art img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.playlist-fallback-body {
+  flex: 1 1 220px;
+  min-width: 0;
+  display: grid;
+  align-content: center;
+  gap: var(--s2);
+}
+
+.playlist-fallback-body h3 {
+  margin: 0;
+  font-size: 17px;
+  line-height: 1.3;
+  color: var(--text);
+}
+
+.playlist-fallback-body p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.playlist-fallback-body .btn {
+  justify-self: start;
+}
+
+@media (max-width: 480px) {
+  .playlist-fallback {
+    padding: var(--s3);
+    gap: var(--s3);
+  }
+
+  .playlist-fallback-art,
+  .playlist-fallback-mark {
+    width: 84px;
+  }
+}
+
 .playlist-notes {
   margin-top: var(--s4);
   display: grid;

@@ -273,7 +273,9 @@ async function choose(index) {
 
 function finish(node, title) {
   closeMediaSheet();
-  go(`/node/${node.id}`);
+  // A new playlist opens on its own page, where the player, moods and notes are;
+  // everything else keeps the ordinary node reader.
+  go(node.type === "playlist" ? `/playlists/${node.id}` : `/node/${node.id}`);
   toast(`Added ${title}`);
 }
 
