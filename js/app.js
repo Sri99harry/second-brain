@@ -18,6 +18,7 @@ import { renderProjects } from "./views/projects.js";
 import { renderTags } from "./views/tags.js";
 import { renderNode } from "./views/node.js";
 import { renderShelves } from "./views/shelves.js";
+import { renderPlaylists } from "./views/playlists.js";
 import { renderCinema } from "./views/cinema.js";
 import { renderBooks } from "./views/books.js";
 import { renderSettings } from "./views/settings.js";
@@ -147,7 +148,7 @@ const routes = {
   projects: renderProjects,
   cinema: renderCinema,
   books: renderBooks,
-  playlists: renderShelves,
+  playlists: renderPlaylists,
   // Old Shelves links (including ?kind=playlist) land on Playlists instead of a
   // redirect, so no hash ever bounces back and forth.
   shelves: renderShelves,
@@ -180,7 +181,10 @@ function render() {
   setActive(route.name);
   // Cinema and Books are the two shelves that need the full width; every other
   // view keeps the reading column.
-  view.classList.toggle("view-wide", route.name === "cinema" || route.name === "books");
+  view.classList.toggle(
+    "view-wide",
+    route.name === "cinema" || route.name === "books" || route.name === "playlists",
+  );
   try {
     routes[route.name](view, route);
   } catch (error) {

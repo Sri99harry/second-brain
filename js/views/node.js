@@ -9,6 +9,7 @@ import {
   TASK_PRIORITY,
 } from "../catalog.js";
 import { emptyState, progressBar } from "../rows.js";
+import { PLAYLIST_MOODS } from "../playlists-lib.js";
 import {
   cinemaPanel,
   editorCinemaSection,
@@ -33,6 +34,7 @@ import {
   movieMeta,
   parseMediaUrl,
   playlistMeta,
+  fetchYouTubeMeta,
   searchBooksAny,
   searchTmdb,
   tmdbDetail,
@@ -343,6 +345,22 @@ function editorMediaSection(node) {
           )}" maxlength="400" placeholder="One line worth keeping" />
         </div>
       </div>
+      <div class="editor-row media-fields" id="playlist-fields">
+        <div class="field">
+          <label class="label" for="ed-pl-moods">Moods</label>
+          <input class="input" id="ed-pl-moods" value="${esc((node.meta?.moods ?? []).join(", "))}" maxlength="120"
+            list="ed-pl-mood-values" placeholder="Gym, Focus, Late Night" />
+          <datalist id="ed-pl-mood-values">
+            ${PLAYLIST_MOODS.map((mood) => `<option value="${esc(mood)}"></option>`).join("")}
+          </datalist>
+          <span class="hint">Comma-separated — these become the hub's filter pills.</span>
+        </div>
+        <div class="field">
+          <label class="label" for="ed-pl-language">Language</label>
+          <input class="input" id="ed-pl-language" value="${esc(node.meta?.language ?? "")}" maxlength="40"
+            placeholder="Telugu, English, Hindi…" />
+        </div>
+      </div>
     </section>`;
 }
 
@@ -358,6 +376,8 @@ function wireEditorMedia(view, node) {
   const picked = view.querySelector("#media-picked");
   const ratingSelect = view.querySelector("#media-rating-input");
   const notesInput = view.querySelector("#media-notes-input");
+  const moodsInput = view.querySelector("#ed-pl-moods");
+  const languageInput = view.querySelector("#ed-pl-language");
 
   let mode = modeFor(typeSelect.value);
   let pick = null;
@@ -389,15 +409,27 @@ function wireEditorMedia(view, node) {
     return {
       provider: meta.provider ?? "",
       sourceUrl: meta.sourceUrl ?? "",
+      appUrl: meta.appUrl ?? "",
       embedUrl: meta.embedUrl ?? "",
       thumb: meta.thumb ?? "",
+      ytKey: meta.ytKey ?? "",
+      ytList: meta.ytList ?? "",
+      moods: meta.moods ?? [],
+      language: meta.language ?? "",
     };
   }
 
   function readMeta() {
     const rating = ratingSelect.value ? Number(ratingSelect.value) : null;
     const notes = notesInput.value.trim();
-    return { ...baseMeta(), ...(pick ?? {}), rating, notes };
+    const moods = moodsInput
+      ? moodsInput.value
+          .split(/[,\n]/)
+          .map((mood) => mood.trim().replace(/^#/, ""))
+          .filter(Boolean)
+      : [];
+    const language = languageInput ? languageInput.value.trim() : "";
+    return { ...baseMeta(), ...(pick ?? {}), rating, notes, ...(mode === "playlist" ? { moods, language } : {}) };
   }
 
   function paintPicked() {
@@ -479,11 +511,26 @@ function wireEditorMedia(view, node) {
       pick = parsed;
       results.hidden = true;
       results.innerHTML = "";
-      hint.innerHTML = parsed
-        ? "Link recognised — the player is attached below."
-        : query
+      if (!parsed) {
+        hint.innerHTML = query
           ? "That is not a YouTube or Spotify link yet. Paste the full URL from the share menu."
           : "Paste a YouTube or Spotify link and it becomes a player on the node.";
+        paintPicked();
+        return;
+      }
+      hint.innerHTML = "Link recognised — looking up the title and artwork…";
+      paintPicked();
+      // oEmbed fills in the real playlist title and artwork; a failure leaves the
+      // pasted title and the parsed thumbnail, so the save is never blocked.
+      try {
+        const found = await fetchYouTubeMeta(parsed, controller?.signal);
+        pick = { ...parsed, ...(found.title ? { title: found.title } : {}), ...(found.thumb ? { thumb: found.thumb } : {}) };
+        if (found.title) titleInput.value = found.title;
+        hint.innerHTML = "Linked. Add moods below, then save.";
+      } catch (error) {
+        if (error?.name === "AbortError") return;
+        hint.innerHTML = "Link attached. YouTube did not share its title — name it yourself.";
+      }
       paintPicked();
       return;
     }

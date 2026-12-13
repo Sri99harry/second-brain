@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
+    <title>Playlists test fixture — Second Brain</title>
+    <link rel="stylesheet" href="css/tokens.css" />
+    <link rel="stylesheet" href="css/app.css" />
+    <link rel="stylesheet" href="css/media.css" />
+    <style>
+      body { margin: 0; background: var(--bg); }
+      .probe-banner {
+        margin: 0;
+        padding: 8px var(--s4);
+        background: var(--surface-2);
+        border-bottom: 1px solid var(--border);
+        color: var(--muted);
+        font-family: var(--font-mono);
+        font-size: 12px;
+      }
+      .view { padding: var(--s5) var(--s4) calc(var(--s6) * 2); }
+      .app { grid-template-columns: minmax(0, 1fr); }
+    </style>
+  </head>
+  <body>
+    <p class="probe-banner">Test fixture · 6 sample playlists · your own shelf is put back when you leave this page</p>
+    <main class="app"><div class="view view-wide" id="view"></div></main>
+    <script type="module">
+      // Draws the real Playlists view from the app's own modules against a fixed
+      // six-playlist shelf. The visitor's own nodes are held in a backup key while
+      // this page is open and restored on the way out.
+      const NODES_KEY = "sb:v1:nodes";
+      const SEEDED_KEY = "sb:v1:seeded";
+      const BACKUP_KEY = "sb:v1:probe-backup";
+
+      const restore = () => {
+        const backup = localStorage.getItem(BACKUP_KEY);
+        if (backup === null) return;
+        const parsed = JSON.parse(backup);
+        if (parsed.nodes === null) localStorage.removeItem(NODES_KEY);
+        else localStorage.setItem(NODES_KEY, parsed.nodes);
+        if (parsed.seeded === null) localStorage.removeItem(SEEDED_KEY);
+        else localStorage.setItem(SEEDED_KEY, parsed.seeded);
+        localStorage.removeItem(BACKUP_KEY);
+      };
+
+      restore();
+      localStorage.setItem(
+        BACKUP_KEY,
+        JSON.stringify({ nodes: localStorage.getItem(NODES_KEY), seeded: localStorage.getItem(SEEDED_KEY) }),
+      );
+
+      const at = (day) => `2026-12-${String(day).padStart(2, "0")}T10:00:00.000Z`;
+      const pl = (id, title, meta, day) => ({
+        id, title, type: "playlist", content: "", createdAt: at(day), updatedAt: at(day),
+        tags: [], links: [], meta,
+      });
+
+      // Offline stand-in covers: an SVG gradient as a data URI, so the cards have
+      // real artwork to lay out without any network.
+      const art = (from, to) =>
+        `data:image/svg+xml;utf8,${encodeURIComponent(
+          `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${from}"/><stop offset="1" stop-color="${to}"/></linearGradient></defs><rect width="640" height="360" fill="url(#g)"/></svg>`,
+        )}`;
+
+      const nodes = [
+        pl("y1", "Gym Fuel — Hindi Iron", { provider: "YT Music", moods: ["Gym", "Favorites"], language: "Hindi", sourceUrl: "https://www.youtube.com/playlist?list=RDCLAK5uy_kLWIr9gv1XLlPbaDS965-Db4TrBoUTxQ8", appUrl: "https://music.youtube.com/playlist?list=RDCLAK5uy_kLWIr9gv1XLlPbaDS965-Db4TrBoUTxQ8", embedUrl: "https://www.youtube.com/embed/videoseries?list=RDCLAK5uy_kLWIr9gv1XLlPbaDS965-Db4TrBoUTxQ8", thumb: art("#ff5f6d", "#7a1f3d"), notes: "Track 4 is the warm-up king." }, 1),
+        pl("y2", "Deep Work Lo-Fi", { provider: "YouTube", moods: ["Focus", "Chill"], language: "English", sourceUrl: "https://www.youtube.com/playlist?list=PLFgquLnL59alCl_2TQvOiD5Vgm1hCaGSI", appUrl: "https://music.youtube.com/playlist?list=PLFgquLnL59alCl_2TQvOiD5Vgm1hCaGSI", embedUrl: "https://www.youtube.com/embed/videoseries?list=PLFgquLnL59alCl_2TQvOiD5Vgm1hCaGSI", thumb: art("#2b5876", "#10243e") }, 2),
+        pl("y3", "Telugu Melodies", { provider: "YT Music", moods: ["Telugu", "Chill"], language: "Telugu", sourceUrl: "https://www.youtube.com/playlist?list=PL_1111111111111111", appUrl: "https://music.youtube.com/playlist?list=PL_1111111111111111", embedUrl: "https://www.youtube.com/embed/videoseries?list=PL_1111111111111111", thumb: art("#f2994a", "#99330f") }, 3),
+        pl("y4", "Late Night Drive", { provider: "YouTube", moods: ["Late Night"], language: "English", sourceUrl: "https://www.youtube.com/watch?v=dQw4w9WgXcQ", embedUrl: "https://www.youtube.com/embed/dQw4w9WgXcQ", thumb: art("#35244f", "#0b0e1a") }, 4),
+        pl("y5", "Sunday Chai", { provider: "YT Music", moods: ["Chill", "Rainy Mornings"], language: "Telugu", sourceUrl: "", embedUrl: "", thumb: "", notes: "No link yet — just the vibe." }, 5),
+        pl("y6", "Favourites Mix", { provider: "YouTube", moods: ["Favorites"], language: "English", sourceUrl: "https://www.youtube.com/playlist?list=PL_2222222222222222", embedUrl: "https://www.youtube.com/embed/videoseries?list=PL_2222222222222222", thumb: art("#f7b733", "#b31217") }, 6),
+      ];
+
+      localStorage.setItem(NODES_KEY, JSON.stringify(nodes));
+      localStorage.setItem(SEEDED_KEY, "1");
+      window.addEventListener("pagehide", restore);
+      window.addEventListener("beforeunload", restore);
+
+      const { boot } = await import("./js/store.js");
+      const { renderPlaylists } = await import("./js/views/playlists.js");
+      const { parseRoute } = await import("./js/router.js");
+      boot();
+
+      const view = document.getElementById("view");
+      const draw = () => renderPlaylists(view, parseRoute());
+      window.addEventListener("hashchange", draw);
+      draw();
+
+      function overlaps() {
+        const all = [...document.querySelectorAll("body *")].filter((el) => {
+          if (el.id === "geom" || el.id === "geom-detail") return false;
+          if (el.closest("[hidden]")) return false;
+          if (el.closest("[aria-hidden='true']")) return false;
+          const rect = el.getBoundingClientRect();
+          return rect.width > 1 && rect.height > 1;
+        });
+        const rects = all.map((el) => [el, el.getBoundingClientRect()]);
+        const hits = [];
+        for (let i = 0; i < rects.length; i += 1) {
+          for (let j = i + 1; j < rects.length; j += 1) {
+            const [a, ra] = rects[i];
+            const [b, rb] = rects[j];
+            if (a.contains(b) || b.contains(a)) continue;
+            const w = Math.min(ra.right, rb.right) - Math.max(ra.left, rb.left);
+            const h = Math.min(ra.bottom, rb.bottom) - Math.max(ra.top, rb.top);
+            if (w > 2 && h > 2) hits.push(`${a.id || a.className || a.tagName} / ${b.id || b.className || b.tagName}`);
+          }
+        }
+        return hits;
+      }
+
+      const report = document.createElement("p");
+      report.id = "geom";
+      const detail = document.createElement("p");
+      detail.id = "geom-detail";
+      document.body.append(report, detail);
+      const measure = () => {
+        const list = overlaps();
+        const width = document.documentElement.scrollWidth;
+        report.textContent = list.length || width > window.innerWidth + 1 ? "GEOM BAD" : "GEOM OK";
+        detail.textContent = `GEOM detail n=${list.length} width=${width}/${window.innerWidth} grid=${document.querySelectorAll(".playlists-grid .playlist-card").length} cols=${getComputedStyle(document.querySelector(".playlists-grid") ?? document.body).gridTemplateColumns} ${list.slice(0, 3).join(" | ")}`;
+      };
+      measure();
+      setInterval(measure, 250);
+    </script>
+  </body>
+</html>

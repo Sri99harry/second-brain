@@ -489,7 +489,28 @@ export function parseMediaUrl(rawUrl) {
   }
 
   if (YOUTUBE_HOSTS.has(host)) {
-    if (url.pathname === "/watch") return youTube(url.searchParams.get("v"), url);
+    if (url.pathname === "/watch") {
+      // "watch?v=…&list=…" is a track queued from a playlist: the video is what
+      // plays, but the list is kept so the app link can reopen the playlist.
+      const list = url.searchParams.get("list");
+      const video = youTube(url.searchParams.get("v"), url);
+      if (video && list && /^[\w-]{12,}$/.test(list)) return youTubeWithList(video, list);
+      return video;
+    }
+    if (url.pathname === "/playlist") {
+      const list = url.searchParams.get("list");
+      if (!list || !/^[\w-]{12,}$/.test(list)) return null;
+      return {
+        provider: host === "music.youtube.com" ? "YT Music" : "YouTube",
+        kind: "playlist",
+        ytList: list,
+        ytKey: "",
+        sourceUrl: `https://www.youtube.com/playlist?list=${list}`,
+        appUrl: `https://music.youtube.com/playlist?list=${list}`,
+        embedUrl: `https://www.youtube.com/embed/videoseries?list=${list}`,
+        thumb: "",
+      };
+    }
     const match = url.pathname.match(/^\/(?:embed|shorts|live|v)\/([\w-]{6,})/);
     if (match) return youTube(match[1], url);
     return null;
@@ -515,9 +536,49 @@ function youTube(id, url) {
   if (!id || !/^[\w-]{6,}$/.test(id)) return null;
   return {
     provider: "YouTube",
+    kind: "track",
+    ytKey: id,
+    ytList: "",
     sourceUrl: `https://www.youtube.com/watch?v=${id}`,
-    embedUrl: `https://www.youtube-nocookie.com/embed/${id}`,
+    appUrl: `https://music.youtube.com/watch?v=${id}`,
+    embedUrl: `https://www.youtube.com/embed/${id}`,
     thumb: `https://i.ytimg.com/vi/${id}/hqdefault.jpg`,
+  };
+}
+
+// A track remembered with the playlist it was queued from: the player plays the
+// video, "Open in YT Music" still lands on the whole playlist.
+function youTubeWithList(track, list) {
+  return { ...track, ytList: list, appUrl: `https://music.youtube.com/playlist?list=${list}` };
+}
+
+// YouTube's public oEmbed endpoint: no key, CORS-enabled, returns { title,
+// thumbnail_url } for both watch and playlist URLs.
+export function youTubeOembedUrl(refs) {
+  const target = refs?.ytList && !refs.ytKey
+    ? `https://www.youtube.com/playlist?list=${refs.ytList}`
+    : refs?.ytKey
+      ? `https://www.youtube.com/watch?v=${refs.ytKey}`
+      : "";
+  return target ? `https://www.youtube.com/oembed?url=${encodeURIComponent(target)}&format=json` : "";
+}
+
+export async function fetchYouTubeMeta(refs, signal) {
+  const url = youTubeOembedUrl(refs);
+  if (!url) throw new MediaError("missing", "This link has no video or playlist id to look up.");
+  let response;
+  try {
+    response = await fetch(url, { signal });
+  } catch (error) {
+    if (error.name === "AbortError") throw error;
+    throw new MediaError("network", "YouTube could not be reached. Check your connection and try again.");
+  }
+  if (!response.ok) throw new MediaError("http", `YouTube answered ${response.status}. Try again in a moment.`, response.status);
+  const data = await response.json();
+  return {
+    title: String(data.title ?? "").trim(),
+    author: String(data.author_name ?? "").trim(),
+    thumb: String(data.thumbnail_url ?? "").trim(),
   };
 }
 
@@ -525,8 +586,11 @@ export function playlistMeta(parsed, notes = "") {
   return {
     provider: parsed.provider,
     sourceUrl: parsed.sourceUrl,
+    appUrl: parsed.appUrl ?? "",
     embedUrl: parsed.embedUrl,
     thumb: parsed.thumb ?? "",
+    ytKey: parsed.ytKey ?? "",
+    ytList: parsed.ytList ?? "",
     notes,
   };
 }
