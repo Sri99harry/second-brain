@@ -9,19 +9,19 @@ import {
   isPlaylistPlayable,
   moodGradient,
   moodTagsOf,
+  musicDirectorsOf,
   playlistAppUrl,
   playlistByRef,
-  playlistEmbedUrl,
   playlistOf,
   playlistSubHref,
   playlistSubPage,
+  singersOf,
 } from "../playlists-lib.js";
 
 // `#/playlists` is the YouTube Music hub: a search box over cover-card sections
 // for moods, languages, directors and singers. `#/playlists/<axis>/<slug>` (and
-// `#/playlists/all`) is one category; `#/playlists/:id` is one playlist with its
-// embedded player and an editable notes/lyrics area. `#/shelves` lands here too,
-// so old links keep working without a redirect.
+// `#/playlists/all`) is one category; `#/playlists/:id` is one playlist: a cover
+// hero that launches YT Music, plus an editable notes/lyrics area.
 
 const ADD_ATTR = `data-open-media data-open-media-group="link"`;
 const ADD_LABEL = "+ Add Playlist";
@@ -138,7 +138,7 @@ function categoryNotFound(view) {
 function notesArea(node) {
   return `<div class="playlist-notes">
       <label class="label" for="pl-notes">Notes · lyrics · context</label>
-      <textarea class="input" id="pl-notes" rows="7" maxlength="4000"
+      <textarea class="input" id="pl-notes" rows="10" maxlength="4000"
         placeholder="Favourite lyrics, standout tracks, the film or memory this playlist is tied to…">${esc(
           node.meta?.notes ?? "",
         )}</textarea>
@@ -273,65 +273,54 @@ function renderSubPage(view, route) {
   draw();
 }
 
-// YouTube refuses to embed a private playlist. Rather than leave a dead
-// "Video unavailable" frame, the detail page keeps the artwork, says why, and
-// hands the reader to YT Music, where the link still works.
-function playlistFallback(node, openUrl, art) {
-  const hint =
-    node.meta?.embedOk === false
-      ? "YouTube would not share this playlist — it is probably private. Make sure the playlist is set to Unlisted or Public in YouTube Music, or open it there."
-      : "Play the whole playlist in YT Music.";
-  return `<div class="playlist-fallback">
-      ${
-        art
-          ? `<span class="playlist-fallback-art"><img src="${esc(art)}" alt="" referrerpolicy="no-referrer" /></span>`
-          : `<span class="playlist-fallback-mark" aria-hidden="true">♪</span>`
-      }
-      <div class="playlist-fallback-body">
-        <h3>${esc(node.title)}</h3>
-        <p>${esc(hint)}</p>
+// The playlist's front door: a 16:9 cover under a dark scrim, the title, the
+// chips a listener scans for, and one primary way in. No iframe — YT Music's
+// short PL ids and private lists do not play reliably in a frame, and a button
+// that always works beats a player that sometimes does not.
+function playlistHero(node, openUrl, art, moods) {
+  const meta = node.meta ?? {};
+  const directors = musicDirectorsOf(node);
+  const singers = singersOf(node);
+  const chips = [
+    meta.language ? `<span class="chip chip-lang">${esc(meta.language)}</span>` : "",
+    ...directors.map((name) => `<span class="chip">${esc(name)}</span>`),
+    ...singers.map((name) => `<span class="chip">${esc(name)}</span>`),
+    ...moods.map((mood) => `<span class="chip chip-mood" data-mood-name="${esc(mood)}">${esc(mood)}</span>`),
+  ].filter(Boolean);
+
+  return `<section class="playlist-hero${art ? "" : " is-blank"}"${
+    art ? "" : ` style="--hero-tint:${esc(moodGradient(moods[0] ?? ""))}"`
+  }>
+      ${art ? `<span class="playlist-hero-art" aria-hidden="true"><img src="${esc(art)}" alt="" decoding="async" referrerpolicy="no-referrer" /></span>` : ""}
+      <div class="playlist-hero-body">
+        <p class="playlist-hero-kicker">${esc(meta.provider ?? "YT Music")} playlist</p>
+        <h2 class="playlist-hero-title">${esc(node.title)}</h2>
+        ${chips.length ? `<div class="playlist-hero-chips">${chips.join("")}</div>` : ""}
         ${
           openUrl
-            ? `<a class="btn btn-primary" href="${esc(openUrl)}" target="_blank" rel="noopener noreferrer">Open in YT Music ↗</a>`
+            ? `<a class="btn btn-primary playlist-hero-cta" href="${esc(openUrl)}" target="_blank" rel="noopener noreferrer"><span aria-hidden="true">▶</span> Open in YT Music ↗</a>`
+            : `<p class="playlist-hero-hint">No link saved yet — edit this playlist to add one.</p>`
+        }
+        ${
+          meta.embedOk === false
+            ? `<p class="playlist-hero-hint">YouTube would not share this playlist. Set it to Unlisted or Public in YT Music and the link above still opens it.</p>`
             : ""
         }
       </div>
-    </div>`;
+    </section>`;
 }
 
 function renderDetail(view, route, node) {
   const meta = node.meta ?? {};
   const moods = moodTagsOf(node);
   const art = String(meta.thumb ?? "").trim();
-  const embed = playlistEmbedUrl(node);
   const openUrl = playlistAppUrl(node);
 
   view.innerHTML = `
     <header class="cinema-head">
       <a class="cinema-back" href="#/playlists"><span aria-hidden="true">←</span> Playlists</a>
-      <div class="section-head">
-        <h2>${esc(node.title)}</h2>
-        <span class="count">${esc(meta.provider ?? "Playlist")}</span>
-      </div>
-      <div class="cinema-head-actions">
-        ${
-          openUrl
-            ? `<a class="btn btn-primary" href="${esc(openUrl)}" target="_blank" rel="noopener noreferrer">Open in YT Music ↗</a>`
-            : ""
-        }
-      </div>
     </header>
-    <div class="playlist-tags">
-      ${moods.map((mood) => `<span class="chip chip-mood" data-mood-name="${esc(mood)}">${esc(mood)}</span>`).join("")}
-      ${meta.language ? `<span class="chip chip-lang">${esc(meta.language)}</span>` : ""}
-    </div>
-    ${
-      embed
-        ? `<div class="media-player playlist-player"><iframe src="${esc(embed)}" title="${esc(
-            node.title,
-          )} player" loading="lazy" allow="autoplay; encrypted-media; picture-in-picture" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe></div>`
-        : playlistFallback(node, openUrl, art)
-    }
+    ${playlistHero(node, openUrl, art, moods)}
     ${
       meta.sourceUrl
         ? `<p class="cinema-note">Source: <a href="${esc(meta.sourceUrl)}" target="_blank" rel="noopener noreferrer">${esc(

@@ -105,7 +105,7 @@
             if (a.contains(b) || b.contains(a)) continue;
             const w = Math.min(ra.right, rb.right) - Math.max(ra.left, rb.left);
             const h = Math.min(ra.bottom, rb.bottom) - Math.max(ra.top, rb.top);
-            if (w > 2 && h > 2) hits.push(`${a.id || a.className || a.tagName} / ${b.id || b.className || b.tagName}`);
+            if (w > 2 && h > 2) hits.push(`${a.id || a.className || a.tagName} / ${b.id || b.className || b.tagName} [${Math.round(ra.top)}-${Math.round(ra.bottom)} x ${Math.round(rb.top)}-${Math.round(rb.bottom)}]`);
           }
         }
         return hits;
@@ -120,12 +120,13 @@
         const list = overlaps();
         const width = document.documentElement.scrollWidth;
         report.textContent = list.length || width > window.innerWidth + 1 ? "GEOM BAD" : "GEOM OK";
-        // What the browser will actually load, so the embed form is assertable
-        // as text instead of guessed from the source.
-        const frame = document.querySelector(".playlist-player iframe");
-        const fallback = document.querySelector(".playlist-fallback");
-        const link = document.querySelector(".cinema-head-actions a, .playlist-fallback a");
-        detail.textContent = `GEOM detail n=${list.length} width=${width}/${window.innerWidth} grid=${document.querySelectorAll(".playlists-grid .playlist-card").length} cols=${getComputedStyle(document.querySelector(".playlists-grid") ?? document.body).gridTemplateColumns} frame=${frame ? frame.getAttribute("src") : "none"} fallback=${fallback ? "yes" : "no"} link=${link ? link.getAttribute("href") : "none"} ${list.slice(0, 3).join(" | ")}`;
+        // What the reader actually rendered, so the launcher is assertable as
+        // text instead of guessed from the source.
+        const hero = document.querySelector(".playlist-hero");
+        const cta = document.querySelector(".playlist-hero-cta");
+        const chips = document.querySelectorAll(".playlist-hero-chips .chip").length;
+        const frame = document.querySelector(".playlist-hero iframe, .media-player iframe");
+        detail.textContent = `GEOM detail n=${list.length} width=${width}/${window.innerWidth} grid=${document.querySelectorAll(".playlists-grid .playlist-card").length} cols=${getComputedStyle(document.querySelector(".playlists-grid") ?? document.body).gridTemplateColumns} hero=${hero ? (hero.classList.contains("is-blank") ? "blank" : "art") : "none"} chips=${chips} cta=${cta ? cta.getAttribute("href") : "none"} iframe=${frame ? "yes" : "no"} ${list.slice(0, 3).join(" | ")}`;
       };
       measure();
       setInterval(measure, 250);

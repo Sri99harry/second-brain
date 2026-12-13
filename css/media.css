@@ -1785,7 +1785,7 @@
    genres the compact grid. The grids fill the window (`.view-wide` has no cap). */
 .hub-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
   gap: var(--s3);
 }
 
@@ -1828,7 +1828,7 @@
 
 .hub-card:hover {
   border-color: rgba(94, 234, 212, 0.45);
-  box-shadow: var(--shadow-2);
+  box-shadow: var(--shadow-2), 0 0 0 1px rgba(94, 234, 212, 0.18);
   transform: translateY(-2px);
 }
 
@@ -1892,28 +1892,35 @@
   inset: 0;
   background: linear-gradient(
     to top,
-    rgba(4, 6, 10, 0.92) 0%,
-    rgba(4, 6, 10, 0.72) 34%,
-    rgba(4, 6, 10, 0) 78%
+    rgba(4, 6, 10, 0.96) 0%,
+    rgba(4, 6, 10, 0.86) 42%,
+    rgba(4, 6, 10, 0.5) 72%,
+    rgba(4, 6, 10, 0.08) 100%
   );
 }
 
+/* The name and its count stack on every card size: side by side, a two-word
+   status ("Yet to Watch") and "371 titles" fought over the same 150px. */
 .hub-body {
   position: relative;
   display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: var(--s2);
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
   padding: var(--s3);
 }
 
 .hub-name {
   min-width: 0;
+  max-width: 100%;
   color: #f8fafc;
   font-size: var(--fs-2);
   font-weight: 600;
   line-height: 1.25;
-  overflow-wrap: anywhere;
+  /* Words wrap between words, never inside one: "Completed" stays whole. */
+  overflow-wrap: normal;
+  word-break: normal;
+  hyphens: none;
   text-shadow: 0 1px 12px rgba(0, 0, 0, 0.6);
 }
 
@@ -1927,14 +1934,6 @@
   font-size: var(--fs-1);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-}
-
-/* Compact cards are ~150px wide: the name and its count stack instead of
-   squeezing "English" onto two lines. */
-.hub-card[data-layout="compact"] .hub-body {
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
 }
 
 /* ---------- cinema category page: back link, search, sort, layout ---------- */
@@ -2264,111 +2263,135 @@
   margin-top: var(--s3);
 }
 
+/* The playlist's front door: a 16:9 cover under a heavy scrim, so the title and
+   chips stay legible over a bright thumbnail, and one primary way in. */
 .playlist-hero {
-  display: block;
+  position: relative;
+  display: flex;
+  align-items: flex-end;
   width: 100%;
-  max-width: 720px;
+  max-width: 760px;
   margin-top: var(--s3);
-  aspect-ratio: 16 / 9;
+  min-height: clamp(240px, 34vw, 420px);
+  aspect-ratio: auto;
   overflow: hidden;
   border-radius: var(--r-md);
+  border: 1px solid var(--border);
   background: var(--surface-3);
+  isolation: isolate;
 }
 
-.playlist-hero img {
+.playlist-hero-art {
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+}
+
+.playlist-hero-art img {
   display: block;
   width: 100%;
   height: 100%;
   object-fit: cover;
 }
 
-.playlist-player {
-  margin-top: var(--s3);
+.playlist-hero::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: linear-gradient(
+    to top,
+    rgba(4, 6, 10, 0.96) 0%,
+    rgba(4, 6, 10, 0.86) 38%,
+    rgba(4, 6, 10, 0.42) 70%,
+    rgba(4, 6, 10, 0.16) 100%
+  );
 }
 
-/* YouTube will not embed a private playlist, so the detail page shows the
-   artwork and a way out rather than a dead frame. */
-.playlist-fallback {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: stretch;
-  gap: var(--s4);
-  margin-top: var(--s3);
-  max-width: 720px;
-  padding: var(--s4);
-  border: 1px solid var(--border);
-  border-radius: var(--r-md);
-  background: var(--surface-2);
+.playlist-hero.is-blank {
+  background: var(--hero-tint, linear-gradient(140deg, #123, #0b0e14));
 }
 
-.playlist-fallback-art,
-.playlist-fallback-mark {
-  flex: 0 0 auto;
-  width: 132px;
-  aspect-ratio: 1 / 1;
-  border-radius: var(--r-sm);
-  overflow: hidden;
-  background: var(--surface-3);
-}
-
-.playlist-fallback-mark {
-  display: grid;
-  place-items: center;
-  font-size: 32px;
+.playlist-hero.is-blank::before {
+  content: "♪";
+  position: absolute;
+  top: var(--s3);
+  right: var(--s4);
+  z-index: -1;
+  font-size: 72px;
   line-height: 1;
+  color: rgba(255, 255, 255, 0.14);
+}
+
+.playlist-hero-body {
+  display: grid;
+  justify-items: start;
+  gap: var(--s2);
+  width: 100%;
+  padding: var(--s5) var(--s4) var(--s4);
+}
+
+.playlist-hero-kicker {
+  margin: 0;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
   color: var(--accent);
 }
 
-.playlist-fallback-art img {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-
-.playlist-fallback-body {
-  flex: 1 1 220px;
-  min-width: 0;
-  display: grid;
-  align-content: center;
-  gap: var(--s2);
-}
-
-.playlist-fallback-body h3 {
+.playlist-hero-title {
   margin: 0;
-  font-size: 17px;
-  line-height: 1.3;
-  color: var(--text);
+  font-size: clamp(22px, 3.2vw, 32px);
+  line-height: 1.15;
+  letter-spacing: -0.015em;
+  color: #fff;
+  overflow-wrap: anywhere;
 }
 
-.playlist-fallback-body p {
-  margin: 0;
-  font-size: 13px;
+.playlist-hero-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1);
+  margin-top: var(--s1);
+}
+
+.playlist-hero-chips .chip {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.18);
+  color: #f1f5f9;
+  backdrop-filter: blur(6px);
+}
+
+.playlist-hero-cta {
+  margin-top: var(--s3);
+  min-height: 44px;
+}
+
+.playlist-hero-hint {
+  margin: var(--s2) 0 0;
+  max-width: 46ch;
+  font-size: 12.5px;
   line-height: 1.5;
-  color: var(--muted);
+  color: #cbd5e1;
 }
 
-.playlist-fallback-body .btn {
-  justify-self: start;
-}
-
-@media (max-width: 480px) {
-  .playlist-fallback {
-    padding: var(--s3);
-    gap: var(--s3);
-  }
-
-  .playlist-fallback-art,
-  .playlist-fallback-mark {
-    width: 84px;
+@media (max-width: 640px) {
+  .playlist-hero-body {
+    padding: var(--s4) var(--s3) var(--s3);
   }
 }
 
 .playlist-notes {
-  margin-top: var(--s4);
+  margin-top: var(--s5);
   display: grid;
-  gap: var(--s1);
-  max-width: 720px;
+  gap: var(--s2);
+  width: 100%;
+}
+
+.playlist-notes textarea {
+  min-height: 220px;
+  line-height: 1.65;
+  resize: vertical;
 }
 
 /* The hub's mood cards lead the page, so "All Playlists" gets the accent wash
