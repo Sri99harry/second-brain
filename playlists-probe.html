@@ -85,21 +85,32 @@
       // A key is present so the Sync control renders; the network is a stub below.
       localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...(JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}")), youtubeKey: "probe-data-api-key" }));
 
-      // YouTube Data API stand-in: one playlist and three tracks, in the same
-      // shape the real API answers with, so mapping bugs show up here.
+      // YouTube Data API stand-in: one playlist and twelve tracks (enough for the
+      // filter to appear), in the same shape the real API answers with, so
+      // mapping bugs show up here.
       const ytTrack = (id, title, channel) => ({
         snippet: { title, videoOwnerChannelTitle: channel, resourceId: { videoId: id }, thumbnails: { default: { url: art("#334155", "#0f172a") }, high: { url: art("#64748b", "#1e293b") } } },
       });
+      const TRACKS = [
+        ["vid001", "Chammak Challo - Topic", "Akon - Topic"],
+        ["vid002", "Dilliwaali Girlfriend", "Pritam"],
+        ["vid003", "Balam Pichkari", "Vishal Dadlani - Topic"],
+        ["vid004", "Kesariya", "Arijit Singh"],
+        ["vid005", "Tum Hi Ho", "Arijit Singh"],
+        ["vid006", "Naatu Naatu", "Rahul Sipligunj - Topic"],
+        ["vid007", "Gerua", "Antara Mitra"],
+        ["vid008", "Channa Mereya", "Arijit Singh"],
+        ["vid009", "Kal Ho Naa Ho", "Sonu Nigam"],
+        ["vid010", "Tera Ban Jaunga", "Akhil Sachdeva"],
+        ["vid011", "Raataan Lambiyan", "Jubin Nautiyal"],
+        ["vid012", "Apna Bana Le", "Arijit Singh"],
+      ];
       window.fetch = async (url) => {
         const href = String(url);
         const body = href.startsWith("https://www.googleapis.com/youtube/v3/playlists")
-          ? { items: [{ snippet: { title: "Gym Fuel — Hindi Iron", channelTitle: "Pritam", thumbnails: { high: { url: art("#ff5f6d", "#7a1f3d") } } }, contentDetails: { itemCount: 3 } }] }
+          ? { items: [{ snippet: { title: "Gym Fuel — Hindi Iron", channelTitle: "Pritam", thumbnails: { high: { url: art("#ff5f6d", "#7a1f3d") } } }, contentDetails: { itemCount: TRACKS.length } }] }
           : href.startsWith("https://www.googleapis.com/youtube/v3/playlistItems")
-            ? { items: [
-                ytTrack("vid001", "Chammak Challo - Topic", "Akon - Topic"),
-                ytTrack("vid002", "Dilliwaali Girlfriend", "Pritam"),
-                ytTrack("vid003", "Balam Pichkari", "Vishal Dadlani - Topic"),
-              ], nextPageToken: "" }
+            ? { items: TRACKS.map(([id, title, channel]) => ytTrack(id, title, channel)), nextPageToken: "" }
             : null;
         if (!body) return { ok: false, status: 404, json: async () => ({}) };
         return { ok: true, status: 200, json: async () => body };
