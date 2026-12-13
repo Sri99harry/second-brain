@@ -126,10 +126,15 @@ export function moodCount(nodes, mood) {
 // "Show all" is pressed.
 export const PLAYLIST_HUB_SECTIONS = [
   { key: "mood", path: "mood", label: "Moods & Vibes", layout: "featured", cap: Infinity },
-  { key: "language", path: "language", label: "Languages", layout: "medium", cap: 8 },
-  { key: "director", path: "director", label: "Music Directors", layout: "compact", cap: 8 },
+  { key: "album", path: "album", label: "Movies & Albums", layout: "medium", cap: 8 },
   { key: "singer", path: "singer", label: "Singers", layout: "compact", cap: 8 },
+  { key: "director", path: "director", label: "Music Directors", layout: "compact", cap: 8 },
+  { key: "language", path: "language", label: "Languages", layout: "medium", cap: 8 },
 ];
+
+// These three axes count songs across the whole shelf, not playlists: a singer
+// card says how many tracks credit them, so the hub reads like a catalog.
+export const SONG_AXES = ["album", "singer", "director"];
 
 // Metadata that holds several names is typed as one comma-separated line in the
 // editor and stored as an array by the importer, so read both shapes the same.
@@ -142,6 +147,42 @@ const namesOf = (value) =>
 
 export const musicDirectorsOf = (node) => namesOf(node?.meta?.musicDirectors);
 export const singersOf = (node) => namesOf(node?.meta?.singers);
+export const albumsOf = (node) => namesOf(node?.meta?.album);
+
+const uniqueNames = (list) => [...new Map(list.map((name) => [name.toLowerCase(), name])).values()];
+
+// The same three fields on a single synced track, as typed by the Topic
+// description parser below rather than by the editor.
+export const trackSingersOf = (track) => namesOf(track?.singers);
+export const trackDirectorsOf = (track) => namesOf(track?.musicDirectors);
+export const trackAlbumsOf = (track) => namesOf(track?.album);
+
+// One track's names on one axis, with the playlist's own names as the fallback
+// for a shelf that was never synced.
+export function trackNames(track, node, kind) {
+  if (kind === "singer") return track ? trackSingersOf(track) : [];
+  if (kind === "director") return track ? trackDirectorsOf(track) : [];
+  return track ? trackAlbumsOf(track) : [];
+}
+
+// Everything a playlist contributes to an axis: each track's credits, or the
+// playlist's own names when it has no tracklist.
+export function songNames(node, kind) {
+  const tracks = playlistTracksOf(node);
+  if (tracks.length) return uniqueNames(tracks.flatMap((track) => trackNames(track, node, kind)));
+  return uniqueNames(
+    kind === "singer" ? singersOf(node) : kind === "director" ? musicDirectorsOf(node) : albumsOf(node),
+  );
+}
+
+// Every track on the shelf, paired with the playlist it came from.
+export function songsOf(nodes) {
+  const rows = [];
+  for (const node of playlistOf(nodes)) {
+    for (const track of playlistTracksOf(node)) rows.push({ track, node });
+  }
+  return rows;
+}
 
 export function playlistSlug(value) {
   return String(value ?? "")
@@ -157,8 +198,9 @@ export function isPlaylistHubSection(kind) {
 const axisValues = {
   mood: (node) => moodTagsOf(node),
   language: (node) => namesOf(node?.meta?.language),
-  director: (node) => musicDirectorsOf(node),
-  singer: (node) => singersOf(node),
+  album: (node) => songNames(node, "album"),
+  director: (node) => songNames(node, "director"),
+  singer: (node) => songNames(node, "singer"),
 };
 
 function counted(nodes, read) {
@@ -194,14 +236,60 @@ export function hubCards(nodes, kind) {
 
   const read = axisValues[kind];
   if (!read) return [];
+  if (SONG_AXES.includes(kind)) return songCards(nodes, kind);
   return [...counted(shelf, read).entries()]
     .map(([name, count]) => ({ name, value: name, slug: playlistSlug(name), count }))
     .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
 }
 
+// Song counts for the three credit axes: one count per distinct track that
+// credits the name. A playlist with no tracklist still contributes its own
+// credits once, so an unsynced shelf never vanishes from the hub.
+export function songCards(nodes, kind) {
+  const counts = new Map();
+  for (const node of playlistOf(nodes)) {
+    const tracks = playlistTracksOf(node);
+    const rows = tracks.length ? tracks.map((track) => trackNames(track, node, kind)) : [songNames(node, kind)];
+    for (const names of rows) {
+      for (const name of uniqueNames(names)) counts.set(name, (counts.get(name) ?? 0) + 1);
+    }
+  }
+  return [...counts.entries()]
+    .map(([name, count]) => ({ name, value: name, slug: playlistSlug(name), count }))
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+}
+
+// The tracks behind a song card, in shelf order, for the card's own page.
+export function songsFor(nodes, kind, value) {
+  const needle = String(value ?? "").toLowerCase();
+  if (!needle) return songsOf(nodes);
+  return songsOf(nodes).filter(({ track, node }) =>
+    trackNames(track, node, kind).some((name) => name.toLowerCase() === needle),
+  );
+}
+
+// Up to three covers from the tracks behind a card, newest playlist first, for
+// the collage. A track with no artwork falls back to its playlist's cover.
+export function songArt(nodes, kind, card, limit = 3) {
+  const rows = songsFor(nodes, kind, card?.value ?? "").sort(
+    (a, b) => new Date(b.node.updatedAt ?? 0).getTime() - new Date(a.node.updatedAt ?? 0).getTime(),
+  );
+  const seen = new Set();
+  const art = [];
+  for (const { track, node } of rows) {
+    const thumb = String(track.thumb ?? "").trim() || String(node.meta?.thumb ?? "").trim();
+    if (!thumb || seen.has(thumb)) continue;
+    seen.add(thumb);
+    art.push(thumb);
+    if (art.length >= limit) break;
+  }
+  return art;
+}
+
 // Up to three covers from the playlists behind a card, newest first, for the
 // collage. A playlist with no artwork is fine: the card falls back to a gradient.
 export function hubCardArt(nodes, kind, card, limit = 3) {
+  if (SONG_AXES.includes(kind)) return songArt(nodes, kind, card, limit);
   const shelf = playlistOf(nodes)
     .filter((node) => matchesPlaylistAxis(node, kind, card?.value ?? ""))
     .sort((a, b) => new Date(b.updatedAt ?? 0).getTime() - new Date(a.updatedAt ?? 0).getTime());
@@ -276,6 +364,7 @@ export function playlistHaystack(node) {
     ...listOf(node?.tags),
     ...musicDirectorsOf(node),
     ...singersOf(node),
+    ...playlistTracksOf(node).map((track) => trackHaystack(track)),
   ]
     .filter(Boolean)
     .join(" ")
@@ -344,6 +433,162 @@ export function trackAppUrl(videoId) {
   return id ? `https://music.youtube.com/watch?v=${encodeURIComponent(id)}` : "";
 }
 
+// ── track credits ─────────────────────────────────────────────────────────
+// A YouTube "Artist - Topic" upload ships a description like:
+//
+//   Provided to YouTube by T-Series
+//
+//   Kesariya · Arijit Singh · Pritam · Amitabh Bhattacharya
+//
+//   Brahmastra
+//
+//   ℗ 2022 Super Cassettes Industries Private Limited
+//   Released on: 2022-07-17
+//
+// The credit line is the one built from "·": title first, then the performers,
+// then (for a film song) the composer and the lyricist. Explicit "Label:" lines
+// win whenever the uploader wrote them.
+const CREDIT_FIELDS = [
+  {
+    field: "singers",
+    labels: ["singer", "singers", "singer(s)", "vocals", "vocals by", "lead vocals", "artist", "artists"],
+  },
+  {
+    field: "musicDirectors",
+    labels: ["music director", "music directors", "composer", "composers", "composed by", "music", "music by", "music composed by"],
+  },
+  { field: "lyricists", labels: ["lyricist", "lyricists", "lyrics", "lyrics by", "written by"] },
+  { field: "album", labels: ["album", "from the album"] },
+];
+
+const CREDIT_BOILERPLATE =
+  /^(provided to youtube by|auto-generated by youtube|licensed to youtube by|released on|℗|©)\b/i;
+
+const GENERIC_CHANNELS = new Set([
+  "",
+  "various artists",
+  "topic",
+  "release",
+  "youtube",
+  "youtube music",
+  "auto-generated by youtube",
+]);
+
+const splitCreditNames = (value) =>
+  String(value ?? "")
+    .split(/[·•,;]|\s+&\s+/)
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+
+function addCredits(credits, field, value) {
+  if (field === "album") {
+    const album = String(value ?? "").trim();
+    if (album && !credits.album) credits.album = album;
+    return;
+  }
+  credits[field].push(...splitCreditNames(value));
+}
+
+// Three names on the credit line are a performer, a composer and a lyricist,
+// which is how YT Music orders a film song; anything longer keeps the extra
+// performers in front of that pair.
+function addCreditParts(credits, parts) {
+  const names = parts.filter(Boolean);
+  if (!names.length) return;
+  if (names.length <= 2) {
+    credits.singers.push(...names);
+    return;
+  }
+  credits.singers.push(...names.slice(0, names.length - 2));
+  credits.musicDirectors.push(names[names.length - 2]);
+  credits.lyricists.push(names[names.length - 1]);
+}
+
+export function parseTopicCredits(description, channel = "") {
+  const credits = { singers: [], musicDirectors: [], lyricists: [], album: "", year: "" };
+  const lines = String(description ?? "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  let sawCreditLine = false;
+  let sawAlbum = false;
+
+  for (const line of lines) {
+    const released = /^released on:\s*(\d{4})/i.exec(line);
+    if (released) {
+      if (!credits.year) credits.year = released[1];
+      continue;
+    }
+    const copyright = /[℗©]\s*(\d{4})/.exec(line);
+    if (copyright) {
+      if (!credits.year) credits.year = copyright[1];
+      continue;
+    }
+    if (CREDIT_BOILERPLATE.test(line)) continue;
+
+    const labeled = /^([A-Za-z ()/']{2,32}):\s*(.+)$/.exec(line);
+    if (labeled) {
+      const key = labeled[1].trim().toLowerCase();
+      const hit = CREDIT_FIELDS.find((entry) => entry.labels.includes(key));
+      if (hit) addCredits(credits, hit.field, labeled[2]);
+      // Any other "Something:" line is studio trivia, not a credit.
+      continue;
+    }
+
+    if (!sawCreditLine && line.includes("·")) {
+      sawCreditLine = true;
+      addCreditParts(
+        credits,
+        line
+          .split("·")
+          .map((part) => part.trim())
+          .slice(1),
+      );
+      continue;
+    }
+
+    // The line right under the credit line names the album.
+    if (sawCreditLine && !sawAlbum) {
+      sawAlbum = true;
+      if (!credits.album && line.length <= 90) credits.album = line.replace(/\s*\(\d{4}\)\s*$/, "").trim();
+    }
+  }
+
+  if (!credits.singers.length) {
+    const fallback = cleanYouTubeTitle(channel).trim();
+    if (!GENERIC_CHANNELS.has(fallback.toLowerCase())) credits.singers.push(fallback);
+  }
+
+  return {
+    singers: uniqueNames(credits.singers),
+    musicDirectors: uniqueNames(credits.musicDirectors),
+    lyricists: uniqueNames(credits.lyricists),
+    album: credits.album,
+    year: credits.year,
+  };
+}
+
+// The `videos` call returns the same snippet shape as `playlistItems`, so one
+// reader covers both.
+export function creditsFromVideo(item) {
+  const snippet = item?.snippet ?? {};
+  return parseTopicCredits(snippet.description, snippet.videoOwnerChannelTitle ?? snippet.channelTitle ?? "");
+}
+
+// Merges parsed credits onto a track. A real singer is never replaced by the
+// channel name that the description did not mention.
+export function trackWithCredits(track, credits) {
+  const merged = { ...track };
+  const singers = credits?.singers?.length ? credits.singers : trackSingersOf(track);
+  merged.singers = singers.length ? singers : track.artist ? [track.artist] : [];
+  if (credits?.musicDirectors?.length) merged.musicDirectors = credits.musicDirectors;
+  if (credits?.lyricists?.length) merged.lyricists = credits.lyricists;
+  if (credits?.album) merged.album = credits.album;
+  if (credits?.year) merged.year = credits.year;
+  return merged;
+}
+
 export function trackFromItem(item, position = 0) {
   const snippet = item?.snippet ?? {};
   const videoId = String(snippet.resourceId?.videoId ?? "").trim();
@@ -355,6 +600,11 @@ export function trackFromItem(item, position = 0) {
     artist: channel,
     position,
     thumb: bestThumb(snippet.thumbnails),
+    singers: GENERIC_CHANNELS.has(channel.toLowerCase()) ? [] : [channel],
+    musicDirectors: [],
+    lyricists: [],
+    album: "",
+    year: "",
   };
 }
 
@@ -369,15 +619,31 @@ export function playlistTracksOf(node) {
       artist: String(track.artist ?? "").trim(),
       position: Number.isFinite(track.position) ? track.position : index + 1,
       thumb: String(track.thumb ?? "").trim(),
+      singers: namesOf(track.singers),
+      musicDirectors: namesOf(track.musicDirectors),
+      lyricists: namesOf(track.lyricists),
+      album: String(track.album ?? "").trim(),
+      year: String(track.year ?? "").trim(),
     }));
 }
+
+export const trackHaystack = (track) =>
+  [
+    track.title,
+    track.artist,
+    track.album,
+    ...namesOf(track.singers),
+    ...namesOf(track.musicDirectors),
+    ...namesOf(track.lyricists),
+  ]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
 
 export function filterTracks(tracks, query) {
   const needle = String(query ?? "").trim().toLowerCase();
   if (!needle) return tracks ?? [];
-  return (tracks ?? []).filter((track) =>
-    `${track.title} ${track.artist}`.toLowerCase().includes(needle),
-  );
+  return (tracks ?? []).filter((track) => trackHaystack(track).includes(needle));
 }
 
 export function trackCountLabel(count) {

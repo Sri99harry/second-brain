@@ -2,8 +2,10 @@ import { getSettings } from "./store.js";
 import { category, CINEMA_STATUS_DEFAULT, typeForSource } from "./catalog.js";
 import {
   bestThumb,
+  creditsFromVideo,
   isPlaylistId,
   trackFromItem,
+  trackWithCredits,
   youtubePlaylistAppUrl,
   youtubePlaylistEmbedUrl,
 } from "./playlists-lib.js";
@@ -96,6 +98,42 @@ async function youtubeGet(path, params, signal) {
   return response.json();
 }
 
+const RETRYABLE_STATUS = new Set([429, 500, 502, 503, 504]);
+const CREDIT_RETRY_MS = 400;
+
+// Credits live in each video's description, one `videos` call per 50 ids. A
+// quota hit or a dropped connection only costs the credits: the tracks keep
+// their channel names, and the caller reports how much came back.
+export async function fetchVideoCredits(videoIds, signal) {
+  const ids = [...new Set((videoIds ?? []).map((id) => String(id ?? "").trim()).filter(Boolean))];
+  const credits = new Map();
+  const warnings = [];
+
+  for (let index = 0; index < ids.length; index += 50) {
+    const chunk = ids.slice(index, index + 50);
+    let page = null;
+    for (let attempt = 0; attempt < 2 && !page; attempt += 1) {
+      try {
+        page = await youtubeGet("/videos", { part: "snippet", id: chunk.join(","), maxResults: 50 }, signal);
+      } catch (error) {
+        if (error.name === "AbortError") throw error;
+        const retryable = error?.kind === "http" && RETRYABLE_STATUS.has(Number(error.status));
+        if (!retryable || attempt === 1) {
+          warnings.push(error?.message ?? "YouTube did not return the track credits.");
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, CREDIT_RETRY_MS));
+      }
+    }
+    for (const item of page?.items ?? []) {
+      const id = String(item?.id ?? "").trim();
+      if (id) credits.set(id, creditsFromVideo(item));
+    }
+  }
+
+  return { credits, warnings };
+}
+
 // Reads a playlist's name, artwork and tracks. Pages of 50 are followed up to
 // `maxTracks`, so a 300-track playlist costs six requests and stops there.
 export async function fetchYouTubePlaylist(listId, { signal, maxTracks = 150 } = {}) {
@@ -122,13 +160,22 @@ export async function fetchYouTubePlaylist(listId, { signal, maxTracks = 150 } =
     if (!pageToken) break;
   }
 
+  const { credits, warnings } = await fetchVideoCredits(
+    tracks.map((track) => track.videoId),
+    signal,
+  );
+  const credited = tracks.map((track) => trackWithCredits(track, credits.get(track.videoId)));
+  const matched = credited.filter((track) => credits.has(track.videoId)).length;
+
   const snippet = head.snippet ?? {};
   return {
     title: String(snippet.title ?? "").trim(),
     channel: String(snippet.channelTitle ?? "").trim(),
     thumb: bestThumb(snippet.thumbnails),
     itemCount: Number(head.contentDetails?.itemCount ?? tracks.length),
-    tracks,
+    tracks: credited,
+    credits: !credited.length ? "none" : matched === credited.length ? "full" : matched ? "partial" : "none",
+    warnings,
     fetchedAt: new Date().toISOString(),
   };
 }

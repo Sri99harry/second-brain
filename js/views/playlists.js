@@ -4,6 +4,7 @@ import { emptyState } from "../rows.js";
 import { esc } from "../util.js";
 import { MediaError, fetchYouTubePlaylist, hasYoutubeKey } from "../media.js";
 import {
+  SONG_AXES,
   filterTracks,
   hubPlaylists,
   hubSections,
@@ -11,18 +12,22 @@ import {
   isPlaylistPlayable,
   moodGradient,
   moodTagsOf,
-  musicDirectorsOf,
   playlistAppUrl,
   playlistByRef,
   playlistListId,
   playlistOf,
+  playlistSlug,
   playlistSubHref,
   playlistSubPage,
   playlistTracksOf,
-  singersOf,
+  songNames,
+  songsFor,
   syncedLabel,
   trackAppUrl,
   trackCountLabel,
+  trackSingersOf,
+  trackDirectorsOf,
+  trackAlbumsOf,
 } from "../playlists-lib.js";
 
 // `#/playlists` is the YouTube Music hub: a search box over cover-card sections
@@ -82,7 +87,7 @@ function hubCardHtml(section, entry) {
       <span class="hub-shade" aria-hidden="true"></span>
       <span class="hub-body">
         <span class="hub-name">${esc(entry.name)}</span>
-        <span class="hub-count">${entry.count}</span>
+        <span class="hub-count">${SONG_AXES.includes(section.key) ? songLabel(entry.count) : entry.count}</span>
       </span>
     </a>`;
 }
@@ -252,11 +257,18 @@ function renderSubPage(view, route) {
   const body = view.querySelector("#pl-body");
   const count = view.querySelector("#pl-count");
   const input = view.querySelector("#pl-q");
+  const isSongAxis = SONG_AXES.includes(page.kind);
 
   const draw = () => {
     const shown = hubPlaylists(nodes, { axis: page.kind, value: page.value, q: state.q });
-    count.textContent = state.q ? `${shown.length} of ${page.count} playlists` : countLabel(page.count);
-    body.innerHTML = shown.length
+    const songs = isSongAxis && !state.q ? songsFor(nodes, page.kind, page.value) : [];
+    count.textContent = state.q
+      ? `${shown.length} of ${page.count} ${isSongAxis ? "songs" : "playlists"}`
+      : isSongAxis
+        ? songLabel(page.count)
+        : countLabel(page.count);
+
+    const grid = shown.length
       ? `<div class="playlists-grid">${shown.map(card).join("")}</div>`
       : state.q
         ? emptyState({
@@ -269,6 +281,14 @@ function renderSubPage(view, route) {
             actionLabel: ADD_LABEL,
             actionAttr: ADD_ATTR,
           });
+
+    body.innerHTML = `${songs.length ? songListHtml(songs) : ""}${
+      isSongAxis && shown.length
+        ? `<div class="section-head"><h2>Playlists</h2><span class="count">${countLabel(shown.length)}</span></div>`
+        : ""
+    }${grid}`;
+
+    wireTrackList(body, songs.map((row) => row.track));
   };
 
   input.addEventListener("input", () => {
@@ -286,8 +306,8 @@ function renderSubPage(view, route) {
 // that always works beats a player that sometimes does not.
 function playlistHero(node, openUrl, art, moods) {
   const meta = node.meta ?? {};
-  const directors = musicDirectorsOf(node);
-  const singers = singersOf(node);
+  const directors = songNames(node, "director");
+  const singers = songNames(node, "singer");
   const tracks = playlistTracksOf(node);
   const chips = [
     meta.language ? `<span class="chip chip-lang">${esc(meta.language)}</span>` : "",
@@ -335,23 +355,69 @@ function syncButtonHtml(node) {
   return `<button class="btn btn-quiet" type="button" id="pl-sync"><span aria-hidden="true">↻</span> Sync tracks</button>`;
 }
 
-function trackRow(track) {
+const songLabel = (n) => `${n} ${n === 1 ? "song" : "songs"}`;
+
+function creditChip(label, value, href) {
+  const text = `<span class="pl-credit-label">${esc(label)}</span>${esc(value)}`;
+  return href
+    ? `<a class="pl-credit" href="${esc(href)}">${text}</a>`
+    : `<span class="pl-credit">${text}</span>`;
+}
+
+// One row: Play, the track itself (cover, title, who sings it, the album or
+// director underneath), then an `i` that opens the full credit list. Play is a
+// button beside the link, never inside it — a button nested in an anchor is
+// invalid markup and the browser hoists it out.
+function trackRow(track, index) {
   const url = trackAppUrl(track.videoId);
   const art = track.thumb
     ? `<img src="${esc(track.thumb)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" />`
     : `<span class="pl-track-mark" aria-hidden="true">♪</span>`;
+  const singers = trackSingersOf(track);
+  const byline = singers.length ? singers.slice(0, 3).join(" · ") : track.artist;
+  const subtitle = [track.album, trackDirectorsOf(track)[0], track.year].filter(Boolean).join(" · ");
+  const credits = [
+    ...singers.map((name) => creditChip("Singer", name, `#/playlists/singer/${playlistSlug(name)}`)),
+    ...trackDirectorsOf(track).map((name) =>
+      creditChip("Music director", name, `#/playlists/director/${playlistSlug(name)}`),
+    ),
+    ...trackAlbumsOf(track).map((album) => creditChip("Album", album, `#/playlists/album/${playlistSlug(album)}`)),
+    ...(track.lyricists ?? []).map((name) => creditChip("Lyricist", name, "")),
+  ].filter(Boolean);
+
   const inner = `
       <span class="pl-track-art" aria-hidden="true">${art}</span>
       <span class="pl-track-text">
         <span class="pl-track-title">${esc(track.title)}</span>
-        ${track.artist ? `<span class="pl-track-artist">${esc(track.artist)}</span>` : ""}
+        ${byline ? `<span class="pl-track-artist">${esc(byline)}</span>` : ""}
+        ${subtitle ? `<span class="pl-track-sub">${esc(subtitle)}</span>` : ""}
       </span>
       <span class="pl-track-open" aria-hidden="true">↗</span>`;
-  return url
-    ? `<li><a class="pl-track" href="${esc(url)}" target="_blank" rel="noopener noreferrer" aria-label="${esc(
-        `${track.title}${track.artist ? ` by ${track.artist}` : ""} on YT Music`,
-      )}">${inner}</a></li>`
-    : `<li><span class="pl-track is-dead">${inner}</span></li>`;
+
+  const link = url
+    ? `<a class="pl-track" href="${esc(url)}" target="_blank" rel="noopener noreferrer" aria-label="${esc(
+        `${track.title}${byline ? ` by ${byline}` : ""} on YT Music`,
+      )}">${inner}</a>`
+    : `<span class="pl-track is-dead">${inner}</span>`;
+
+  return `<li class="pl-row${url ? "" : " is-dead"}" data-index="${index}">
+      ${
+        track.videoId
+          ? `<button class="pl-row-play" type="button" data-play="${esc(track.videoId)}" aria-label="${esc(
+              `Play ${track.title}`,
+            )}"><span aria-hidden="true">▶</span></button>`
+          : `<span class="pl-row-play is-empty" aria-hidden="true"></span>`
+      }
+      ${link}
+      ${
+        credits.length
+          ? `<button class="pl-row-more" type="button" data-credits="${index}" aria-expanded="false" aria-controls="pl-credits-${index}" aria-label="${esc(
+              `Credits for ${track.title}`,
+            )}">i</button>
+             <div class="pl-credits" id="pl-credits-${index}" hidden>${credits.join("")}</div>`
+          : `<span class="pl-row-more is-empty" aria-hidden="true"></span>`
+      }
+    </li>`;
 }
 
 function trackListHtml(node) {
@@ -387,18 +453,161 @@ function trackListHtml(node) {
     </section>`;
 }
 
-function wireTrackList(view, node) {
+// The row list for a category page: every song behind an album, singer or
+// director card, playable in place.
+function songListHtml(rows) {
+  const tracks = rows.map((row) => row.track);
+  return `<section class="pl-tracks" data-tracklist="ready" aria-labelledby="pl-songs-head">
+      <div class="section-head"><h2 id="pl-songs-head">Songs</h2><span class="count" id="pl-track-count">${songLabel(
+        tracks.length,
+      )}</span></div>
+      <ol class="pl-track-list" id="pl-track-list">${tracks.map(trackRow).join("")}</ol>
+      <p class="pl-tracks-hint" id="pl-track-none" hidden>No track matches that filter.</p>
+    </section>`;
+}
+
+function wireTrackList(view, tracks) {
   const input = view.querySelector("#pl-track-q");
   const list = view.querySelector("#pl-track-list");
   const count = view.querySelector("#pl-track-count");
   const none = view.querySelector("#pl-track-none");
-  if (!input || !list) return;
-  const tracks = playlistTracksOf(node);
-  input.addEventListener("input", () => {
-    const shown = filterTracks(tracks, input.value);
-    list.innerHTML = shown.map(trackRow).join("");
-    count.textContent = input.value.trim() ? `${shown.length} of ${tracks.length} tracks` : trackCountLabel(tracks.length);
-    none.hidden = shown.length > 0;
+  if (!list) return;
+  let shown = tracks;
+
+  if (input && count) {
+    input.addEventListener("input", () => {
+      shown = filterTracks(tracks, input.value);
+      list.innerHTML = shown.map(trackRow).join("");
+      count.textContent = input.value.trim()
+        ? `${shown.length} of ${tracks.length} tracks`
+        : trackCountLabel(tracks.length);
+      if (none) none.hidden = shown.length > 0;
+    });
+  }
+
+  list.addEventListener("click", (event) => {
+    const play = event.target.closest?.("[data-play]");
+    if (play) {
+      openMini(shown, shown.find((track) => track.videoId === play.dataset.play), play);
+      return;
+    }
+    const more = event.target.closest?.("[data-credits]");
+    if (!more) return;
+    const panel = list.querySelector(`#pl-credits-${more.dataset.credits}`);
+    if (!panel) return;
+    panel.hidden = !panel.hidden;
+    more.setAttribute("aria-expanded", String(!panel.hidden));
+  });
+}
+
+// ── the mini player ────────────────────────────────────────────────────────
+// One bar for the whole section, mounted on <body> so a re-render does not stop
+// the track. YT Music opens in one tap from the bar either way, which matters
+// because the embed can refuse a private or region-locked video.
+let mini = null;
+let miniQueue = [];
+let miniAt = -1;
+let miniReturn = null;
+let miniVideo = "";
+
+const EMBED_BASE = "https://www.youtube.com/embed/";
+
+function miniShell() {
+  if (mini?.isConnected) return mini;
+  mini = document.createElement("div");
+  mini.id = "pl-mini";
+  mini.className = "pl-mini";
+  mini.hidden = true;
+  mini.setAttribute("role", "region");
+  mini.setAttribute("aria-label", "Track player");
+  mini.innerHTML = `
+    <div class="pl-mini-frame" id="pl-mini-frame"></div>
+    <div class="pl-mini-body">
+      <p class="pl-mini-title" id="pl-mini-title"></p>
+      <p class="pl-mini-sub" id="pl-mini-sub"></p>
+    </div>
+    <div class="pl-mini-actions">
+      <button class="pl-mini-btn" type="button" data-mini="prev" aria-label="Previous track">⏮</button>
+      <button class="pl-mini-btn" type="button" data-mini="next" aria-label="Next track">⏭</button>
+      <a class="pl-mini-btn pl-mini-open" id="pl-mini-open" href="https://music.youtube.com" target="_blank" rel="noopener noreferrer">YT Music ↗</a>
+      <button class="pl-mini-btn" type="button" data-mini="close" aria-label="Close the player">✕</button>
+    </div>`;
+  mini.addEventListener("click", (event) => {
+    const action = event.target.closest?.("[data-mini]")?.dataset.mini;
+    if (action === "close") closeMini();
+    else if (action === "prev") stepMini(-1);
+    else if (action === "next") stepMini(1);
+  });
+  document.body.append(mini);
+  return mini;
+}
+
+function paintMini() {
+  const track = miniQueue[miniAt];
+  if (!mini || !track?.videoId) {
+    closeMini();
+    return;
+  }
+  mini.hidden = false;
+  document.body.classList.add("has-mini");
+  if (miniVideo !== track.videoId) {
+    miniVideo = track.videoId;
+    mini.querySelector("#pl-mini-frame").innerHTML = `<iframe src="${EMBED_BASE}${encodeURIComponent(
+      track.videoId,
+    )}?autoplay=1&rel=0&playsinline=1&modestbranding=1" title="${esc(
+      track.title,
+    )}" allow="autoplay; encrypted-media" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>`;
+  }
+  const singers = trackSingersOf(track);
+  mini.querySelector("#pl-mini-title").textContent = track.title;
+  mini.querySelector("#pl-mini-sub").textContent = [singers.join(" · ") || track.artist, track.album]
+    .filter(Boolean)
+    .join(" · ");
+  mini.querySelector("#pl-mini-open").href = trackAppUrl(track.videoId) || "https://music.youtube.com";
+  mini.querySelector('[data-mini="prev"]').disabled = miniAt <= 0;
+  mini.querySelector('[data-mini="next"]').disabled = miniAt >= miniQueue.length - 1;
+}
+
+function stepMini(delta) {
+  const next = miniAt + delta;
+  if (next < 0 || next >= miniQueue.length) return;
+  miniAt = next;
+  paintMini();
+}
+
+function closeMini() {
+  if (!mini) return;
+  mini.hidden = true;
+  document.body.classList.remove("has-mini");
+  miniQueue = [];
+  miniAt = -1;
+  miniVideo = "";
+  const frame = mini.querySelector("#pl-mini-frame");
+  if (frame) frame.innerHTML = "";
+  if (miniReturn?.isConnected) miniReturn.focus();
+  miniReturn = null;
+}
+
+function openMini(tracks, track, opener = null) {
+  if (!track?.videoId) return;
+  const queue = (tracks ?? []).filter((row) => row?.videoId);
+  if (!queue.length) return;
+  miniQueue = queue;
+  miniAt = Math.max(
+    0,
+    queue.findIndex((row) => row.videoId === track.videoId),
+  );
+  miniReturn = opener;
+  miniVideo = "";
+  miniShell();
+  paintMini();
+  mini.querySelector('[data-mini="close"]')?.focus();
+}
+
+if (typeof window !== "undefined") {
+  // The bar belongs to this section: leaving it stops the track.
+  window.addEventListener("hashchange", () => {
+    if (!String(window.location.hash).startsWith("#/playlists")) closeMini();
   });
 }
 
@@ -421,9 +630,14 @@ function wireSync(view, node) {
     try {
       const data = await fetchYouTubePlaylist(playlistListId(node));
       const patch = { tracks: data.tracks, tracksSyncAt: data.fetchedAt };
+      if (data.credits) patch.tracksCredits = data.credits;
       if (data.title) patch.youtubeTitle = data.title;
       if (data.thumb) patch.thumb = data.thumb;
       save({ id: node.id, meta: { ...(node.meta ?? {}), ...patch } });
+      status.textContent =
+        data.credits === "full" || data.credits === "none"
+          ? `${data.tracks.length} tracks saved.`
+          : `${data.tracks.length} tracks saved; YouTube did not return every credit.`;
       // Re-render the page so the hero, count and tracklist agree with what was saved.
       window.dispatchEvent(new Event("sb:redraw"));
     } catch (error) {
@@ -461,7 +675,7 @@ function renderDetail(view, route, node) {
     ${notesArea(node)}`;
 
   wireSync(view, node);
-  wireTrackList(view, node);
+  wireTrackList(view, playlistTracksOf(node));
 
   const notes = view.querySelector("#pl-notes");
   const hint = view.querySelector("#pl-notes-hint");

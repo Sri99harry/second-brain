@@ -71,8 +71,12 @@
           `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${from}"/><stop offset="1" stop-color="${to}"/></linearGradient></defs><rect width="640" height="360" fill="url(#g)"/></svg>`,
         )}`;
 
+      const seedTrack = (videoId, title, artist, director, album) => ({
+        videoId, title, artist, singers: [artist], musicDirectors: [director], lyricists: [], album, year: "2024",
+        thumb: art("#1f2937", "#0b0e14"),
+      });
       const nodes = [
-        pl("y1", "Gym Fuel — Hindi Iron", { provider: "YT Music", moods: ["Gym", "Favorites"], language: "Hindi", musicDirectors: ["Pritam"], singers: ["Arijit Singh"], sourceUrl: "https://www.youtube.com/playlist?list=RDCLAK5uy_kLWIr9gv1XLlPbaDS965-Db4TrBoUTxQ8", appUrl: "https://music.youtube.com/playlist?list=RDCLAK5uy_kLWIr9gv1XLlPbaDS965-Db4TrBoUTxQ8", embedUrl: "https://www.youtube.com/embed/videoseries?list=RDCLAK5uy_kLWIr9gv1XLlPbaDS965-Db4TrBoUTxQ8", thumb: art("#ff5f6d", "#7a1f3d"), notes: "Track 4 is the warm-up king." }, 1),
+        pl("y1", "Gym Fuel — Hindi Iron", { provider: "YT Music", moods: ["Gym", "Favorites"], language: "Hindi", musicDirectors: ["Pritam"], singers: ["Arijit Singh"], sourceUrl: "https://www.youtube.com/playlist?list=RDCLAK5uy_kLWIr9gv1XLlPbaDS965-Db4TrBoUTxQ8", appUrl: "https://music.youtube.com/playlist?list=RDCLAK5uy_kLWIr9gv1XLlPbaDS965-Db4TrBoUTxQ8", embedUrl: "https://www.youtube.com/embed/videoseries?list=RDCLAK5uy_kLWIr9gv1XLlPbaDS965-Db4TrBoUTxQ8", thumb: art("#ff5f6d", "#7a1f3d"), notes: "Track 4 is the warm-up king.", tracks: [seedTrack("seed01", "Chammak Challo", "Akon", "Vishal–Shekhar", "Ra.One"), seedTrack("seed02", "Kesariya", "Arijit Singh", "Pritam", "Brahmastra"), seedTrack("seed03", "Channa Mereya", "Arijit Singh", "Pritam", "Ae Dil Hai Mushkil")], tracksSyncAt: at(1) }, 1),
         pl("y2", "Deep Work Lo-Fi", { provider: "YouTube", moods: ["Focus", "Chill"], language: "English", musicDirectors: ["Idealism"], singers: ["Idealism"], sourceUrl: "https://www.youtube.com/playlist?list=PLFgquLnL59alCl_2TQvOiD5Vgm1hCaGSI", appUrl: "https://music.youtube.com/playlist?list=PLFgquLnL59alCl_2TQvOiD5Vgm1hCaGSI", embedUrl: "https://www.youtube.com/embed/videoseries?list=PLFgquLnL59alCl_2TQvOiD5Vgm1hCaGSI", thumb: art("#2b5876", "#10243e") }, 2),
         pl("y3", "Telugu Melodies", { provider: "YT Music", moods: ["Telugu", "Chill"], language: "Telugu", musicDirectors: ["A. R. Rahman", "Devi Sri Prasad"], singers: ["Sid Sriram", "Shreya Ghoshal"], sourceUrl: "https://www.youtube.com/playlist?list=PL_1111111111111111", appUrl: "https://music.youtube.com/playlist?list=PL_1111111111111111", embedUrl: "https://www.youtube.com/embed/videoseries?list=PL_1111111111111111", thumb: art("#f2994a", "#99330f") }, 3),
         pl("y4", "Late Night Drive", { provider: "YouTube", moods: ["Late Night"], language: "English", musicDirectors: ["M83"], singers: [], sourceUrl: "https://www.youtube.com/watch?v=dQw4w9WgXcQ", embedUrl: "https://www.youtube.com/embed/dQw4w9WgXcQ", thumb: art("#35244f", "#0b0e1a") }, 4),
@@ -87,31 +91,48 @@
 
       // YouTube Data API stand-in: one playlist and twelve tracks (enough for the
       // filter to appear), in the same shape the real API answers with, so
-      // mapping bugs show up here.
-      const ytTrack = (id, title, channel) => ({
-        snippet: { title, videoOwnerChannelTitle: channel, resourceId: { videoId: id }, thumbnails: { default: { url: art("#334155", "#0f172a") }, high: { url: art("#64748b", "#1e293b") } } },
-      });
+      // mapping bugs show up here. Each item carries a Topic-style description,
+      // because the `videos` call is where the credits come from.
+      const clean = (name) => name.replace(/\s*-\s*Topic\s*$/i, "");
       const TRACKS = [
-        ["vid001", "Chammak Challo - Topic", "Akon - Topic"],
-        ["vid002", "Dilliwaali Girlfriend", "Pritam"],
-        ["vid003", "Balam Pichkari", "Vishal Dadlani - Topic"],
-        ["vid004", "Kesariya", "Arijit Singh"],
-        ["vid005", "Tum Hi Ho", "Arijit Singh"],
-        ["vid006", "Naatu Naatu", "Rahul Sipligunj - Topic"],
-        ["vid007", "Gerua", "Antara Mitra"],
-        ["vid008", "Channa Mereya", "Arijit Singh"],
-        ["vid009", "Kal Ho Naa Ho", "Sonu Nigam"],
-        ["vid010", "Tera Ban Jaunga", "Akhil Sachdeva"],
-        ["vid011", "Raataan Lambiyan", "Jubin Nautiyal"],
-        ["vid012", "Apna Bana Le", "Arijit Singh"],
+        ["vid001", "Chammak Challo", "Akon - Topic", "Ra.One", "Vishal–Shekhar", "Niranjan Iyengar"],
+        ["vid002", "Dilliwaali Girlfriend", "Pritam", "Yeh Jawaani Hai Deewani", "Pritam", "Kumaar"],
+        ["vid003", "Balam Pichkari", "Vishal Dadlani - Topic", "Yeh Jawaani Hai Deewani", "Pritam", "Amitabh Bhattacharya"],
+        ["vid004", "Kesariya", "Arijit Singh", "Brahmastra", "Pritam", "Amitabh Bhattacharya"],
+        ["vid005", "Tum Hi Ho", "Arijit Singh", "Aashiqui 2", "Mithoon", "Mithoon"],
+        ["vid006", "Naatu Naatu", "Rahul Sipligunj - Topic", "RRR", "M. M. Keeravani", "Chandrabose"],
+        ["vid007", "Gerua", "Antara Mitra", "Dilwale", "Pritam", "Amitabh Bhattacharya"],
+        ["vid008", "Channa Mereya", "Arijit Singh", "Ae Dil Hai Mushkil", "Pritam", "Amitabh Bhattacharya"],
+        ["vid009", "Kal Ho Naa Ho", "Sonu Nigam", "Kal Ho Naa Ho", "Shankar–Ehsaan–Loy", "Javed Akhtar"],
+        ["vid010", "Tera Ban Jaunga", "Akhil Sachdeva", "Kabir Singh", "Akhil Sachdeva", "Irshad Kamil"],
+        ["vid011", "Raataan Lambiyan", "Jubin Nautiyal", "Shershaah", "Tanishk Bagchi", "Tanishk Bagchi"],
+        ["vid012", "Apna Bana Le", "Arijit Singh", "Bhediya", "Sachin–Jigar", "Amitabh Bhattacharya"],
       ];
+      const coverArt = { default: { url: art("#334155", "#0f172a") }, high: { url: art("#64748b", "#1e293b") } };
+      const ytTrack = ([id, title, channel]) => ({
+        snippet: { title, videoOwnerChannelTitle: channel, resourceId: { videoId: id }, thumbnails: coverArt },
+      });
+      const ytVideo = ([id, title, channel, album, director, lyricist]) => ({
+        id,
+        snippet: {
+          title,
+          channelTitle: clean(channel),
+          videoOwnerChannelTitle: channel,
+          thumbnails: coverArt,
+          description: `Provided to YouTube by Probe Records\n\n${title} · ${clean(channel)} · ${director} · ${lyricist}\n\n${album}\n\n℗ 2024 Probe Records\nReleased on: 2024-01-01\n\nAuto-generated by YouTube.`,
+        },
+      });
       window.fetch = async (url) => {
         const href = String(url);
-        const body = href.startsWith("https://www.googleapis.com/youtube/v3/playlists")
-          ? { items: [{ snippet: { title: "Gym Fuel — Hindi Iron", channelTitle: "Pritam", thumbnails: { high: { url: art("#ff5f6d", "#7a1f3d") } } }, contentDetails: { itemCount: TRACKS.length } }] }
-          : href.startsWith("https://www.googleapis.com/youtube/v3/playlistItems")
-            ? { items: TRACKS.map(([id, title, channel]) => ytTrack(id, title, channel)), nextPageToken: "" }
-            : null;
+        let body = null;
+        if (href.startsWith("https://www.googleapis.com/youtube/v3/playlists")) {
+          body = { items: [{ snippet: { title: "Gym Fuel — Hindi Iron", channelTitle: "Pritam", thumbnails: { high: { url: art("#ff5f6d", "#7a1f3d") } } }, contentDetails: { itemCount: TRACKS.length } }] };
+        } else if (href.startsWith("https://www.googleapis.com/youtube/v3/playlistItems")) {
+          body = { items: TRACKS.map(ytTrack), nextPageToken: "" };
+        } else if (href.startsWith("https://www.googleapis.com/youtube/v3/videos")) {
+          const ids = new URL(href).searchParams.get("id").split(",");
+          body = { items: TRACKS.filter(([id]) => ids.includes(id)).map(ytVideo) };
+        }
         if (!body) return { ok: false, status: 404, json: async () => ({}) };
         return { ok: true, status: 200, json: async () => body };
       };
@@ -134,7 +155,12 @@
           if (el.id === "geom" || el.id === "geom-detail") return false;
           if (el.closest("[hidden]")) return false;
           if (el.closest("[aria-hidden='true']")) return false;
+          // The mini player is fixed over the page on purpose, like the tab bar.
+          if (el.closest("#pl-mini")) return false;
           const rect = el.getBoundingClientRect();
+          // Geometry above or below the viewport is not visible geometry, and
+          // this pass runs while the page may be scrolled.
+          if (rect.bottom < 0 || rect.top > window.innerHeight) return false;
           return rect.width > 1 && rect.height > 1;
         });
         const rects = all.map((el) => [el, el.getBoundingClientRect()]);
@@ -167,7 +193,10 @@
         const cta = document.querySelector(".playlist-hero-cta");
         const chips = document.querySelectorAll(".playlist-hero-chips .chip").length;
         const frame = document.querySelector(".playlist-hero iframe, .media-player iframe");
-        detail.textContent = `GEOM detail n=${list.length} width=${width}/${window.innerWidth} grid=${document.querySelectorAll(".playlists-grid .playlist-card").length} cols=${getComputedStyle(document.querySelector(".playlists-grid") ?? document.body).gridTemplateColumns} hero=${hero ? (hero.classList.contains("is-blank") ? "blank" : "art") : "none"} chips=${chips} cta=${cta ? cta.getAttribute("href") : "none"} iframe=${frame ? "yes" : "no"} tracks=${document.querySelectorAll(".pl-track-list .pl-track").length} ${list.slice(0, 3).join(" | ")}`;
+        const mini = document.querySelector("#pl-mini");
+        const miniTitle = document.querySelector("#pl-mini-title")?.textContent ?? "";
+        const miniFrame = document.querySelector("#pl-mini-frame iframe");
+        detail.textContent = `GEOM detail n=${list.length} width=${width}/${window.innerWidth} grid=${document.querySelectorAll(".playlists-grid .playlist-card").length} cols=${getComputedStyle(document.querySelector(".playlists-grid") ?? document.body).gridTemplateColumns} hero=${hero ? (hero.classList.contains("is-blank") ? "blank" : "art") : "none"} chips=${chips} cta=${cta ? cta.getAttribute("href") : "none"} iframe=${frame ? "yes" : "no"} tracks=${document.querySelectorAll(".pl-track-list .pl-track").length} mini=${mini && !mini.hidden ? `open:${miniTitle}` : "closed"} miniiframe=${miniFrame ? `${miniFrame.getAttribute("allow")}|${miniFrame.getAttribute("referrerpolicy")}` : "none"} minibottom=${mini ? getComputedStyle(mini).bottom : "none"} miniheight=${mini ? mini.offsetHeight : 0} rowh=${[...document.querySelectorAll(".pl-row")].map((row) => Math.round(row.getBoundingClientRect().height)).join(",")} lineh=${[...document.querySelectorAll(".pl-row .pl-track-text")].map((box) => Math.round(box.getBoundingClientRect().height)).join(",")} ${list.slice(0, 3).join(" | ")}`;
       };
       measure();
       setInterval(measure, 250);
