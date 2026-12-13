@@ -2293,43 +2293,30 @@
   max-width: 720px;
 }
 
-/* Mood pills reuse the Cinema pill row pattern: one line, no wrapping at phone
-   width, each pill its own tap target. */
-.playlist-pills {
-  margin-top: var(--s3);
+/* The hub's mood cards lead the page, so "All Playlists" gets the accent wash
+   as the one loud card; every other category keeps the quiet gradient. */
+.hub-card[data-axis="mood"] .hub-art.is-blank {
+  background: linear-gradient(140deg, rgba(94, 234, 212, 0.16), var(--surface-2) 62%);
 }
 
-.pill-mood {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px 12px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--surface-2);
-  color: var(--muted-1);
-  font-size: 12px;
-  white-space: nowrap;
-  flex: 0 0 auto;
-  cursor: pointer;
-  touch-action: manipulation;
+.hub-card[data-axis="mood"][data-mood=""] .hub-art.is-blank {
+  background: linear-gradient(140deg, rgba(94, 234, 212, 0.34), var(--surface-2) 68%);
 }
 
-.pill-mood:hover,
-.pill-mood:focus-visible {
-  border-color: var(--muted-2);
-  color: var(--heading);
+.hub-card[data-axis="director"] .hub-art.is-blank {
+  background: linear-gradient(140deg, rgba(251, 146, 60, 0.18), var(--surface-2) 62%);
 }
 
-.pill-mood.is-on {
-  background: var(--heading);
-  border-color: var(--heading);
-  color: var(--bg);
+.hub-card[data-axis="singer"] .hub-art.is-blank {
+  background: linear-gradient(140deg, rgba(167, 139, 250, 0.18), var(--surface-2) 62%);
 }
 
-.pill-count {
-  opacity: 0.65;
-  font-size: 10px;
+/* A playlist is 16:9 everywhere, so its category cover card is 16:10 at most
+   and the sub-page grid keeps the same 16:9 as the shelf itself. */
+.hub-card[data-axis="mood"],
+.hub-card[data-axis="director"],
+.hub-card[data-axis="singer"] {
+  aspect-ratio: 16 / 10;
 }
 
 

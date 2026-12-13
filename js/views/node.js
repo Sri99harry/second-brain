@@ -360,6 +360,19 @@ function editorMediaSection(node) {
           <input class="input" id="ed-pl-language" value="${esc(node.meta?.language ?? "")}" maxlength="40"
             placeholder="Telugu, English, Hindi…" />
         </div>
+        <div class="field">
+          <label class="label" for="ed-pl-directors">Music directors</label>
+          <input class="input" id="ed-pl-directors" value="${esc(
+            (node.meta?.musicDirectors ?? []).join(", "),
+          )}" maxlength="120" placeholder="A. R. Rahman, Devi Sri Prasad" />
+          <span class="hint">Comma-separated — they get their own card on the hub.</span>
+        </div>
+        <div class="field">
+          <label class="label" for="ed-pl-singers">Singers</label>
+          <input class="input" id="ed-pl-singers" value="${esc(
+            (node.meta?.singers ?? []).join(", "),
+          )}" maxlength="120" placeholder="Sid Sriram, Shreya Ghoshal" />
+        </div>
       </div>
     </section>`;
 }
@@ -378,6 +391,15 @@ function wireEditorMedia(view, node) {
   const notesInput = view.querySelector("#media-notes-input");
   const moodsInput = view.querySelector("#ed-pl-moods");
   const languageInput = view.querySelector("#ed-pl-language");
+  const directorsInput = view.querySelector("#ed-pl-directors");
+  const singersInput = view.querySelector("#ed-pl-singers");
+  const splitNames = (input) =>
+    input
+      ? input.value
+          .split(/[,\n]/)
+          .map((name) => name.trim())
+          .filter(Boolean)
+      : [];
 
   let mode = modeFor(typeSelect.value);
   let pick = null;
@@ -416,6 +438,8 @@ function wireEditorMedia(view, node) {
       ytList: meta.ytList ?? "",
       moods: meta.moods ?? [],
       language: meta.language ?? "",
+      musicDirectors: meta.musicDirectors ?? [],
+      singers: meta.singers ?? [],
     };
   }
 
@@ -429,7 +453,20 @@ function wireEditorMedia(view, node) {
           .filter(Boolean)
       : [];
     const language = languageInput ? languageInput.value.trim() : "";
-    return { ...baseMeta(), ...(pick ?? {}), rating, notes, ...(mode === "playlist" ? { moods, language } : {}) };
+    return {
+      ...baseMeta(),
+      ...(pick ?? {}),
+      rating,
+      notes,
+      ...(mode === "playlist"
+        ? {
+            moods,
+            language,
+            musicDirectors: splitNames(directorsInput).length ? splitNames(directorsInput) : baseMeta().musicDirectors,
+            singers: splitNames(singersInput).length ? splitNames(singersInput) : baseMeta().singers,
+          }
+        : {}),
+    };
   }
 
   function paintPicked() {

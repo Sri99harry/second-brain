@@ -3,25 +3,28 @@ import { TYPE_MARK } from "../parser.js";
 import { emptyState } from "../rows.js";
 import { esc } from "../util.js";
 import {
-  PLAYLIST_MOODS,
   hubPlaylists,
+  hubSections,
+  isPlaylistHubSection,
   isPlaylistPlayable,
-  moodCount,
-  moodFacets,
   moodGradient,
   moodTagsOf,
   playlistByRef,
+  playlistOf,
+  playlistSubHref,
+  playlistSubPage,
 } from "../playlists-lib.js";
 
-// `#/playlists` is the YouTube Music hub: a search box, mood pills, and 16:9
-// cover cards. `#/playlists/:id` is one playlist with its embedded player and an
-// editable notes/lyrics area. `#/shelves` lands here too, so old links keep
-// working without a redirect.
+// `#/playlists` is the YouTube Music hub: a search box over cover-card sections
+// for moods, languages, directors and singers. `#/playlists/<axis>/<slug>` (and
+// `#/playlists/all`) is one category; `#/playlists/:id` is one playlist with its
+// embedded player and an editable notes/lyrics area. `#/shelves` lands here too,
+// so old links keep working without a redirect.
 
 const ADD_ATTR = `data-open-media data-open-media-group="link"`;
 const ADD_LABEL = "+ Add Playlist";
 
-const moodPill = (mood) => `<button class="pill-mood" type="button" data-mood="${esc(mood)}">${esc(mood)}</button>`;
+const countLabel = (n) => `${n} ${n === 1 ? "playlist" : "playlists"}`;
 
 function card(node) {
   const meta = node.meta ?? {};
@@ -49,14 +52,64 @@ function card(node) {
     </a>`;
 }
 
-function pillsHtml(active) {
-  const moods = moodFacets(all());
-  return `<div class="cinema-pills playlist-pills" role="tablist" aria-label="Filter by mood">
-      <button class="pill-mood${active ? "" : " is-on"}" type="button" data-mood="">All</button>
-      ${moods.map((mood) => `<button class="pill-mood${mood === active ? " is-on" : ""}" type="button" data-mood="${esc(
-        mood,
-      )}">${esc(mood)} <span class="pill-count">${moodCount(all(), mood)}</span></button>`).join("")}
-    </div>`;
+// A hub card is a category, not a playlist: a collage of up to three covers
+// behind a gradient, with the name and how many playlists live inside.
+function hubCardHtml(section, entry) {
+  const art = entry.art ?? [];
+  const artHtml = art.length
+    ? `<span class="hub-art${art.length > 1 ? " is-collage" : " is-single"}" aria-hidden="true">${art
+        .map(
+          (src) =>
+            `<img src="${esc(src)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" />`,
+        )
+        .join("")}</span>`
+    : `<span class="hub-art is-blank" aria-hidden="true"></span>`;
+  return `<a class="hub-card" href="${esc(
+    playlistSubHref({ kind: section.key, path: section.path, slug: entry.slug }),
+  )}" data-axis="${esc(section.key)}" data-layout="${esc(section.layout ?? "compact")}"${
+    section.key === "mood" ? ` data-mood="${esc(entry.value)}"` : ""
+  }>
+      ${artHtml}
+      <span class="hub-shade" aria-hidden="true"></span>
+      <span class="hub-body">
+        <span class="hub-name">${esc(entry.name)}</span>
+        <span class="hub-count">${entry.count}</span>
+      </span>
+    </a>`;
+}
+
+function hubSectionHtml(section) {
+  const more =
+    section.expandable || section.expanded
+      ? `<button class="hub-more" type="button" data-hub-more="${esc(section.key)}" aria-expanded="${
+          section.expanded
+        }">${section.expanded ? "Show less" : `Show all (${section.total})`}</button>`
+      : "";
+  return `<section class="hub-section" aria-labelledby="pl-hub-${esc(section.key)}" data-axis="${esc(section.key)}">
+      <div class="hub-head">
+        <h3 id="pl-hub-${esc(section.key)}">${esc(section.label)}</h3>
+        <span class="count">${section.total}</span>
+        ${more}
+      </div>
+      <div class="hub-grid" data-layout="${esc(section.layout ?? "compact")}">${section.cards
+        .map((entry) => hubCardHtml(section, entry))
+        .join("")}</div>
+    </section>`;
+}
+
+function hubBodyHtml(nodes, expanded) {
+  if (!playlistOf(nodes).length) {
+    return emptyState({
+      title: "No playlists yet",
+      body: "Paste a YouTube or YT Music link and it becomes a card here, playable on its own page.",
+      actionLabel: ADD_LABEL,
+      actionAttr: ADD_ATTR,
+    });
+  }
+  return hubSections(nodes, { expanded })
+    .filter((section) => section.cards.length)
+    .map(hubSectionHtml)
+    .join("");
 }
 
 function notFound(view) {
@@ -66,6 +119,16 @@ function notFound(view) {
       <div class="section-head"><h2>Playlist not found</h2></div>
     </header>
     <p class="cinema-note">No playlist lives at this address. <a href="#/playlists">Back to Playlists</a>.</p>`;
+}
+
+function categoryNotFound(view) {
+  view.innerHTML = `
+    <header class="cinema-head">
+      <a class="cinema-back" href="#/playlists"><span aria-hidden="true">←</span> Playlists</a>
+      <div class="section-head"><h2>Category not found</h2></div>
+      <div class="cinema-head-actions"><button class="btn btn-primary" type="button" ${ADD_ATTR}>${ADD_LABEL}</button></div>
+    </header>
+    <p class="cinema-note">No category lives at this address. <a href="#/playlists">Back to Playlists</a>.</p>`;
 }
 
 // The detail page's editor: notes/lyrics save like any other meta edit, so sync
@@ -83,14 +146,15 @@ function notesArea(node) {
 
 function renderHub(view, route) {
   const nodes = all();
-  const state = { mood: route.query.get("mood") ?? "", q: route.query.get("q") ?? "" };
-  const total = nodes.filter((node) => node.type === "playlist").length;
+  const state = { q: route.query.get("q") ?? "" };
+  const total = playlistOf(nodes).length;
+  const expanded = {};
 
   view.innerHTML = `
     <header class="cinema-head">
       <div class="section-head">
         <h2>Playlists</h2>
-        <span class="count" id="pl-count">${total} ${total === 1 ? "playlist" : "playlists"}</span>
+        <span class="count" id="pl-count">${countLabel(total)}</span>
       </div>
       <div class="cinema-head-actions">
         <button class="btn btn-primary" type="button" ${ADD_ATTR}>${ADD_LABEL}</button>
@@ -100,54 +164,110 @@ function renderHub(view, route) {
       <input id="pl-q" type="search" value="${esc(state.q)}" placeholder="Search playlists, moods, languages or notes"
         aria-label="Search playlists" autocomplete="off" />
     </div>
-    <div id="pl-pills"></div>
     <div id="pl-body"></div>`;
 
-  const pills = view.querySelector("#pl-pills");
   const body = view.querySelector("#pl-body");
   const count = view.querySelector("#pl-count");
   const input = view.querySelector("#pl-q");
 
-  const drawPills = () => {
-    pills.innerHTML = pillsHtml(state.mood);
+  const draw = () => {
+    if (!state.q) {
+      count.textContent = countLabel(total);
+      body.innerHTML = hubBodyHtml(nodes, expanded);
+      return;
+    }
+    const shown = hubPlaylists(nodes, { q: state.q });
+    count.textContent = countLabel(shown.length);
+    body.innerHTML = shown.length
+      ? `<div class="cinema-results-head"><p class="results-line">${shown.length} of ${total} playlists match “${esc(
+          state.q,
+        )}”</p></div><div class="playlists-grid">${shown.map(card).join("")}</div>`
+      : emptyState({
+          title: "Nothing matches",
+          body: `No playlist matches “${state.q}”. Try a mood, a language, a director or a singer.`,
+        });
   };
 
+  body.addEventListener("click", (event) => {
+    const button = event.target.closest?.("[data-hub-more]");
+    if (!button) return;
+    const key = button.dataset.hubMore;
+    expanded[key] = !expanded[key];
+    body.innerHTML = hubBodyHtml(nodes, expanded);
+    body.querySelector(`[data-hub-more="${key}"]`)?.focus();
+  });
+
+  input.addEventListener("input", () => {
+    state.q = input.value.trim();
+    history.replaceState(null, "", state.q ? `#/playlists?q=${encodeURIComponent(state.q)}` : "#/playlists");
+    draw();
+  });
+
+  draw();
+}
+
+// One category: the same 16:9 playlist cards as the search results, filtered by
+// the axis the URL names, with its own search kept in the URL so the page can be
+// shared or reloaded mid-search.
+function renderSubPage(view, route) {
+  const nodes = all();
+  const [kind, slug] = [route.segments[1], route.segments[2]];
+  const state = { q: route.query.get("q") ?? "" };
+  const page = playlistSubPage(nodes, kind, slug);
+
+  if (!page) {
+    categoryNotFound(view);
+    return;
+  }
+
+  view.innerHTML = `
+    <header class="cinema-head">
+      <a class="cinema-back" href="#/playlists"><span aria-hidden="true">←</span> Playlists</a>
+      <div class="section-head">
+        <h2>${esc(page.name)}</h2>
+        <span class="count" id="pl-count"></span>
+      </div>
+      <div class="cinema-head-actions">
+        <button class="btn btn-primary" type="button" ${ADD_ATTR}>${ADD_LABEL}</button>
+      </div>
+    </header>
+    <div class="cinema-subbar">
+      <div class="cinema-search">
+        <input id="pl-q" type="search" value="${esc(state.q)}" placeholder="Search in ${esc(
+          page.name.toLowerCase(),
+        )}" aria-label="Search within ${esc(page.name)}" autocomplete="off" />
+      </div>
+    </div>
+    <div id="pl-body"></div>`;
+
+  const body = view.querySelector("#pl-body");
+  const count = view.querySelector("#pl-count");
+  const input = view.querySelector("#pl-q");
+
   const draw = () => {
-    const shown = hubPlaylists(nodes, state);
-    count.textContent = `${shown.length} ${shown.length === 1 ? "playlist" : "playlists"}`;
+    const shown = hubPlaylists(nodes, { axis: page.kind, value: page.value, q: state.q });
+    count.textContent = state.q ? `${shown.length} of ${page.count} playlists` : countLabel(page.count);
     body.innerHTML = shown.length
       ? `<div class="playlists-grid">${shown.map(card).join("")}</div>`
-      : nodes.some((node) => node.type === "playlist")
+      : state.q
         ? emptyState({
-            title: "Nothing matches",
-            body: `No playlist matches ${[state.q && `“${state.q}”`, state.mood].filter(Boolean).join(" in ") || "that filter"}.`,
+            title: "Nothing matches in this category",
+            body: `No playlist in ${page.name} matches “${state.q}”. Clear the search to see the whole category.`,
           })
         : emptyState({
-            title: "No playlists yet",
-            body: "Paste a YouTube or YT Music link and it becomes a card here, playable on its own page.",
+            title: `Nothing in ${page.name} yet`,
+            body: "This category is empty. Add a playlist, or pick another category on the Playlists hub.",
             actionLabel: ADD_LABEL,
             actionAttr: ADD_ATTR,
           });
   };
 
-  pills.addEventListener("click", (event) => {
-    const button = event.target.closest("[data-mood]");
-    if (!button) return;
-    state.mood = button.dataset.mood;
-    const search = new URLSearchParams();
-    if (state.mood) search.set("mood", state.mood);
-    if (state.q) search.set("q", state.q);
-    history.replaceState(null, "", `#/playlists${search.toString() ? `?${search}` : ""}`);
-    drawPills();
-    draw();
-  });
-
   input.addEventListener("input", () => {
     state.q = input.value.trim();
+    history.replaceState(null, "", playlistSubHref(page, state));
     draw();
   });
 
-  drawPills();
   draw();
 }
 
@@ -209,12 +329,18 @@ function renderDetail(view, route, node) {
 }
 
 export function renderPlaylists(view, route) {
-  const ref = route.segments?.[1];
-  if (ref) {
-    const node = playlistByRef(all(), ref);
-    if (!node) notFound(view);
-    else renderDetail(view, route, node);
+  const [kind, slug] = [route.segments?.[1], route.segments?.[2]];
+  // A category is `all` or an axis with a slug. `#/playlists/mood` with no slug
+  // is the hub, and any other ref is a playlist id.
+  if (kind === "all" || (kind && slug && isPlaylistHubSection(kind))) {
+    renderSubPage(view, route);
     return;
   }
-  renderHub(view, route);
+  if (!kind || isPlaylistHubSection(kind)) {
+    renderHub(view, route);
+    return;
+  }
+  const node = playlistByRef(all(), kind);
+  if (!node) notFound(view);
+  else renderDetail(view, route, node);
 }

@@ -71,6 +71,152 @@ export function moodCount(nodes, mood) {
   return playlistOf(nodes).filter((node) => moodTagsOf(node).some((tag) => tag.toLowerCase() === mood.toLowerCase())).length;
 }
 
+// ── the hub's categories ──────────────────────────────────────────────────
+// One section per axis, each a grid of cards that links to
+// `#/playlists/<path>/<slug>`. Moods lead, because that is what the shelf is
+// browsed by, and they start with `All Playlists` so the whole library is one
+// tap away. Languages, directors and singers keep their biggest cards until
+// "Show all" is pressed.
+export const PLAYLIST_HUB_SECTIONS = [
+  { key: "mood", path: "mood", label: "Moods & Vibes", layout: "featured", cap: Infinity },
+  { key: "language", path: "language", label: "Languages", layout: "medium", cap: 8 },
+  { key: "director", path: "director", label: "Music Directors", layout: "compact", cap: 8 },
+  { key: "singer", path: "singer", label: "Singers", layout: "compact", cap: 8 },
+];
+
+// Metadata that holds several names is typed as one comma-separated line in the
+// editor and stored as an array by the importer, so read both shapes the same.
+const namesOf = (value) =>
+  [value ?? []]
+    .flat(Infinity)
+    .flatMap((entry) => String(entry ?? "").split(/[,\n]/))
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+
+export const musicDirectorsOf = (node) => namesOf(node?.meta?.musicDirectors);
+export const singersOf = (node) => namesOf(node?.meta?.singers);
+
+export function playlistSlug(value) {
+  return String(value ?? "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+export function isPlaylistHubSection(kind) {
+  return PLAYLIST_HUB_SECTIONS.some((section) => section.key === kind);
+}
+
+const axisValues = {
+  mood: (node) => moodTagsOf(node),
+  language: (node) => namesOf(node?.meta?.language),
+  director: (node) => musicDirectorsOf(node),
+  singer: (node) => singersOf(node),
+};
+
+function counted(nodes, read) {
+  const counts = new Map();
+  for (const node of nodes) {
+    for (const value of new Set(read(node))) counts.set(value, (counts.get(value) ?? 0) + 1);
+  }
+  return counts;
+}
+
+// Known moods keep the order the library defines them in, so the card row does
+// not shuffle as counts change; anything the reader typed themselves follows.
+const moodRank = (mood) => {
+  const index = PLAYLIST_MOODS.findIndex((known) => known.toLowerCase() === mood.toLowerCase());
+  return index === -1 ? PLAYLIST_MOODS.length : index;
+};
+
+// Every card carries the value it filters by, a slug for the URL and a count of
+// the whole shelf — counts never move while a search is running on a sub-page.
+export function hubCards(nodes, kind) {
+  const shelf = playlistOf(nodes);
+
+  if (kind === "mood") {
+    const cards = [{ name: "All Playlists", value: "", slug: "all", count: shelf.length }];
+    const moods = [...counted(shelf, axisValues.mood).entries()].sort(
+      (a, b) => moodRank(a[0]) - moodRank(b[0]) || b[1] - a[1] || a[0].localeCompare(b[0]),
+    );
+    for (const [name, count] of moods) {
+      cards.push({ name, value: name, slug: playlistSlug(name), count });
+    }
+    return cards;
+  }
+
+  const read = axisValues[kind];
+  if (!read) return [];
+  return [...counted(shelf, read).entries()]
+    .map(([name, count]) => ({ name, value: name, slug: playlistSlug(name), count }))
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+}
+
+// Up to three covers from the playlists behind a card, newest first, for the
+// collage. A playlist with no artwork is fine: the card falls back to a gradient.
+export function hubCardArt(nodes, kind, card, limit = 3) {
+  const shelf = playlistOf(nodes)
+    .filter((node) => matchesPlaylistAxis(node, kind, card?.value ?? ""))
+    .sort((a, b) => new Date(b.updatedAt ?? 0).getTime() - new Date(a.updatedAt ?? 0).getTime());
+  const seen = new Set();
+  const art = [];
+  for (const node of shelf) {
+    const thumb = String(node.meta?.thumb ?? "").trim();
+    if (!thumb || seen.has(thumb)) continue;
+    seen.add(thumb);
+    art.push(thumb);
+    if (art.length >= limit) break;
+  }
+  return art;
+}
+
+// What the hub draws, per axis: the cards with their artwork, how many there are
+// in total, and whether a "Show all" button is needed.
+export function hubSections(nodes, { expanded = {} } = {}) {
+  return PLAYLIST_HUB_SECTIONS.map((section) => {
+    const list = hubCards(nodes, section.key).map((card) => ({
+      ...card,
+      art: hubCardArt(nodes, section.key, card),
+    }));
+    const total = list.length;
+    const showAll = Boolean(expanded[section.key]);
+    const cards = Number.isFinite(section.cap) && !showAll ? list.slice(0, section.cap) : list;
+    return { ...section, cards, total, expandable: total > cards.length, expanded: showAll };
+  });
+}
+
+// A sub-page is the card the URL names, resolved against the live shelf, so a
+// renamed or emptied category lands on a plain not-found page, not a crash.
+export function playlistSubPage(nodes, kind, slug) {
+  const shelf = playlistOf(nodes);
+  if (kind === "all") {
+    return shelf.length
+      ? { kind: "mood", path: "all", slug: "all", name: "All Playlists", value: "", count: shelf.length }
+      : null;
+  }
+  if (!isPlaylistHubSection(kind) || !slug) return null;
+  const card = hubCards(nodes, kind).find((entry) => entry.slug === slug);
+  if (!card) return null;
+  const section = PLAYLIST_HUB_SECTIONS.find((entry) => entry.key === kind);
+  return { kind, path: section?.path ?? kind, slug, name: card.name, value: card.value, count: card.count };
+}
+
+export function matchesPlaylistAxis(node, kind, value) {
+  if (!kind || !value) return true;
+  const read = axisValues[kind];
+  if (!read) return false;
+  return read(node).some((entry) => entry.toLowerCase() === String(value).toLowerCase());
+}
+
+export function playlistSubHref(page, state = {}) {
+  if (!page) return "#/playlists";
+  const params = new URLSearchParams();
+  if (state.q) params.set("q", state.q);
+  const search = params.toString();
+  const base = page.path === "all" ? "#/playlists/all" : `#/playlists/${page.path}/${page.slug}`;
+  return `${base}${search ? `?${search}` : ""}`;
+}
+
 // ── search ─────────────────────────────────────────────────────────────────
 export function playlistHaystack(node) {
   const meta = node?.meta ?? {};
@@ -81,6 +227,8 @@ export function playlistHaystack(node) {
     meta.notes,
     ...moodTagsOf(node),
     ...listOf(node?.tags),
+    ...musicDirectorsOf(node),
+    ...singersOf(node),
   ]
     .filter(Boolean)
     .join(" ")
@@ -103,9 +251,11 @@ export function inMood(node, mood) {
 }
 
 // The hub list: the mood pill, then the page's own search, favorites first.
-export function hubPlaylists(nodes, { mood = "", q = "" } = {}) {
+export function hubPlaylists(nodes, { mood = "", q = "", axis = "", value = "" } = {}) {
   return playlistOf(nodes)
-    .filter((node) => inMood(node, mood) && matchesPlaylistSearch(node, q))
+    .filter(
+      (node) => inMood(node, mood) && matchesPlaylistAxis(node, axis, value) && matchesPlaylistSearch(node, q),
+    )
     .sort((a, b) => {
       const aFav = moodTagsOf(a).some((tag) => tag.toLowerCase() === "favorites") ? 1 : 0;
       const bFav = moodTagsOf(b).some((tag) => tag.toLowerCase() === "favorites") ? 1 : 0;
