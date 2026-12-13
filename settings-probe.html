@@ -74,7 +74,7 @@
         ["Notes/Garden ideas 44444444444444444444444444444444.md", enc("# Garden ideas\n\nCreated time: December 2, 2026 10:00 AM\nNotebook: Garden Log\nTopic: Soil\n\n[[Build Garden]]\n")],
       ]);
 
-      const { buildImportPlan, summarise, applyImport, duplicateProjectNotes } = await import("./js/notion-import.js");
+      const { breakdownText, buildImportPlan, summarise, applyImport, duplicateProjectNotes } = await import("./js/notion-import.js");
       const { esc } = await import("./js/util.js");
 
       const plan = buildImportPlan({ files, existing: nodes });
@@ -110,6 +110,10 @@
                  <button class="btn btn-quiet btn-sm" type="button" id="notion-dedupe">Remove duplicate project notes (${dupes.length})</button>`
               : `<p class="hint">No duplicate project notes.</p>`
           }
+          <details id="notion-breakdown" open>
+            <summary>Inspect detected CSVs &amp; folders</summary>
+            <div class="notion-report" id="notion-report">${esc(breakdownText(plan))}</div>
+          </details>
         </div>`;
 
       document.title = `PARA-IMPORT ${summary.links.areasToProjects}/${summary.links.notesToProjects}/${summary.links.notesToAreas} new=${result.created} upd=${result.updated} dupes=${dupes.length}`;
