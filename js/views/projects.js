@@ -1,8 +1,9 @@
 // The PARA backbone: Projects grouped by their Notion status, then the Areas and
 // Resources that hold them. Progress is never stored — every card and the reader
 // ask store.js for a fresh rollup over the tasks linked to that project.
-import { linkedWith, nodesOfType, projectProgress } from "../store.js";
+import { all, linkedWith, nodesOfType, projectProgress } from "../store.js";
 import { NOTE_TYPES, PROJECT_GROUPS } from "../catalog.js";
+import { unlinkedQueue } from "../link-lib.js";
 import { esc, fmtDay } from "../util.js";
 import { emptyState, progressBar } from "../rows.js";
 
@@ -204,9 +205,13 @@ function projectsTab(route) {
         actionAttr: "data-open-capture data-capture-type=\"project\"",
       });
 
+  const triage = unlinkedQueue(all()).length;
   return `<header class="page-head">
       <h1 class="page-title">Projects</h1>
-      <button class="btn btn-primary btn-sm" type="button" data-open-capture data-capture-type="project">New project</button>
+      <div class="page-actions">
+        <a class="btn btn-quiet btn-sm" href="#/triage">Link Triage${triage ? ` · ${triage}` : ""}</a>
+        <button class="btn btn-primary btn-sm" type="button" data-open-capture data-capture-type="project">New project</button>
+      </div>
     </header>
     ${filters}
     ${body}

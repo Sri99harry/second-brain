@@ -40,7 +40,7 @@ function statusText() {
 
 function linkLines(plan) {
   const summary = summarise(plan);
-  return [
+  const lines = [
     `Areas linked to Projects: ${summary.links.areasToProjects}`,
     `Notes linked to Projects: ${summary.links.notesToProjects}`,
     `Notes linked to Areas: ${summary.links.notesToAreas}`,
@@ -48,6 +48,8 @@ function linkLines(plan) {
     `Notes linked to Notebooks: ${summary.links.notesToNotebooks}`,
     `Notes linked to Topics: ${summary.links.notesToTopics}`,
   ];
+  if (plan.counts?.folderLinks) lines.push(`Filed by folder: ${plan.counts.folderLinks}`);
+  return lines;
 }
 
 // A `Key: Value` line the importer does not know stays in the page's prose; it is

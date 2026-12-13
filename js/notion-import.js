@@ -1095,6 +1095,7 @@ export function buildImportPlan({ files, existing = [], skipMedia = false }) {
       meta: { notionId },
       previous: prior,
       relations,
+      sourcePath: path,
     });
     bump("note");
     importedPerFolder.set(top, (importedPerFolder.get(top) ?? 0) + 1);
@@ -1142,6 +1143,125 @@ function isEmptyStub(title, text) {
   if (!/^untitled$/i.test(String(title).trim())) return false;
   return cleanBody(text, "").trim() === "";
 }
+
+// ── folder linking ──────────────────────────────────────────────────────────
+
+// Folder names that only say what kind of container Notion uses, never which
+// one: a page under `Export-…/Projects/Database/Build Garden <id>/` is filed by
+// "Build Garden", and the rest of the chain is noise.
+const GENERIC_FOLDERS = new Set([
+  "database", "databases", "note", "notes", "project", "projects", "area", "areas",
+  "notebook", "notebooks", "topic", "topics", "resource", "resources", "task", "tasks",
+  "untitled", "inbox", "me vs me",
+]);
+
+const FOLDER_PARENT_TYPES = ["area", "project", "notebook", "topic", "note"];
+const FOLDER_CHILD_TYPES = ["thought", "note", "research", "resource", "project", "notebook", "topic"];
+
+// The folders a page sits in, nearest first, cleaned: Notion's 32-char id and
+// the export's own root are dropped, and generic containers are skipped.
+// `Projects/Build Garden <id>/Seed list <id>.md` yields ["Build Garden"].
+export function folderAncestors(path) {
+  const parts = String(path ?? "").split("/");
+  parts.pop();
+  const names = [];
+  for (let i = parts.length - 1; i >= 0; i -= 1) {
+    const name = stripNotionId(parts[i]);
+    if (!name) continue;
+    if (/^export(\b|[-–\s])/i.test(name) || /^me vs me$/i.test(name)) continue;
+    if (GENERIC_FOLDERS.has(name.toLowerCase())) continue;
+    names.push(name);
+  }
+  return names;
+}
+
+// A folder name is matched to at most one node of each type; two nodes sharing
+// the title mean a guess, and a guess files the page under the wrong project.
+function folderIndex(nodes) {
+  const index = new Map(FOLDER_PARENT_TYPES.map((type) => [type, new Map()]));
+  const identity = (node, type) => node.id ?? node.meta?.notionId ?? `${type}:${columnKey(node.title)}`;
+  for (const node of nodes) {
+    if (!node?.title || !index.has(node.type)) continue;
+    const relaxed = relaxedKey(node.title);
+    if (!relaxed) continue;
+    const byTitle = index.get(node.type);
+    const list = byTitle.get(relaxed) ?? [];
+    const key = identity(node, node.type);
+    // The same page can arrive twice (plan row + stored page); two different
+    // pages that share a title stay two, and that is an ambiguity.
+    if (!list.some((other) => identity(other, node.type) === key)) list.push(node);
+    byTitle.set(relaxed, list);
+  }
+  return index;
+}
+
+function folderParents(index, name) {
+  const relaxed = relaxedKey(name);
+  if (!relaxed) return [];
+  const found = [];
+  for (const type of FOLDER_PARENT_TYPES) {
+    const matches = index.get(type)?.get(relaxed);
+    if (matches && matches.length === 1) found.push([type, matches[0]]);
+  }
+  // One folder name can be both a note and a container; the container is what
+  // the page was filed under, so the note is not linked as well.
+  return found.some(([type]) => type !== "note") ? found.filter(([type]) => type !== "note") : found;
+}
+
+function alreadyRelated(child, parent) {
+  const key = columnKey(parent.title);
+  const named = (list) => list.some((entry) => columnKey(typeof entry === "string" ? entry : entry?.title) === key);
+  if (named(child.relations ?? [])) return true;
+  if (linkTitles(child.content).some((title) => columnKey(title) === key)) return true;
+  return linkTitles(child.previous?.content).some((title) => columnKey(title) === key);
+}
+
+function projectHasArea(child) {
+  return (child.relations ?? []).some((entry) => typeof entry === "object" && entry.field === "area");
+}
+
+// The edges the export never writes: a page filed under a project's, area's,
+// notebook's, topic's or parent note's folder belongs to that node. Nearest
+// ancestor wins per type, at most one edge per type, never the page itself, and
+// nothing a CSV relation or the row-folder owner already links. A project takes
+// one area at most, and none when it already names an area (one project, one area).
+export function folderLinkEdges(nodes, existing = []) {
+  const index = folderIndex([...nodes, ...existing]);
+  const areaIndex = index.get("area");
+  const areaNodes = areaIndex ? [...areaIndex.values()].flat() : [];
+  const edges = [];
+  const seen = new Set();
+  for (const child of nodes) {
+    if (!child?.sourcePath || !FOLDER_CHILD_TYPES.includes(child.type)) continue;
+    const childKey = columnKey(child.title);
+    const used = new Set();
+    for (const name of folderAncestors(child.sourcePath)) {
+      const nameKey = columnKey(name);
+      if (!nameKey || nameKey === childKey) continue;
+      for (const [type, parent] of folderParents(index, name)) {
+        if (used.has(type)) continue;
+        if (parent === child || columnKey(parent.title) === childKey) continue;
+        if (type === "area" && child.type === "project") {
+          if (projectHasArea(child) || areaNodes.some((area) => alreadyRelated(child, area))) {
+            used.add("area");
+            continue;
+          }
+        }
+        if (alreadyRelated(child, parent)) {
+          used.add(type);
+          continue;
+        }
+        used.add(type);
+        const id = `${childKey}→${type}:${columnKey(parent.title)}`;
+        if (seen.has(id)) continue;
+        seen.add(id);
+        edges.push({ child, parent, type });
+      }
+    }
+  }
+  return edges;
+}
+
 
 // The id inside a title or a URL cell: Notion writes relation cells as
 // "Title (https://www.notion.so/Title-<id>)", so the id can end at a bracket.
@@ -1328,6 +1448,9 @@ function recordToNode(cells, { title, page, kind }) {
     content: cleanBody(source, name),
     meta: compact(meta),
     relations: dedupeRelations(relations),
+    // Planning only: where the page sat in the export, for folder linking. Never
+    // written to the node (applyImport copies named fields only).
+    sourcePath: page?.path ?? "",
     unrecognised: properties.unknown,
   };
 }
@@ -1420,6 +1543,22 @@ function linkRelations(plan, existing = []) {
       if (entry.notionId) byId.set(entry.notionId.toLowerCase(), title);
     }
   }
+
+  // Folder path is an edge Notion never writes as a column: a lecture note under
+  // `Projects/Build Garden <id>/` gets its [[Build Garden]] link here, before the
+  // backlink pass so the project sees it too.
+  const folderEdges = folderLinkEdges(plan.nodes, existing);
+  const planNodes = new Set(plan.nodes);
+  for (const { child, parent } of folderEdges) {
+    appendLink(child, parent.title);
+    if (!planNodes.has(parent)) continue;
+    if (!backlinks.has(parent)) backlinks.set(parent, new Set());
+    backlinks.get(parent).add(child.title);
+  }
+  if (folderEdges.length) plan.counts.folderLinks = folderEdges.length;
+  // The path was planning input only; the plan carries content and meta, not
+  // where the zip happened to put the file.
+  for (const node of plan.nodes) if ("sourcePath" in node) delete node.sourcePath;
 
   for (const node of plan.nodes) {
     const entries = [...(node.relations ?? [])];
@@ -1602,6 +1741,9 @@ export function breakdownText(plan) {
     if (folder.typed) lines.push(`    ${folder.typed} page(s) imported with their database's type (no row on the sheet)`);
     if (folder.mediaPages) lines.push(`    ${folder.mediaPages} film/book page(s) left out (Skip Movies & Books)`);
     if (folder.unclaimed?.length) lines.push(`    unclaimed: ${folder.unclaimed.join(", ")}`);
+  }
+  if (plan.counts.folderLinks) {
+    lines.push("", `FILED BY FOLDER: ${plan.counts.folderLinks} link(s) from the page's folder path`);
   }
   if (plan.unrecognised?.length) {
     lines.push("", "PROPERTY LINES NOT RECOGNISED (kept as prose)");

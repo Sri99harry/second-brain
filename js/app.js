@@ -18,6 +18,7 @@ import { renderSearch } from "./views/search.js";
 import { renderProjects } from "./views/projects.js";
 import { renderTags } from "./views/tags.js";
 import { renderNode } from "./views/node.js";
+import { renderTriage } from "./views/triage.js";
 import { renderShelves } from "./views/shelves.js";
 import { renderPlaylists } from "./views/playlists.js";
 import { renderCinema } from "./views/cinema.js";
@@ -155,6 +156,7 @@ const routes = {
   shelves: renderShelves,
   tags: renderTags,
   node: renderNode,
+  triage: renderTriage,
   settings: renderSettings,
 };
 
@@ -168,6 +170,7 @@ const titles = {
   shelves: "Playlists — Second Brain",
   tags: "Tags — Second Brain",
   node: "Node — Second Brain",
+  triage: "Link Triage — Second Brain",
   settings: "Settings — Second Brain",
 };
 
@@ -179,7 +182,7 @@ function render() {
     location.replace("#/home");
     return;
   }
-  setActive(route.name);
+  setActive(route.name === "triage" ? "projects" : route.name);
   // Cinema and Books are the two shelves that need the full width; every other
   // view keeps the reading column.
   view.classList.toggle(

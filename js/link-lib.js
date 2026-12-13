@@ -2,6 +2,7 @@
 // of content updates behind "Link N selected". No storage or view imports, so
 // the Node harness can run it in plain Node like cinema-lib.js.
 import { NOTE_TYPES } from "./catalog.js";
+import { TYPE_LABEL } from "./parser.js";
 import { dropRelation, linkedWithIn, setRelation } from "./para.js";
 import { relaxedKey, titleKey } from "./util.js";
 
@@ -189,4 +190,99 @@ export function bulkLinkUpdates(host, selected, nodes) {
     const node = nodes.find((n) => n.id === update.id) ?? (update.id === host.id ? host : null);
     return node ? (node.content ?? "") !== update.content : false;
   });
+}
+
+// ── Link Triage ─────────────────────────────────────────────────────────────
+
+// What the triage queue is for: written material that can belong somewhere. The
+// containers are destinations, never queue entries; tasks and shelves have their
+// own surfaces.
+export const TRIAGE_TYPES = ["thought", "note", "research", "resource"];
+export const TRIAGE_DESTINATIONS = ["project", "area", "notebook", "topic"];
+
+// Source first: lectures from one online course sit together. Title is plain
+// reading order, Newest the capture order.
+export const TRIAGE_SORTS = [
+  { id: "domain", label: "Domain / Source" },
+  { id: "title", label: "Title A–Z" },
+  { id: "newest", label: "Newest" },
+];
+
+const URL_IN_TEXT = /https?:\/\/[^\s<>()"'`]+/i;
+
+// The site a node points at: its saved URL first, then the first link written in
+// the body. `www.` is dropped so one course reads as one domain.
+export function sourceHost(node) {
+  const meta = node?.meta ?? {};
+  const saved = [meta.url, meta.sourceUrl, meta.link, meta.website].find(
+    (value) => typeof value === "string" && value.trim(),
+  );
+  const found = saved ?? String(node?.content ?? "").match(URL_IN_TEXT)?.[0] ?? "";
+  const clean = String(found).trim().replace(/[.,;:!?]+$/, "");
+  try {
+    return new URL(clean).hostname.replace(/^www\./i, "").toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
+// Notes and resources that touch no project, area, notebook or topic in either
+// direction — the work the queue exists for.
+export function unlinkedQueue(nodes) {
+  const list = Array.isArray(nodes) ? nodes : [];
+  return list.filter((node) => {
+    if (!node?.title || !TRIAGE_TYPES.includes(node.type)) return false;
+    return linkedWithIn(node, list, TRIAGE_DESTINATIONS).length === 0;
+  });
+}
+
+function byTitle(a, b) {
+  return String(a.title).localeCompare(String(b.title), undefined, {
+    numeric: true,
+    sensitivity: "base",
+  });
+}
+
+// Domain / Source groups by hostname first (hosts alphabetical, titles inside a
+// host) and puts source-less notes after them, alphabetically. Title is the plain
+// reading order; Newest is capture order.
+export function triageSort(list, mode = "domain") {
+  const items = [...(list ?? [])];
+  if (mode === "newest") {
+    return items.sort(
+      (a, b) => String(b.createdAt ?? "").localeCompare(String(a.createdAt ?? "")) || byTitle(a, b),
+    );
+  }
+  if (mode === "title") return items.sort(byTitle);
+  return items.sort((a, b) => {
+    const hostA = sourceHost(a);
+    const hostB = sourceHost(b);
+    if (hostA && hostB) return hostA.localeCompare(hostB) || byTitle(a, b);
+    if (hostA) return -1;
+    if (hostB) return 1;
+    return byTitle(a, b);
+  });
+}
+
+export function triageMatch(list, { query = "" } = {}) {
+  const needle = String(query ?? "").trim().toLowerCase();
+  if (!needle) return [...(list ?? [])];
+  return (list ?? []).filter((node) =>
+    `${node.title ?? ""}\n${node.content ?? ""}`.toLowerCase().includes(needle),
+  );
+}
+
+// Destinations for the picker, grouped by type and alphabetised inside a group.
+export function triageGroups(nodes) {
+  return TRIAGE_DESTINATIONS.map((type) => ({
+    type,
+    label: `${TYPE_LABEL[type] ?? type}s`,
+    items: (nodes ?? []).filter((node) => node.type === type).sort(byTitle),
+  })).filter((group) => group.items.length);
+}
+
+// One shared batch writer: the host gains [[Item]] for every selection and each
+// item gains [[Host]] back, with an area replacing a project's previous area.
+export function triageAssign(host, selected, nodes) {
+  return bulkLinkUpdates(host, selected, nodes);
 }

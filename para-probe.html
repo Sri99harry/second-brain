@@ -24,7 +24,8 @@
     </style>
   </head>
   <body>
-    <p class="probe-banner">Test fixture · 2 areas, 4 projects, notes · your own shelf is put back when you leave this page</p>
+    <p class="probe-banner">Test fixture · 2 areas, projects, notes and a 15-item triage queue · your own shelf is put back when you leave this page</p>
+    <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
     <main class="app"><div class="view view-wide" id="view"></div></main>
     <script type="module">
       const NODES_KEY = "sb:v1:nodes";
@@ -94,21 +95,29 @@
         node("l5", "3.1 King Lear", "note", "Lecture five.", {}, 3),
         node("l6", "3.2 The Tempest", "note", "Lecture six.", {}, 3),
         node("d1", "Psychology lecture 4", "note", "Hindu philosophy opens the lecture, then memory.", {}, 3),
+        node("l7", "1.3 Shakespeare's Sonnets", "note", "Sonnets in sequence.\n\nhttps://oyc.yale.edu/english/ENGL-300/lecture-3", {}, 3),
+        node("l8", "2.3 Hamlet on Film", "note", "Branagh and Zeffirelli.\n\nhttps://oyc.yale.edu/english/ENGL-300/lecture-8", {}, 3),
+        node("x1", "Intro to CS", "resource", "", { url: "https://www.edx.org/course/cs50" }, 3),
+        node("n4", "Unfiled thought", "note", "A loose idea with no source of its own.", {}, 4),
+        node("n5", "Sonnets reading notes", "note", "The first seventeen sonnets press a young man to marry and breed, arguing that beauty must be preserved in children because time and death erode everything. From sonnet eighteen the sequence turns to the poet's own love, and the beloved becomes the thing that outlasts winter, monuments and the carved stone of tombs. The later sonnets darken: betrayal, a rival poet, and the famous sonnet one hundred and twenty-nine on lust. Read each one twice — the argument is in the turn at line nine.", {}, 3),
       ];
       localStorage.setItem(NODES_KEY, JSON.stringify(nodes));
       localStorage.setItem(SEEDED_KEY, "1");
       window.addEventListener("beforeunload", restore);
 
-      const { boot } = await import("./js/store.js");
+      const { boot, subscribe } = await import("./js/store.js");
       const { parseRoute } = await import("./js/router.js");
       const { renderProjects } = await import("./js/views/projects.js");
       const { renderNode } = await import("./js/views/node.js");
+      const { renderTriage } = await import("./js/views/triage.js");
       boot();
+      subscribe(() => window.dispatchEvent(new Event("sb:redraw")));
 
       const view = document.getElementById("view");
       const draw = () => {
         const route = parseRoute();
         if (route.name === "node") renderNode(view, route);
+        else if (route.name === "triage") renderTriage(view, route);
         else renderProjects(view, route);
         window.scrollTo({ top: 0, behavior: "instant" });
         view.scrollTo({ top: 0, behavior: "instant" });
@@ -123,10 +132,19 @@
       document.body.prepend(probeStatus);
       const reportProbe = () => {
         const layers = document.querySelectorAll(".sheet-layer").length;
-        probeStatus.textContent = `PROBE layers=${layers} overflow=${document.body.style.overflow || "none"}`;
+        const sort = document.querySelector("[data-triage-sort]");
+        const first = document.querySelector(".triage-card .triage-title");
+        const count = document.querySelector("[data-triage-count]");
+        probeStatus.textContent = `PROBE layers=${layers} overflow=${document.body.style.overflow || "none"} TRIAGE sort=${
+          sort?.value ?? "-"
+        } first=${first?.textContent ?? "-"} count=${count?.textContent ?? "-"}`;
       };
       reportProbe();
       new MutationObserver(reportProbe).observe(document.body, { childList: true, subtree: false });
+      for (const name of ["click", "change", "input"]) {
+        view.addEventListener(name, () => requestAnimationFrame(reportProbe));
+      }
+      window.addEventListener("sb:redraw", () => requestAnimationFrame(reportProbe));
     </script>
   </body>
 </html>
