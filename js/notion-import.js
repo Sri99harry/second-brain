@@ -147,24 +147,100 @@ export function csvRecords(text) {
   return parseSheet(text).records;
 }
 
-// "Related to Area(s)" normalises to "related to area s" — the trailing "s"
-// is the optional plural, so a second lookup without it still finds the alias.
+// Notion renames relation properties per workspace and appends `1`, `2`… to a
+// duplicate name: one edge arrives as "Areas", "Areas 1", "Add Areas",
+// "Related to Areas" or "Groups (mythology)". Every spelling is reduced to its
+// bare name before the lookup, so all of them reach the same field.
+const RELATION_PREFIXES = ["add to ", "add ", "related to ", "linked to ", "linked ", "belongs to ", "belongs ", "parent "];
+
+// Every normalised spelling of a header, most specific first.
+function aliasCandidates(name) {
+  const out = [columnKey(name)];
+  const push = (key) => {
+    if (key && !out.includes(key)) out.push(key);
+  };
+  push(out[0].replace(/\s+\d{1,2}$/, "")); // "areas 1" → "areas"
+  for (const prefix of RELATION_PREFIXES) {
+    for (const key of [...out]) if (key.startsWith(prefix)) push(key.slice(prefix.length));
+  }
+  // "Related to Area(s)" normalises to "related to area s" — the trailing "s"
+  // is the optional plural, so a second lookup without it still finds the alias.
+  for (const key of [...out]) push(key.replace(/ s$/, ""));
+  return out;
+}
+
 function columnAlias(name) {
-  const key = columnKey(name);
-  return COLUMNS[key] ?? COLUMNS[key.replace(/ s$/, "")] ?? key;
+  for (const key of aliasCandidates(name)) {
+    if (COLUMNS[key]) return COLUMNS[key];
+  }
+  // Unmapped: the most stripped spelling stays the record key, so "Add Groups
+  // (mythology)" and "Groups (mythology)" read as one column.
+  const candidates = aliasCandidates(name);
+  return candidates[candidates.length - 1];
+}
+
+// A relation-shaped name with no entry in COLUMNS links by title anyway: the
+// known target words pick the field, anything else ("Groups (mythology)") stays
+// an untyped relation, resolved by id first.
+const RELATION_NOUNS = [
+  ["area", "area"],
+  ["project", "project"],
+  ["note", "note"],
+  ["task", "task"],
+  ["resource", "resource"],
+  ["notebook", "notebook"],
+  ["topic", "topic"],
+];
+
+function relationFieldOf(key) {
+  const text = String(key ?? "").trim();
+  if (!text) return null;
+  if (!(RELATION_KEY.test(text) || /^add\b/.test(text))) return null;
+  for (const [noun, field] of RELATION_NOUNS) {
+    if (new RegExp(`\\b${noun}s?\\b`).test(text)) return field;
+  }
+  return "";
 }
 
 // The raw header row is kept alongside the mapped keys: database detection
 // reads the workspace's own property names ("Name Of The Picture", "First Read").
 export function parseSheet(text) {
   const [header, ...rows] = parseCsv(text);
-  if (!header) return { headers: [], keys: [], records: [] };
+  if (!header) return { headers: [], keys: [], records: [], rows: [] };
   const headers = header.map((name) => String(name ?? "").trim());
   const keys = headers.map(columnAlias);
-  const records = rows.map((cells) =>
-    Object.fromEntries(cells.map((cell, i) => [keys[i] ?? `column${i}`, cell])),
-  );
-  return { headers, keys, records };
+  // Notion exports a duplicate property twice ("Areas", "Areas 1"); both reduce
+  // to one key, so their cells are joined and the relation list unions them.
+  const records = rows.map((cells) => {
+    const record = {};
+    cells.forEach((cell, i) => {
+      const key = keys[i] ?? `column${i}`;
+      const value = String(cell ?? "");
+      if (!value.trim()) {
+        if (!(key in record)) record[key] = value;
+        return;
+      }
+      record[key] = record[key] ? `${record[key]}, ${value}` : value;
+    });
+    return record;
+  });
+  return { headers, keys, records, rows };
+}
+
+// Export Breakdown detail: every header in the sheet, the field it feeds (or
+// "unmapped"), how many cells carry a value, and one sample of them.
+function describeColumns(sheet) {
+  return sheet.headers.map((name, i) => {
+    const key = sheet.keys[i];
+    const values = sheet.rows
+      .map((row) => String(row[i] ?? "").trim())
+      .filter(Boolean);
+    const relation = relationFieldOf(key);
+    let field = "unmapped";
+    if (key === "title" || PROPERTY_FIELDS.has(key) || RELATION_FIELDS.includes(key)) field = key;
+    else if (relation !== null) field = relation ? `relation: ${relation}` : "relation";
+    return { name, field, cells: values.length, sample: values[0] ?? "" };
+  });
 }
 
 function columnKey(name) {
@@ -735,6 +811,24 @@ export function buildImportPlan({ files, existing = [] }) {
   const csvOrder = [...chosen.values()].sort(
     (a, b) => String(a).split("/").length - String(b).split("/").length,
   );
+  // A relation cell anywhere in the export names its target with the page id
+  // ("Garden (https://www.notion.so/Garden-<id>)"), so the id of a row whose own
+  // title drifted is known before its folder is read.
+  const sheets = new Map();
+  const titleIds = new Map();
+  for (const csvPath of chosen.values()) {
+    const sheet = parseSheet(texts.get(csvPath));
+    sheets.set(csvPath, sheet);
+    for (const record of sheet.records) {
+      for (const value of Object.values(record)) {
+        for (const entry of relationEntries(value)) {
+          if (!entry.notionId) continue;
+          const key = relaxedKey(entry.title);
+          if (key && !titleIds.has(key)) titleIds.set(key, String(entry.notionId).toLowerCase());
+        }
+      }
+    }
+  }
   for (const csvPath of csvOrder) {
     const folder = folderOf(csvPath);
     const base = baseOf(csvPath).toLowerCase();
@@ -755,7 +849,7 @@ export function buildImportPlan({ files, existing = [] }) {
       ...rowFolders.flatMap((rowFolder) => under(rowFolder).flatMap((at) => byFolder.get(at) ?? [])),
     ];
 
-    const sheet = parseSheet(texts.get(csvPath));
+    const sheet = sheets.get(csvPath);
     const resolved = resolveDatabase(csvPath.split("/").pop(), sheet.headers);
     if (resolved === null) {
       bump("lookupRows", sheet.records.length);
@@ -764,7 +858,8 @@ export function buildImportPlan({ files, existing = [] }) {
         type: "lookup",
         matchedBy: "name",
         rows: sheet.records.length,
-        headers: sheet.headers.slice(0, 6),
+        headers: sheet.headers,
+        columns: describeColumns(sheet),
       });
       continue;
     }
@@ -776,13 +871,14 @@ export function buildImportPlan({ files, existing = [] }) {
       type: resolved.type,
       matchedBy: resolved.matchedBy,
       rows: sheet.records.length,
-      headers: sheet.headers.slice(0, 6),
+      headers: sheet.headers,
+      columns: describeColumns(sheet),
     });
 
     const pages = pagesByTitle(paths, texts);
     for (const record of sheet.records) {
       const title = cell(record, "title") || "Untitled";
-      const page = takePage(pages, title);
+      const page = takePage(pages, title, titleIds.get(relaxedKey(title)) ?? "");
       if (page) databaseRows.add(page.path);
       const node = recordToNode(record, { title, page, kind: resolved.type });
       if (node.unrecognised?.length) {
@@ -823,17 +919,36 @@ export function buildImportPlan({ files, existing = [] }) {
   // Pages outside any database still belong in the brain, as notes — except the
   // row file of a database (its data is the CSV) and anything in a lookup table.
   const importedPerFolder = new Map();
+  // Every .md file of a folder is accounted for in the breakdown: a row's own
+  // page, a page in a database folder that claimed no row, or a note.
+  const folderDetail = new Map();
+  const detailFor = (top) => {
+    if (!folderDetail.has(top)) folderDetail.set(top, { rowPages: 0, dbPages: 0, unclaimed: [] });
+    return folderDetail.get(top);
+  };
   for (const path of texts.keys()) {
     if (!/\.md$/i.test(path)) continue;
     if (inLookupFolder(path)) continue;
 
+    const top = path.includes("/") ? path.slice(0, path.indexOf("/")) : "";
     const folder = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
-    if (databaseRows.has(path)) continue; // the row's own page: the CSV carries its data
-    if (folder && databaseFolders.has(folder)) continue; // a database folder holds only rows
+    if (databaseRows.has(path)) {
+      detailFor(top).rowPages += 1;
+      continue; // the row's own page: the CSV carries its data
+    }
+    if (folder && databaseFolders.has(folder)) {
+      const detail = detailFor(top);
+      detail.dbPages += 1;
+      detail.unclaimed.push(path.split("/").pop());
+      continue; // a database folder holds only rows
+    }
 
     const ancestors = ancestorsOf(path);
     const insideDatabase = ancestors.find((ancestor) => databaseFolders.has(ancestor));
-    if (insideDatabase === folder) continue; // the row's own file
+    if (insideDatabase === folder) {
+      detailFor(top).rowPages += 1;
+      continue; // the row's own file
+    }
 
     const file = path.split("/").pop();
     const title = stripNotionId(file) || "Untitled";
@@ -870,16 +985,26 @@ export function buildImportPlan({ files, existing = [] }) {
       relations,
     });
     bump("note");
-    const top = path.includes("/") ? path.slice(0, path.indexOf("/")) : "";
     importedPerFolder.set(top, (importedPerFolder.get(top) ?? 0) + 1);
   }
 
   plan.folders = [...topFolders.entries()]
     .sort((a, b) => b[1] - a[1])
-    .map(([folder, md]) => ({ folder: folder || "(zip root)", md, notes: importedPerFolder.get(folder) ?? 0 }));
+    .map(([folder, md]) => {
+      const detail = folderDetail.get(folder) ?? { rowPages: 0, dbPages: 0, unclaimed: [] };
+      return {
+        folder: folder || "(zip root)",
+        md,
+        notes: importedPerFolder.get(folder) ?? 0,
+        rowPages: detail.rowPages,
+        dbPages: detail.dbPages,
+        unclaimed: detail.unclaimed,
+      };
+    });
 
   linkRelations(plan, existing);
   plan.counts.total = plan.nodes.length;
+  plan.existing = existing;
   return plan;
 }
 
@@ -890,21 +1015,57 @@ function ancestorsOf(path) {
   return parts.map((_, index) => parts.slice(0, index + 1).join("/"));
 }
 
+// The id inside a title or a URL cell: Notion writes relation cells as
+// "Title (https://www.notion.so/Title-<id>)", so the id can end at a bracket.
+function idInText(text) {
+  const source = String(text ?? "");
+  const match =
+    source.match(/[0-9a-f]{32}(?![0-9a-f])/i) ||
+    source.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
+  return match ? match[0].replace(/-/g, "").toLowerCase() : "";
+}
+
 function pagesByTitle(paths, texts) {
-  const pages = new Map();
+  const pages = { byKey: new Map(), byRelaxed: new Map(), byId: new Map(), claimed: new Set() };
+  const push = (map, key, entry) => {
+    if (!map.has(key)) map.set(key, []);
+    map.get(key).push(entry);
+  };
   for (const path of paths) {
     const file = path.split("/").pop();
     if (!/\.md$/i.test(file)) continue;
-    const key = columnKey(stripNotionId(file));
-    if (!pages.has(key)) pages.set(key, []);
-    pages.get(key).push({ path, file, text: texts.get(path) });
+    const entry = { path, file, text: texts.get(path) };
+    const title = stripNotionId(file);
+    push(pages.byKey, columnKey(title), entry);
+    push(pages.byRelaxed, relaxedKey(title), entry);
+    const id = notionIdOf(file);
+    if (id && !pages.byId.has(id)) pages.byId.set(id, entry);
   }
   return pages;
 }
 
-function takePage(pages, title) {
-  const queue = pages.get(columnKey(title));
-  return queue && queue.length ? queue.shift() : null;
+// A row's page is matched by the Notion id in its filename first — that survives
+// an emoji or a renamed word on either side — then by the exact name, then by
+// the relaxed one. A page is handed out once.
+function takePage(pages, title, idHint = "") {
+  const take = (entry) => {
+    if (!entry || pages.claimed.has(entry.path)) return null;
+    pages.claimed.add(entry.path);
+    return entry;
+  };
+  for (const id of [idInText(title), String(idHint ?? "").toLowerCase()]) {
+    if (!id) continue;
+    const entry = take(pages.byId.get(id));
+    if (entry) return entry;
+  }
+  const shift = (queue) => {
+    while (queue && queue.length) {
+      const entry = take(queue.shift());
+      if (entry) return entry;
+    }
+    return null;
+  };
+  return shift(pages.byKey.get(columnKey(title))) ?? shift(pages.byRelaxed.get(relaxedKey(title)));
 }
 
 function recordToNode(cells, { title, page, kind }) {
@@ -920,6 +1081,16 @@ function recordToNode(cells, { title, page, kind }) {
     if (!cell(record, key)) record[key] = value;
   }
   const relations = properties.relations.map((entry) => ({ ...entry }));
+  // Every column is read, not a fixed list: a relation column Notion named after
+  // the other database ("Add Projects", "Groups (mythology)") carries the same
+  // edges as one called "Projects", and duplicate columns were joined above.
+  for (const [key, value] of Object.entries(record)) {
+    const field = RELATION_FIELDS.includes(key) ? key : relationFieldOf(key);
+    if (field === null) continue;
+    for (const entry of relationEntries(value)) {
+      relations.push({ ...entry, field });
+    }
+  }
 
   if (kind === "cinema") {
     const types = list(cell(record, "types"));
@@ -992,11 +1163,6 @@ function recordToNode(cells, { title, page, kind }) {
   if (cell(record, "favorite")) meta.favorite = bool(cell(record, "favorite"));
   if (type === "project" && !PROJECT_STATUS.includes(meta.status)) meta.status = "Inbox";
 
-  for (const field of RELATION_FIELDS) {
-    for (const entry of relationEntries(cell(record, field))) {
-      relations.push({ ...entry, field });
-    }
-  }
   return {
     type,
     title: name,
@@ -1201,7 +1367,39 @@ export function duplicateProjectNotes(nodes) {
   });
 }
 
-export function summarise(plan) {
+// Plain text on purpose: it is meant to be copied out of the page and pasted
+// back, so it names every CSV, how it was recognised and what it contains.
+export function breakdownText(plan) {
+  const lines = ["EXPORT BREAKDOWN", `CSVs found: ${plan.sources.length}`];
+  for (const source of plan.sources) {
+    const via = source.type === "lookup" ? "" : ` (${source.matchedBy})`;
+    lines.push(`  ${source.path}`);
+    lines.push(`    → ${source.type}${via} · ${source.rows} rows · ${source.headers.join(" | ") || "no headers"}`);
+    // Every column, not the first six: a duplicate relation column ("Projects 1")
+    // sits where Notion puts it, often past the sixth.
+    for (const column of source.columns ?? []) {
+      const sample = column.sample ? ` — e.g. “${column.sample}”` : "";
+      lines.push(`      ${column.name} → ${column.field} · ${column.cells} filled${sample}`);
+    }
+  }
+  lines.push("", "TOP-LEVEL FOLDERS (markdown files)");
+  for (const folder of plan.folders) {
+    lines.push(
+      `  ${folder.folder} → ${folder.md} .md: ${folder.rowPages} row pages, ${folder.dbPages} unclaimed in a database folder, ${folder.notes} imported as notes`,
+    );
+    if (folder.unclaimed?.length) lines.push(`    unclaimed: ${folder.unclaimed.join(", ")}`);
+  }
+  if (plan.unrecognised?.length) {
+    lines.push("", "PROPERTY LINES NOT RECOGNISED (kept as prose)");
+    for (const entry of plan.unrecognised) {
+      lines.push(`  ${entry.path}`);
+      lines.push(`    ${entry.keys.join(", ")}`);
+    }
+  }
+  return lines.join("\n");
+}
+
+export function summarise(plan, existing = plan.existing ?? []) {
   const order = ["area", "notebook", "topic", "project", "task", "note", "resource", "cinema", "book"];
   const labels = {
     area: "areas",
@@ -1228,6 +1426,14 @@ export function summarise(plan) {
 
   const byTitle = new Map();
   for (const node of plan.nodes) byTitle.set(columnKey(node.title), node);
+  // A link that lands on a page already in the store is an edge too: on a
+  // re-import the other side of the relation is often not in the plan at all.
+  const inStore = new Map();
+  for (const node of existing) {
+    if (!node?.type || !node?.title) continue;
+    const key = columnKey(node.title);
+    if (!inStore.has(key)) inStore.set(key, node);
+  }
   const edges = {
     "area+project": new Set(),
     "note+project": new Set(),
@@ -1239,8 +1445,10 @@ export function summarise(plan) {
   };
   for (const node of plan.nodes) {
     for (const title of linkTitles(node.content)) {
-      const other = byTitle.get(columnKey(title));
+      const key = columnKey(title);
+      const other = byTitle.get(key) ?? inStore.get(key);
       if (!other || other === node) continue;
+      if (other.meta?.notionId && other.meta.notionId === node.meta?.notionId) continue;
       const pair = [node, other]
         .map((side) => `${side.type}:${columnKey(side.title)}`)
         .sort()

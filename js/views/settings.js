@@ -1,5 +1,5 @@
 import { all, clearAll, exportData, getSettings, importData, remove, save, setSettings, stats, storageStatus } from "../store.js";
-import { applyImport, buildImportPlan, duplicateProjectNotes, summarise, unzip } from "../notion-import.js";
+import { applyImport, breakdownText, buildImportPlan, duplicateProjectNotes, summarise, unzip } from "../notion-import.js";
 import { fillCardHtml, wireFillCard } from "./tmdb-fill.js";
 import { bookFillCardHtml, wireBookFillCard } from "./books-fill.js";
 import { hasFirebaseKey } from "../firebase-config.js";
@@ -436,29 +436,6 @@ window.addEventListener("sb:sync", () => {
   pill.dataset.state = state;
   pill.textContent = SYNC_LABEL[state] ?? "Not syncing";
 });
-
-// Plain text on purpose: it is meant to be copied out of the page and pasted
-// back, so it names every CSV, how it was recognised and what it contains.
-function breakdownText(plan) {
-  const lines = ["EXPORT BREAKDOWN", `CSVs found: ${plan.sources.length}`];
-  for (const source of plan.sources) {
-    const via = source.type === "lookup" ? "" : ` (${source.matchedBy})`;
-    lines.push(`  ${source.path}`);
-    lines.push(`    → ${source.type}${via} · ${source.rows} rows · ${source.headers.join(" | ") || "no headers"}`);
-  }
-  lines.push("", "TOP-LEVEL FOLDERS (markdown files)");
-  for (const folder of plan.folders) {
-    lines.push(`  ${folder.folder} → ${folder.md} .md, ${folder.notes} imported as notes`);
-  }
-  if (plan.unrecognised?.length) {
-    lines.push("", "PROPERTY LINES NOT RECOGNISED (kept as prose)");
-    for (const entry of plan.unrecognised) {
-      lines.push(`  ${entry.path}`);
-      lines.push(`    ${entry.keys.join(", ")}`);
-    }
-  }
-  return lines.join("\n");
-}
 
 // A `Key: Value` line the importer does not know stays in the page's prose; it is
 // listed here so a property that did not arrive is visible instead of silent.
