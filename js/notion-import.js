@@ -479,16 +479,68 @@ export function relationTitles(value) {
 // them for every page, inside a database or not, so they are read for row pages
 // too: a relation the CSV left out still links, and the text never shows as prose.
 const RELATION_FIELDS = ["area", "project", "note", "task", "resource", "notebook", "topic"];
+// Notion writes its own bookkeeping into the same block as the user's
+// properties, alphabetically — `Cover` before `Notebook`, `Created time` before
+// `Topics`. These are stripped from the prose and never warned about.
+const NOTION_META = new Set(
+  [
+    "created time",
+    "created",
+    "last edited time",
+    "last edited",
+    "updated",
+    "edited",
+    "cover",
+    "icon",
+    "files & media",
+    "files and media",
+    "files",
+    "attachments",
+    "links",
+    "public url",
+    "url",
+    "share",
+    "share link",
+    "slug",
+    "published",
+    "type",
+    "archived",
+    "in trash",
+    "inline",
+    "formula",
+    "rollup",
+    "relation",
+    "unique id",
+    "id",
+  ].map((key) => key.replace(/\s+/g, " ").trim()),
+);
 const PROPERTY_FIELDS = new Set(
   Object.values(COLUMNS).filter(
-    (key) => key !== "title" && !["area", "project", "note", "task", "resource"].includes(key),
+    (key) => key !== "title" && key !== "types" && !["area", "project", "note", "task", "resource"].includes(key),
   ),
 );
-const PROPERTY_LINE = /^([A-Za-z][\w &/'’().-]{0,40}?)\s*[:：]\s*(.+)$/;
-const PROPERTY_SCAN_LINES = 24;
+// The value is optional: Notion writes `Cover: ` and `Files & media: ` empty, and
+// those lines must not end the block.
+const PROPERTY_LINE = /^([A-Za-z][\w &/'’().-]{0,40}?)\s*[:：]\s*(.*)$/;
 
-// Reads the leading block only: a blank line, a heading or a line without a
-// `Key:` ends it, so prose that happens to contain a colon is left alone.
+const isMetaKey = (field) => NOTION_META.has(String(field).toLowerCase().replace(/\s+/g, " ").trim());
+
+// A value that carries a link or a list under a relation-shaped name is a
+// relation whatever the exact column is called — that is how
+// `Groups (mythology):` and `Related to …` arrive.
+const RELATION_KEY = /\b(relation|relations|related)\b|\blinked\b|\bgroup(s)?\b|\bbelongs?\b/i;
+
+function looksLikeRelation(key, value) {
+  const raw = String(value ?? "").trim();
+  if (!raw) return false;
+  if (RELATION_KEY.test(String(key))) return true;
+  return /notion\.so|\[\[/.test(raw);
+}
+
+// Reads the leading block only: a blank line, a heading or a line that is not
+// `Key:` ends it, so prose that happens to contain a colon is left alone. No
+// line cap and no early stop on an unknown key: Notion's property order is
+// alphabetical, and the relation lines sit at the bottom of the list.
 function scanProperties(markdown) {
   const lines = String(markdown ?? "").split("\n");
   const relations = [];
@@ -496,26 +548,28 @@ function scanProperties(markdown) {
   const unknown = [];
   const drop = new Set();
   let started = false;
-  let read = 0;
-  for (let i = 0; i < lines.length && read < PROPERTY_SCAN_LINES; i += 1) {
+  for (let i = 0; i < lines.length; i += 1) {
     const text = lines[i].replace(/^[*>\s-]+/, "").trim();
     if (!text || /^#{1,6}\s/.test(text)) {
       if (started) break;
       continue;
     }
-    read += 1;
     const match = text.match(PROPERTY_LINE);
     if (!match) break;
     const field = columnAlias(match[1]);
     const value = match[2].trim();
     started = true;
     drop.add(i);
-    if (RELATION_FIELDS.includes(field)) relations.push({ field, value });
+    if (!value) continue; // `Cover: `, `Files & media: ` — a property, nothing to read
+    if (RELATION_FIELDS.includes(field) || looksLikeRelation(match[1], value)) {
+      relations.push({ field: RELATION_FIELDS.includes(field) ? field : "", value });
+      continue;
+    }
     if (PROPERTY_FIELDS.has(field)) {
       if (props[field] == null) props[field] = value;
       continue;
     }
-    if (!RELATION_FIELDS.includes(field)) unknown.push(match[1].trim());
+    if (!isMetaKey(match[1]) && !isMetaKey(field)) unknown.push(match[1].trim());
   }
   return { relations, props, unknown, drop, lines };
 }
@@ -671,7 +725,17 @@ export function buildImportPlan({ files, existing = [] }) {
   // The folder a row's own page sits in (Notion nests it as <DB>/<Row id>/), and
   // which node owns it, so a note written under a project comes back linked to it.
   const rowFolderOwner = new Map();
-  for (const csvPath of chosen.values()) {
+  // A row page may also sit beside its CSV ("Notes/Title <id>.md") rather than in
+  // a folder of its own; the folder *named after it* is where a nested database
+  // would live, so that key is recorded too.
+  const pageFolderOwner = new Map();
+  const rowsByCsv = new Map();
+  // Shallow databases first: a table nested inside a note's folder needs that
+  // note's row to exist before its rows can link to it.
+  const csvOrder = [...chosen.values()].sort(
+    (a, b) => String(a).split("/").length - String(b).split("/").length,
+  );
+  for (const csvPath of csvOrder) {
     const folder = folderOf(csvPath);
     const base = baseOf(csvPath).toLowerCase();
     const rowFolders = [...allFolders].filter(
@@ -728,9 +792,31 @@ export function buildImportPlan({ files, existing = [] }) {
       const prior = matchExisting(node.meta.notionId, node.type, node.title);
       if (prior) node.id = prior.id;
       node.previous = prior;
-      if (page) rowFolderOwner.set(folderOf(page.path), node);
+      if (page) {
+        rowFolderOwner.set(folderOf(page.path), node);
+        const base = stripNotionId(page.path.split("/").pop());
+        pageFolderOwner.set(`${folderOf(page.path)}/${base}`, node);
+      }
       plan.nodes.push(node);
+      rowsByCsv.set(csvPath, [...(rowsByCsv.get(csvPath) ?? []), node]);
       bump(node.type === "movie" || node.type === "series" ? "cinema" : node.type);
+    }
+  }
+
+  // A database that lives inside a note's own folder is that note's table:
+  // `Notes/Krsna Songs/Songs.csv` rows belong to the note, a parent relation the
+  // export never writes as a column.
+  for (const [csvPath, rows] of rowsByCsv) {
+    const owner = rowFolderOwner.get(folderOf(csvPath)) ?? pageFolderOwner.get(folderOf(csvPath));
+    if (!owner || !["note", "thought", "research"].includes(owner.type)) continue;
+    const ownerId = owner.meta?.notionId ?? "";
+    for (const row of rows) {
+      if (row === owner) continue;
+      const dup = (row.relations ?? []).some(
+        (entry) =>
+          (ownerId && entry.notionId === ownerId) || columnKey(entry.title) === columnKey(owner.title),
+      );
+      if (!dup) row.relations.push({ title: owner.title, notionId: ownerId, field: "note" });
     }
   }
 
@@ -955,6 +1041,16 @@ function linkRelations(plan, existing = []) {
     const key = String(id).toLowerCase();
     if (!byId.has(key)) byId.set(key, node.title);
   }
+  const byRelaxed = new Map();
+  for (const node of plan.nodes) {
+    byRelaxed.set(relaxedKey(node.title), node);
+  }
+  // A title the export spells slightly differently from the stored page still
+  // links: the stored spelling wins, because that is what the store resolves.
+  const storedTitles = new Map();
+  for (const node of existing) {
+    if (node?.title) storedTitles.set(relaxedKey(node.title), node.title);
+  }
   const resolve = (entry) => {
     const title = typeof entry === "string" ? entry : String(entry?.title ?? "");
     const notionId = typeof entry === "string" ? "" : String(entry?.notionId ?? "").toLowerCase();
@@ -963,8 +1059,10 @@ function linkRelations(plan, existing = []) {
       if (target) return { title: target.title, target };
       return { title: byId.get(notionId), target: null };
     }
-    const target = byTitle.get(columnKey(title));
-    return { title: target ? target.title : title, target };
+    const key = relaxedKey(title);
+    const target = byTitle.get(columnKey(title)) ?? byRelaxed.get(key) ?? null;
+    if (target) return { title: target.title, target };
+    return { title: storedTitles.get(key) ?? title, target: null };
   };
   const backlinks = new Map();
 
@@ -1042,14 +1140,29 @@ function linkTitles(content) {
   return titles;
 }
 
+// A re-import over a page an older build stored with Notion's property block
+// still at the top ("Created time: …", "Cover: ", "Notebook: …") removes those
+// lines and the `[Untitled]` view block — nothing else: prose below stays as it
+// is, and the reader sees the count in the import summary.
+export function cleanImportedProse(content) {
+  const text = String(content ?? "");
+  if (!text.trim()) return { content: text, removedLines: 0 };
+  const scan = scanProperties(text);
+  const before = text.split("\n").length;
+  const kept = scan.drop.size ? scan.lines.filter((_, index) => !scan.drop.has(index)).join("\n") : text;
+  const cleaned = stripViewBlocks(kept);
+  return { content: cleaned, removedLines: Math.max(0, before - cleaned.split("\n").length) };
+}
+
 // Re-import over a node the store already holds: the local prose is master, and
 // only the relations the export proves are missing are added. Meta fills empty
 // keys and never overwrites a value the reader edited.
 export function mergeImport(prior, incoming) {
   if (!prior) {
-    return { content: String(incoming.content ?? ""), meta: { ...(incoming.meta ?? {}) }, addedLinks: 0 };
+    return { content: String(incoming.content ?? ""), meta: { ...(incoming.meta ?? {}) }, addedLinks: 0, removedLines: 0 };
   }
-  const content = String(prior.content ?? "");
+  const cleaned = cleanImportedProse(prior.content ?? "");
+  const content = cleaned.content;
   const present = new Set(linkTitles(content).map(relaxedKey));
   let merged = content;
   let addedLinks = 0;
@@ -1069,7 +1182,7 @@ export function mergeImport(prior, incoming) {
     }
     if (meta[key] == null || meta[key] === "") meta[key] = value;
   }
-  return { content: merged, meta, addedLinks };
+  return { content: merged, meta, addedLinks, removedLines: cleaned.removedLines };
 }
 
 // A note whose title is a project's title is the project's own page imported as a
@@ -1162,12 +1275,18 @@ export async function applyImport(plan, { save, onProgress } = {}) {
   let done = 0;
   let created = 0;
   let updated = 0;
+  let cleanedLines = 0;
+  let cleanedNotes = 0;
   for (const node of plan.nodes) {
     const prior = node.previous ?? null;
     if (prior) {
       const merged = mergeImport(prior, node);
       save({ id: prior.id, content: merged.content, meta: merged.meta });
       updated += 1;
+      if (merged.removedLines) {
+        cleanedLines += merged.removedLines;
+        cleanedNotes += 1;
+      }
     } else {
       save({
         id: node.id,
@@ -1183,5 +1302,5 @@ export async function applyImport(plan, { save, onProgress } = {}) {
     if (onProgress) onProgress(done, plan.nodes.length);
     if (done % 25 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
   }
-  return { total: done, created, updated };
+  return { total: done, created, updated, cleanedLines, cleanedNotes };
 }

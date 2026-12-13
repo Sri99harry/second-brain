@@ -296,6 +296,9 @@ export function renderSettings(view) {
           `Notes linked to Notebooks: ${summary.links.notesToNotebooks}`,
           `Notes linked to Topics: ${summary.links.notesToTopics}`,
           `New nodes added: ${result.created} · Existing nodes updated with links: ${result.updated}`,
+          ...(result.cleanedLines
+            ? [`Cleaned ${result.cleanedLines} metadata lines in ${result.cleanedNotes} note${result.cleanedNotes === 1 ? "" : "s"}`]
+            : []),
         ]
       : [
           `Areas linked to Projects: ${summary.links.areasToProjects}`,
