@@ -375,52 +375,104 @@ const list = (value) =>
     .map((item) => item.trim())
     .filter(Boolean);
 
-// A relation cell holds titles, sometimes wrapped as a Notion link
-// ("[Build Garden](Build%20Garden%20aaa….md)") and sometimes as a bare page
-// name with its id ("Seed list bbb….md"). A cell split must not cut a title at a
-// comma inside its link text, so the split walks the string and tracks brackets.
-export function relationTitles(value) {
+// A relation cell holds titles in three shapes: a markdown link
+// ("[Build Garden](Build%20Garden%20aaa….md)"), a bare page name with its id
+// ("Seed list bbb….md") and — the one Notion now writes most — the title with
+// the page URL in parentheses, commas and all:
+//   "1. Introduction to Psychology (https://www.notion.so/1-Introduc…-<32hex>?pvs=21)"
+// The URL carries the page id, so the entry keeps it: an id survives a title the
+// reader later renames, which a title match does not. Only gaps between links
+// are split on `,` `;` `·`, so a comma inside the title in front of a link stays.
+const RELATION_ENTRY =
+  /\[([^\]\n]+)\]\(\s*([^)\s]+)\s*\)|([^[(]*?)\s*\(\s*(https?:\/\/(?:www\.)?notion\.so\/[^)\s]*)\s*\)/g;
+const LINK_SEPARATOR = /[,;·\n]/;
+const NOTION_ID_IN_URL = /([0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
+
+function cleanRelationTitle(value) {
+  let text = String(value ?? "")
+    .replace(/^[-*]\s+/, "")
+    .replace(/^[,;·\s]+/, "")
+    .trim();
+  if (!text) return "";
+  try {
+    text = decodeURIComponent(text);
+  } catch {
+    // A stray % is not worth dropping the relation over.
+  }
+  text = text.replace(/\s+/g, " ").trim();
+  if (/\.md$/i.test(text)) text = stripNotionId(text.split("/").pop());
+  return text.replace(/\s+/g, " ").trim();
+}
+
+function notionIdIn(value) {
+  const match = String(value ?? "").match(NOTION_ID_IN_URL);
+  return match ? match[1].replace(/-/g, "").toLowerCase() : "";
+}
+
+export function relationEntries(value) {
   const raw = String(value ?? "");
-  const parts = [];
-  let depth = 0;
-  let buffer = "";
-  for (const char of raw) {
-    if (char === "[" || char === "(") depth += 1;
-    else if (char === "]" || char === ")") depth = Math.max(0, depth - 1);
-    if (depth === 0 && (char === "," || char === ";" || char === "·")) {
-      parts.push(buffer);
-      buffer = "";
+  const entries = [];
+  const seenIds = new Set();
+  const seenTitles = new Set();
+
+  const push = (titleText, url) => {
+    const title = cleanRelationTitle(titleText);
+    if (!title) return;
+    const notionId = notionIdIn(url) || notionIdIn(title.match(/[\w-]+\.md$/i)?.[0] ?? "");
+    if (notionId && seenIds.has(notionId)) return;
+    const key = relaxedKey(title);
+    if (!notionId && seenTitles.has(key)) return;
+    if (notionId) seenIds.add(notionId);
+    seenTitles.add(key);
+    entries.push({ title, notionId });
+  };
+
+  const pushGap = (text) => {
+    for (const part of String(text).split(LINK_SEPARATOR)) {
+      const title = part.trim();
+      if (title) push(title, "");
+    }
+  };
+
+  let last = 0;
+  for (const match of raw.matchAll(RELATION_ENTRY)) {
+    const [whole, linkTitle, linkTarget, bareTitle, bareUrl] = match;
+    // Text before a link is that link's own title; anything after the last link
+    // and before the next one is a plain list, so it splits on separators.
+    if (linkTitle !== undefined) {
+      pushGap(raw.slice(last, match.index));
+      push(linkTitle, linkTarget);
+    } else {
+      push(bareTitle, bareUrl);
+    }
+    last = match.index + whole.length;
+  }
+  pushGap(raw.slice(last));
+  return entries;
+}
+
+export function relationTitles(value) {
+  return relationEntries(value).map((entry) => entry.title);
+}
+
+// A page exported on its own may carry its relations as leading `Projects:` /
+// `Areas:` / `Related to …:` lines instead of database columns. Returns those
+// values joined by newlines, so relationEntries sees each line as its own list.
+const HEADER_RELATION = /^(areas?|projects?|notes?|tasks?|resources?|related to .+?)\s*:\s*(.+)$/i;
+
+export function pageHeader(markdown) {
+  const values = [];
+  const lines = String(markdown ?? "").split("\n");
+  for (let i = 0; i < lines.length && i < 12; i += 1) {
+    const text = lines[i].replace(/^[*>\s-]+/, "").trim();
+    const match = text.match(HEADER_RELATION);
+    if (match) {
+      values.push(match[2]);
       continue;
     }
-    buffer += char;
+    if (values.length && (!text || /^#{1,6}\s/.test(text))) break;
   }
-  parts.push(buffer);
-
-  const seen = new Set();
-  const titles = [];
-  for (const part of parts) {
-    let text = part.trim();
-    if (!text) continue;
-    const link = text.match(/\[([^\]\n]+)\]\([^)\n]*\)/);
-    if (link) text = link[1];
-    text = text.replace(/^[-*]\s+/, "").trim();
-    if (/\.md$/i.test(text)) {
-      const tail = text.split("/").pop();
-      text = stripNotionId(tail);
-    }
-    try {
-      text = decodeURIComponent(text);
-    } catch {
-      // A stray % is not worth dropping the relation over.
-    }
-    text = text.replace(/\s+/g, " ").trim();
-    if (!text) continue;
-    const key = relaxedKey(text);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    titles.push(text);
-  }
-  return titles;
+  return values.join("\n");
 }
 
 const bool = (value) => /^(yes|true|1|y|✓|checked|done)$/i.test(String(value ?? "").trim());
@@ -441,6 +493,30 @@ const compact = (meta) => {
 
 // ── page bodies ─────────────────────────────────────────────────────────────
 
+// A linked-database view exports as `[Untitled](notion.so/…)` plus the view's
+// configuration lines. Neither is part of the page's prose, and left in place the
+// title becomes a dangling `[[Untitled]]` link, so the pair is dropped together —
+// only when the view lines really follow it.
+const VIEW_LINK = /^\[[^\]\n]*\]\(\s*https?:\/\/(?:www\.)?notion\.so\/[^)\n]*\)\s*$/;
+const VIEW_OPTION = /^\s*(filters?|sorts?|sort|show|calculations?|properties?|group\s*by|filter\s+by)\s*:/i;
+
+function stripViewBlocks(text) {
+  const lines = text.split("\n");
+  const kept = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    if (VIEW_LINK.test(lines[i].trim())) {
+      let next = i + 1;
+      while (next < lines.length && VIEW_OPTION.test(lines[next])) next += 1;
+      if (next > i + 1) {
+        i = next - 1;
+        continue;
+      }
+    }
+    kept.push(lines[i]);
+  }
+  return kept.join("\n");
+}
+
 export function cleanBody(markdown, title) {
   let text = String(markdown ?? "").replace(/^\uFEFF/, "");
   if (title) {
@@ -449,7 +525,7 @@ export function cleanBody(markdown, title) {
       text = text.slice(0, heading.index) + text.slice(heading.index + heading[0].length);
     }
   }
-  return text
+  return stripViewBlocks(text)
     .replace(/!\[[^\]]*\]\([^)]*\)/g, "") // images are not exported, so their paths would be dead
     .replace(/\[([^\]\n]+)\]\(([^)\n]*?)(?:%20|\s)?[0-9a-f]{32}\.md(?:#[^)]*)?\)/gi, "[[$1]]")
     .replace(/\[([^\]\n]+)\]\(\1\.md\)/g, "[[$1]]")
@@ -611,14 +687,26 @@ export function buildImportPlan({ files, existing = [] }) {
       .map((ancestor) => rowFolderOwner.get(ancestor))
       .find(Boolean);
     const prior = matchExisting(notionId, "note", title);
+    const pageText = texts.get(path);
+    // A page's own `Areas:` / `Projects:` header line is a relation too — Notion
+    // writes it into markdown pages exported on their own, with no column to read.
+    const headerRelations = relationEntries(pageHeader(pageText));
+    const relations = [...headerRelations];
+    if (owner && owner.title !== title) {
+      const ownerId = owner.meta?.notionId ?? "";
+      const dup = relations.some(
+        (entry) => (ownerId && entry.notionId === ownerId) || columnKey(entry.title) === columnKey(owner.title),
+      );
+      if (!dup) relations.push({ title: owner.title, notionId: ownerId });
+    }
     plan.nodes.push({
       id: prior?.id,
       title,
       type: "note",
-      content: cleanBody(texts.get(path), title),
+      content: cleanBody(pageText, title),
       meta: { notionId },
       previous: prior,
-      relations: owner && owner.title !== title ? [owner.title] : [],
+      relations,
     });
     bump("note");
     const top = path.includes("/") ? path.slice(0, path.indexOf("/")) : "";
@@ -629,7 +717,7 @@ export function buildImportPlan({ files, existing = [] }) {
     .sort((a, b) => b[1] - a[1])
     .map(([folder, md]) => ({ folder: folder || "(zip root)", md, notes: importedPerFolder.get(folder) ?? 0 }));
 
-  linkRelations(plan);
+  linkRelations(plan, existing);
   plan.counts.total = plan.nodes.length;
   return plan;
 }
@@ -708,7 +796,7 @@ function recordToNode(record, { title, page, kind }) {
       adaptedMovie: list(cell(record, "adaptedMovie"))[0],
     });
     if (cell(record, "done")) meta.done = bool(cell(record, "done"));
-    relations.push(...list(cell(record, "book", "books")));
+    relations.push(...relationEntries(cell(record, "book", "books")));
     return { type: "book", title: name, content: cleanBody(source, name), meta: compact(meta), relations };
   }
 
@@ -731,29 +819,55 @@ function recordToNode(record, { title, page, kind }) {
   if (type === "project" && !PROJECT_STATUS.includes(meta.status)) meta.status = "Inbox";
 
   for (const field of ["area", "project", "note", "task", "resource"]) {
-    relations.push(...relationTitles(cell(record, field)));
+    relations.push(...relationEntries(cell(record, field)));
   }
   return { type, title: name, content: cleanBody(source, name), meta: compact(meta), relations };
 }
 
 // Relations are kept as `[[Title]]` in the body: the store reads links from
-// content only, and that is what fills backlinks and the project rollup.
-function linkRelations(plan) {
+// content only, and that is what fills backlinks and the project rollup. The
+// resolution is id first — a page's Notion id survives a rename on either side —
+// and falls back to the title when the export carries no id.
+function linkRelations(plan, existing = []) {
   const byTitle = new Map();
-  for (const node of plan.nodes) byTitle.set(columnKey(node.title), node);
+  const byId = new Map();
+  for (const node of plan.nodes) {
+    byTitle.set(columnKey(node.title), node);
+    const id = node.meta?.notionId;
+    if (id) byId.set(String(id).toLowerCase(), node.title);
+  }
+  // A stored node the export names by id but that this plan does not create (it
+  // was deleted here, or lives in another export) resolves to the title it has.
+  for (const node of existing) {
+    const id = node?.meta?.notionId;
+    if (!id || !node?.title) continue;
+    const key = String(id).toLowerCase();
+    if (!byId.has(key)) byId.set(key, node.title);
+  }
+  const resolve = (entry) => {
+    const title = typeof entry === "string" ? entry : String(entry?.title ?? "");
+    const notionId = typeof entry === "string" ? "" : String(entry?.notionId ?? "").toLowerCase();
+    if (notionId && byId.has(notionId)) {
+      const target = byTitle.get(columnKey(byId.get(notionId)));
+      if (target) return { title: target.title, target };
+      return { title: byId.get(notionId), target: null };
+    }
+    const target = byTitle.get(columnKey(title));
+    return { title: target ? target.title : title, target };
+  };
   const backlinks = new Map();
 
   for (const node of plan.nodes) {
-    const titles = [...(node.relations ?? [])];
-    if (node.meta?.adaptedFrom) titles.push(node.meta.adaptedFrom);
-    if (node.meta?.adaptedMovie) titles.push(node.meta.adaptedMovie);
-    for (const title of titles) {
-      const target = byTitle.get(columnKey(title));
+    const entries = [...(node.relations ?? [])];
+    if (node.meta?.adaptedFrom) entries.push(node.meta.adaptedFrom);
+    if (node.meta?.adaptedMovie) entries.push(node.meta.adaptedMovie);
+    for (const entry of entries) {
+      const { title, target } = resolve(entry);
       if (target === node) continue;
       // Write the node's own title, never the CSV cell text: the store resolves
       // [[tokens]] by exact (lowercased) title, so "Health - Fitness" for a node
       // named "Health & Fitness" would leave the relation dangling.
-      appendLink(node, target ? target.title : title, Boolean(target));
+      appendLink(node, title, Boolean(target));
       if (target) {
         if (!backlinks.has(target)) backlinks.set(target, new Set());
         backlinks.get(target).add(node.title);

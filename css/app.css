@@ -2342,6 +2342,13 @@ a.node-title {
   align-items: center;
 }
 
+/* A closed <details> hides its content through a browser rule on `display`, and
+   any author `display` on the child (.project-grid is a grid) wins over it — the
+   folded Inbox then paints its cards on top of the next group. Hide it outright. */
+.status-inbox:not([open]) > .project-grid {
+  display: none;
+}
+
 .status-inbox > summary::-webkit-details-marker {
   display: none;
 }
