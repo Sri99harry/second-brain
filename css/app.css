@@ -2745,3 +2745,127 @@ a.node-title {
 .para-editor[hidden] {
   display: none;
 }
+
+/* ---------- bulk linker ---------- */
+
+.bulk-layer {
+  align-items: stretch;
+  justify-content: flex-end;
+}
+
+.bulk-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  width: min(560px, 100%);
+  max-height: min(78vh, 640px);
+  margin: 0;
+  overflow: hidden;
+}
+
+.bulk-sheet .sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+}
+
+.bulk-sheet .sheet-head h2 {
+  margin: 0;
+  font-size: 1rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bulk-chips {
+  display: flex;
+  gap: var(--s1);
+  overflow-x: auto;
+  flex: 0 0 auto;
+}
+
+.bulk-chips .chip {
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+.bulk-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  flex: 0 0 auto;
+  min-height: 24px;
+}
+
+.bulk-list {
+  flex: 1 1 auto;
+  min-height: 120px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+}
+
+.bulk-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-height: 44px;
+  padding: 6px var(--s2);
+  border-bottom: 1px solid var(--border);
+  cursor: pointer;
+}
+
+.bulk-row:last-child {
+  border-bottom: none;
+}
+
+.bulk-row input[type="checkbox"] {
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent);
+}
+
+.bulk-row-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.bulk-row-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bulk-row-sub {
+  color: var(--muted);
+  font-size: 0.8rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bulk-row-linked {
+  margin-left: auto;
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.bulk-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--s2);
+  padding-top: var(--s2);
+  padding-bottom: env(safe-area-inset-bottom);
+  border-top: 1px solid var(--border);
+  flex: 0 0 auto;
+}

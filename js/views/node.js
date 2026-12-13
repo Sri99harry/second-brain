@@ -1,5 +1,16 @@
 import { dropRelation, setRelation } from "../para.js";
-import { all, backlinksOf, get, linkedWith, nodesOfType, outgoingLinks, projectProgress, remove, save } from "../store.js";
+import {
+  all,
+  backlinksOf,
+  flush,
+  get,
+  linkedWith,
+  nodesOfType,
+  outgoingLinks,
+  projectProgress,
+  remove,
+  save,
+} from "../store.js";
 import { renderBody, TYPES, TYPE_LABEL, TYPE_MARK } from "../parser.js";
 import {
   isCinemaType,
@@ -11,6 +22,7 @@ import {
 } from "../catalog.js";
 import { emptyState, progressBar } from "../rows.js";
 import { PLAYLIST_MOODS } from "../playlists-lib.js";
+import { LINK_HOSTS, bulkCandidates, bulkLinkable, bulkLinkUpdates, bulkMatch } from "../link-lib.js";
 import {
   cinemaPanel,
   editorCinemaSection,
@@ -830,11 +842,14 @@ function projectChip(node) {
 }
 
 function noteActions(node) {
-  if (node.type !== "project") return "";
-  const linked = linkedWith(node, NOTE_TYPES).map((note) => note.id);
-  const free = nodesOfType("note").filter((note) => !linked.includes(note.id) && note.id !== node.id);
+  if (!bulkLinkable(node.type)) return "";
+  const linked = linkedWith(node, [...NOTE_TYPES, "resource"]).map((note) => note.id);
+  const free = all()
+    .filter((other) => LINK_HOSTS[node.type].includes(other.type))
+    .filter((other) => !linked.includes(other.id) && other.id !== node.id);
   return `<div class="para-actions">
       <button class="btn btn-quiet btn-sm" type="button" data-new-note>+ New note</button>
+      <button class="btn btn-quiet btn-sm" type="button" data-bulk-link aria-haspopup="dialog">Bulk link…</button>
       ${
         free.length
           ? `<label class="para-link-existing">
@@ -909,6 +924,7 @@ function paraPanel(node) {
     const projects = linkedWith(node, ["project"]);
     return `<section class="panel para-panel" aria-labelledby="para-heading">
         <div class="panel-head"><h2 id="para-heading">In this area</h2><span class="para-count">${projects.length}</span></div>
+        ${noteActions(node)}
         ${paraGroup("Projects", projects)}
         ${paraGroup("Notes", linkedWith(node, NOTE_TYPES))}
         ${paraGroup("Tasks", linkedWith(node, ["task"]), { taskToggle: true })}
@@ -956,6 +972,7 @@ function paraPanel(node) {
     const notes = linkedWith(node, NOTE_TYPES);
     return `<section class="panel para-panel" aria-labelledby="para-heading">
         <div class="panel-head"><h2 id="para-heading">In this notebook</h2><span class="para-count">${notes.length}</span></div>
+        ${noteActions(node)}
         ${paraGroup("Notes", notes)}
         ${paraGroup("Areas", linkedWith(node, ["area"]))}
         ${paraGroup("Topics", linkedWith(node, ["topic"]))}
@@ -971,6 +988,7 @@ function paraPanel(node) {
     const notes = linkedWith(node, NOTE_TYPES);
     return `<section class="panel para-panel" aria-labelledby="para-heading">
         <div class="panel-head"><h2 id="para-heading">On this topic</h2><span class="para-count">${notes.length}</span></div>
+        ${noteActions(node)}
         ${paraGroup("Notes", notes)}
         ${paraGroup("Notebooks", linkedWith(node, ["notebook"]))}
         ${paraGroup("Areas", linkedWith(node, ["area"]))}
@@ -1140,6 +1158,8 @@ function renderReader(view, node) {
     renderNode(view, { param: node.id, query: new URLSearchParams() });
   });
 
+  view.querySelector("[data-bulk-link]")?.addEventListener("click", () => openBulkSheet(view, node));
+
   wireMediaPanel(view, node);
   wireCinemaPanel(view, node);
   wireBooksPanel(view, node);
@@ -1149,6 +1169,180 @@ function renderReader(view, node) {
     remove(node.id);
     go("/home");
   });
+}
+
+// ---------- bulk linker ----------
+
+let bulkState = null;
+
+const KIND_LABEL = { note: "Notes", resource: "Resources", project: "Projects" };
+
+function bulkRow(item, checked) {
+  const mark = TYPE_MARK[item.node.type] ?? "·";
+  const snippet = String(item.node.content ?? "").replace(/#+\*[\[\]]/g, " ").slice(0, 90);
+  return `<label class="bulk-row">
+      <input type="checkbox" data-bulk-id="${esc(item.node.id)}" ${checked ? "checked" : ""} />
+      <span class="type-mark" aria-hidden="true">${esc(mark)}</span>
+      <span class="bulk-row-text">
+        <span class="bulk-row-title">${esc(item.node.title)}</span>
+        ${snippet ? `<span class="bulk-row-sub">${esc(snippet)}</span>` : ""}
+      </span>
+      ${item.linked ? `<span class="bulk-row-linked">linked</span>` : ""}
+    </label>`;
+}
+
+function paintBulkList() {
+  const sheet = document.querySelector("[data-bulk-sheet]");
+  if (!sheet) return;
+  const query = sheet.querySelector("[data-bulk-search]")?.value ?? "";
+  const chip = sheet.querySelector("[data-bulk-kind].is-active");
+  const hideLinked = sheet.querySelector("[data-bulk-hide]")?.classList.contains("is-active") ?? false;
+  const kind = chip?.dataset.bulkKind ?? "all";
+  const shown = bulkMatch(bulkState.candidates, { query, kind, hideLinked });
+  const list = sheet.querySelector("[data-bulk-list]");
+  const status = sheet.querySelector("[data-bulk-status]");
+  list.innerHTML = shown.length
+    ? shown.map((item) => bulkRow(item, bulkState.selected.has(item.node.id))).join("")
+    : "";
+  if (status) {
+    status.textContent = shown.length
+      ? ""
+      : query.trim()
+        ? `Nothing matches “${query.trim()}”.`
+        : "Nothing left to link here.";
+  }
+  sheet.querySelector("[data-bulk-count-shown]").textContent = String(shown.length);
+  syncBulkFooter();
+}
+
+function syncBulkFooter() {
+  const sheet = document.querySelector("[data-bulk-sheet]");
+  if (!sheet) return;
+  const count = bulkState.selected.size;
+  const button = sheet.querySelector("[data-bulk-apply]");
+  button.textContent = `Link ${count} selected`;
+  button.disabled = count === 0;
+}
+
+function closeBulkSheet() {
+  const sheet = document.querySelector("[data-bulk-sheet]");
+  if (!sheet) return;
+  const target = bulkState.returnFocus;
+  bulkState = null;
+  sheet.remove();
+  if (target && document.contains(target)) target.focus({ preventScroll: true });
+}
+
+function openBulkSheet(view, node) {
+  const nodes = all();
+  bulkState = {
+    node,
+    candidates: bulkCandidates(node, nodes),
+    selected: new Set(),
+    returnFocus: view.querySelector("[data-bulk-link]"),
+  };
+
+  const layer = document.createElement("div");
+  layer.className = "sheet-layer bulk-layer";
+  layer.innerHTML = `
+    <div class="sheet-backdrop" data-bulk-dismiss></div>
+    <div class="sheet bulk-sheet" data-bulk-sheet role="dialog" aria-modal="true" aria-label="Bulk link into ${esc(node.title)}">
+      <div class="sheet-grab" aria-hidden="true"></div>
+      <div class="sheet-head">
+        <h2>Bulk link into ${esc(node.title)}</h2>
+        <button class="btn btn-quiet btn-sm" type="button" data-bulk-dismiss>Close</button>
+      </div>
+      <input
+        class="input"
+        type="search"
+        data-bulk-search
+        autocomplete="off"
+        spellcheck="false"
+        placeholder="Search titles, text, #tags"
+        aria-label="Search candidates"
+      />
+      <div class="bulk-chips" role="group" aria-label="Filter by kind">
+        <button class="chip is-active" type="button" data-bulk-kind="all">All</button>
+        <button class="chip" type="button" data-bulk-kind="note">Notes</button>
+        <button class="chip" type="button" data-bulk-kind="resource">Resources</button>
+        ${node.type === "area" ? `<button class="chip" type="button" data-bulk-kind="project">Projects</button>` : ""}
+        <button class="chip" type="button" data-bulk-hide aria-pressed="false">Hide linked</button>
+      </div>
+      <div class="bulk-bar">
+        <span class="hint" data-bulk-status></span>
+        <span class="hint"><span data-bulk-count-shown>0</span> shown</span>
+      </div>
+      <div class="bulk-list" data-bulk-list></div>
+      <div class="bulk-bar">
+        <button class="btn btn-quiet btn-sm" type="button" data-bulk-all>Select all shown</button>
+        <button class="btn btn-quiet btn-sm" type="button" data-bulk-clear>Clear</button>
+      </div>
+      <div class="bulk-foot">
+        <button class="btn btn-quiet" type="button" data-bulk-dismiss>Cancel</button>
+        <button class="btn btn-primary" type="button" data-bulk-apply disabled>Link 0 selected</button>
+      </div>
+    </div>`;
+  document.body.appendChild(layer);
+  document.body.style.overflow = "hidden";
+  paintBulkList();
+
+  layer.querySelector("[data-bulk-search]").addEventListener(
+    "input",
+    debounce(() => paintBulkList(), 120),
+  );
+  layer.querySelectorAll("[data-bulk-kind]").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      layer.querySelectorAll("[data-bulk-kind]").forEach((other) => other.classList.remove("is-active"));
+      chip.classList.add("is-active");
+      paintBulkList();
+    });
+  });
+  layer.querySelector("[data-bulk-hide]").addEventListener("click", (event) => {
+    const chip = event.currentTarget;
+    chip.classList.toggle("is-active");
+    chip.setAttribute("aria-pressed", chip.classList.contains("is-active") ? "true" : "false");
+    paintBulkList();
+  });
+  layer.querySelector("[data-bulk-list]").addEventListener("change", (event) => {
+    const box = event.target.closest("[data-bulk-id]");
+    if (!box) return;
+    if (box.checked) bulkState.selected.add(box.dataset.bulkId);
+    else bulkState.selected.delete(box.dataset.bulkId);
+    syncBulkFooter();
+  });
+  layer.querySelector("[data-bulk-all]").addEventListener("click", () => {
+    const query = layer.querySelector("[data-bulk-search]")?.value ?? "";
+    const chip = layer.querySelector("[data-bulk-kind].is-active");
+    const hideLinked = layer.querySelector("[data-bulk-hide]")?.classList.contains("is-active") ?? false;
+    for (const item of bulkMatch(bulkState.candidates, { query, kind: chip?.dataset.bulkKind ?? "all", hideLinked })) {
+      bulkState.selected.add(item.node.id);
+    }
+    paintBulkList();
+  });
+  layer.querySelector("[data-bulk-clear]").addEventListener("click", () => {
+    bulkState.selected.clear();
+    paintBulkList();
+  });
+  layer.querySelectorAll("[data-bulk-dismiss]").forEach((button) => {
+    button.addEventListener("click", closeBulkSheet);
+  });
+  layer.querySelector("[data-bulk-apply]").addEventListener("click", () => {
+    const selected = [...bulkState.selected].map((id) => get(id)).filter(Boolean);
+    const updates = bulkLinkUpdates(node, selected, all());
+    for (const update of updates) save(update, { silent: true });
+    const ok = updates.length ? flush() : true;
+    closeBulkSheet();
+    if (!ok) toast("Storage is full — the links did not save. Free some space and retry.");
+    else toast(updates.length ? `Linked ${selected.length} into ${node.title}` : "Already linked");
+    renderNode(view, { param: node.id, query: new URLSearchParams() });
+  });
+  layer.addEventListener("mousedown", (event) => {
+    if (event.target === layer) closeBulkSheet();
+  });
+  layer.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") closeBulkSheet();
+  });
+  requestAnimationFrame(() => layer.querySelector("[data-bulk-search]")?.focus({ preventScroll: true }));
 }
 
 function renderEditor(view, node) {
