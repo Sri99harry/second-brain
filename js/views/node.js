@@ -1238,12 +1238,16 @@ function syncBulkFooter() {
 }
 
 function closeBulkSheet() {
-  const sheet = document.querySelector("[data-bulk-sheet]");
-  if (!sheet) return;
-  const target = bulkState.returnFocus;
+  if (!document.querySelector("[data-bulk-sheet]")) return;
+  const target = bulkState?.returnFocus;
   bulkState = null;
-  sheet.remove();
+  sweepBulkLayers();
   if (target && document.contains(target)) target.focus({ preventScroll: true });
+}
+
+function sweepBulkLayers() {
+  for (const orphan of document.querySelectorAll(".sheet-layer.bulk-layer")) orphan.remove();
+  if (!document.querySelector(".sheet-layer.bulk-layer")) document.body.style.overflow = "";
 }
 
 function openBulkSheet(view, node) {
@@ -1316,6 +1320,7 @@ function openBulkSheet(view, node) {
         <button class="btn btn-primary" type="button" data-bulk-apply disabled>Link 0 selected</button>
       </div>
     </div>`;
+  sweepBulkLayers();
   document.body.appendChild(layer);
   document.body.style.overflow = "hidden";
   paintBulkList();
@@ -1414,6 +1419,18 @@ function openBulkSheet(view, node) {
     if (event.key === "Escape") closeBulkSheet();
   });
   requestAnimationFrame(() => layer.querySelector("[data-bulk-search]")?.focus({ preventScroll: true }));
+  window.addEventListener(
+    "hashchange",
+    () => {
+      sweepBulkLayers();
+      if (bulkState) {
+        const target = bulkState.returnFocus;
+        bulkState = null;
+        if (target && document.contains(target)) target.focus({ preventScroll: true });
+      }
+    },
+    { once: true },
+  );
 }
 
 function renderEditor(view, node) {

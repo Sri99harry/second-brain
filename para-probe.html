@@ -116,6 +116,17 @@
       window.addEventListener("hashchange", draw);
       window.addEventListener("sb:redraw", draw);
       draw();
+
+      const probeStatus = document.createElement("p");
+      probeStatus.id = "probe-layers";
+      probeStatus.className = "probe-banner";
+      document.body.prepend(probeStatus);
+      const reportProbe = () => {
+        const layers = document.querySelectorAll(".sheet-layer").length;
+        probeStatus.textContent = `PROBE layers=${layers} overflow=${document.body.style.overflow || "none"}`;
+      };
+      reportProbe();
+      new MutationObserver(reportProbe).observe(document.body, { childList: true, subtree: false });
     </script>
   </body>
 </html>
