@@ -11,6 +11,7 @@ const DELETED_KEY = "sb:v1:deleted";
 const DEFAULT_SETTINGS = {
   geminiKey: "",
   tmdbKey: "",
+  youtubeKey: "",
   theme: "dark",
 };
 

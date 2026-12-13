@@ -123,6 +123,11 @@ function hubCardHtml(section, entry) {
       <span class="hub-shade" aria-hidden="true"></span>
       <span class="hub-body">
         <span class="hub-name">${esc(entry.name)}</span>
+        ${
+          entry.note
+            ? `<span class="hub-note" title="Also in this shelf: ${esc(entry.noteTitle)}">${esc(entry.note)}</span>`
+            : ""
+        }
         <span class="hub-count">${bookCount(entry.count)}</span>
       </span>
     </a>`;

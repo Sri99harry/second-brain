@@ -31,6 +31,7 @@
       // six-playlist shelf. The visitor's own nodes are held in a backup key while
       // this page is open and restored on the way out.
       const NODES_KEY = "sb:v1:nodes";
+      const SETTINGS_KEY = "sb:v1:settings";
       const SEEDED_KEY = "sb:v1:seeded";
       const BACKUP_KEY = "sb:v1:probe-backup";
 
@@ -40,6 +41,8 @@
         const parsed = JSON.parse(backup);
         if (parsed.nodes === null) localStorage.removeItem(NODES_KEY);
         else localStorage.setItem(NODES_KEY, parsed.nodes);
+        if (parsed.settings === null) localStorage.removeItem(SETTINGS_KEY);
+        else localStorage.setItem(SETTINGS_KEY, parsed.settings);
         if (parsed.seeded === null) localStorage.removeItem(SEEDED_KEY);
         else localStorage.setItem(SEEDED_KEY, parsed.seeded);
         localStorage.removeItem(BACKUP_KEY);
@@ -48,7 +51,11 @@
       restore();
       localStorage.setItem(
         BACKUP_KEY,
-        JSON.stringify({ nodes: localStorage.getItem(NODES_KEY), seeded: localStorage.getItem(SEEDED_KEY) }),
+        JSON.stringify({
+          nodes: localStorage.getItem(NODES_KEY),
+          settings: localStorage.getItem(SETTINGS_KEY),
+          seeded: localStorage.getItem(SEEDED_KEY),
+        }),
       );
 
       const at = (day) => `2026-12-${String(day).padStart(2, "0")}T10:00:00.000Z`;
@@ -75,6 +82,28 @@
 
       localStorage.setItem(NODES_KEY, JSON.stringify(nodes));
       localStorage.setItem(SEEDED_KEY, "1");
+      // A key is present so the Sync control renders; the network is a stub below.
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...(JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}")), youtubeKey: "probe-data-api-key" }));
+
+      // YouTube Data API stand-in: one playlist and three tracks, in the same
+      // shape the real API answers with, so mapping bugs show up here.
+      const ytTrack = (id, title, channel) => ({
+        snippet: { title, videoOwnerChannelTitle: channel, resourceId: { videoId: id }, thumbnails: { default: { url: art("#334155", "#0f172a") }, high: { url: art("#64748b", "#1e293b") } } },
+      });
+      window.fetch = async (url) => {
+        const href = String(url);
+        const body = href.startsWith("https://www.googleapis.com/youtube/v3/playlists")
+          ? { items: [{ snippet: { title: "Gym Fuel — Hindi Iron", channelTitle: "Pritam", thumbnails: { high: { url: art("#ff5f6d", "#7a1f3d") } } }, contentDetails: { itemCount: 3 } }] }
+          : href.startsWith("https://www.googleapis.com/youtube/v3/playlistItems")
+            ? { items: [
+                ytTrack("vid001", "Chammak Challo - Topic", "Akon - Topic"),
+                ytTrack("vid002", "Dilliwaali Girlfriend", "Pritam"),
+                ytTrack("vid003", "Balam Pichkari", "Vishal Dadlani - Topic"),
+              ], nextPageToken: "" }
+            : null;
+        if (!body) return { ok: false, status: 404, json: async () => ({}) };
+        return { ok: true, status: 200, json: async () => body };
+      };
       window.addEventListener("pagehide", restore);
       window.addEventListener("beforeunload", restore);
 
@@ -86,6 +115,7 @@
       const view = document.getElementById("view");
       const draw = () => renderPlaylists(view, parseRoute());
       window.addEventListener("hashchange", draw);
+      window.addEventListener("sb:redraw", draw);
       draw();
 
       function overlaps() {
@@ -126,7 +156,7 @@
         const cta = document.querySelector(".playlist-hero-cta");
         const chips = document.querySelectorAll(".playlist-hero-chips .chip").length;
         const frame = document.querySelector(".playlist-hero iframe, .media-player iframe");
-        detail.textContent = `GEOM detail n=${list.length} width=${width}/${window.innerWidth} grid=${document.querySelectorAll(".playlists-grid .playlist-card").length} cols=${getComputedStyle(document.querySelector(".playlists-grid") ?? document.body).gridTemplateColumns} hero=${hero ? (hero.classList.contains("is-blank") ? "blank" : "art") : "none"} chips=${chips} cta=${cta ? cta.getAttribute("href") : "none"} iframe=${frame ? "yes" : "no"} ${list.slice(0, 3).join(" | ")}`;
+        detail.textContent = `GEOM detail n=${list.length} width=${width}/${window.innerWidth} grid=${document.querySelectorAll(".playlists-grid .playlist-card").length} cols=${getComputedStyle(document.querySelector(".playlists-grid") ?? document.body).gridTemplateColumns} hero=${hero ? (hero.classList.contains("is-blank") ? "blank" : "art") : "none"} chips=${chips} cta=${cta ? cta.getAttribute("href") : "none"} iframe=${frame ? "yes" : "no"} tracks=${document.querySelectorAll(".pl-track-list .pl-track").length} ${list.slice(0, 3).join(" | ")}`;
       };
       measure();
       setInterval(measure, 250);

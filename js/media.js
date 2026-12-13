@@ -1,11 +1,14 @@
 import { getSettings } from "./store.js";
 import { category, CINEMA_STATUS_DEFAULT, typeForSource } from "./catalog.js";
 import {
+  bestThumb,
   isPlaylistId,
+  trackFromItem,
   youtubePlaylistAppUrl,
   youtubePlaylistEmbedUrl,
 } from "./playlists-lib.js";
 
+const YOUTUBE_BASE = "https://www.googleapis.com/youtube/v3";
 const TMDB_BASE = "https://api.themoviedb.org/3";
 const TMDB_IMG = "https://image.tmdb.org/t/p";
 const OPEN_LIBRARY = "https://openlibrary.org";
@@ -52,6 +55,82 @@ async function tmdbGet(path, params, signal) {
   if (response.status === 401) throw new MediaError("key", "TMDB rejected that key. Check it in Settings.");
   if (!response.ok) throw new MediaError("http", `TMDB answered ${response.status}. Try again in a moment.`, response.status);
   return response.json();
+}
+export function youtubeKey() {
+  return String(getSettings().youtubeKey ?? "").trim();
+}
+
+export function hasYoutubeKey() {
+  return Boolean(youtubeKey());
+}
+
+function youtubeAuth() {
+  const key = youtubeKey();
+  if (!key) throw new MediaError("no-key", "Add a YouTube Data API key in Settings to sync playlists.");
+  return key;
+}
+
+// The key travels in the header, never in the query string, so it stays out of
+// browser history and referrers.
+async function youtubeGet(path, params, signal) {
+  const key = youtubeAuth();
+  const url = new URL(YOUTUBE_BASE + path);
+  for (const [name, value] of Object.entries(params)) url.searchParams.set(name, String(value));
+
+  let response;
+  try {
+    response = await fetch(url, { signal, headers: { "x-goog-api-key": key } });
+  } catch (error) {
+    if (error.name === "AbortError") throw error;
+    throw new MediaError("network", "YouTube could not be reached. Check your connection and try again.");
+  }
+  if (response.status === 401 || response.status === 403) {
+    throw new MediaError("key", "YouTube rejected that key, or the YouTube Data API is not enabled for it.", response.status);
+  }
+  if (response.status === 404) {
+    throw new MediaError("missing", "YouTube has no playlist with that id.", response.status);
+  }
+  if (!response.ok) {
+    throw new MediaError("http", `YouTube answered ${response.status}. Try again in a moment.`, response.status);
+  }
+  return response.json();
+}
+
+// Reads a playlist's name, artwork and tracks. Pages of 50 are followed up to
+// `maxTracks`, so a 300-track playlist costs six requests and stops there.
+export async function fetchYouTubePlaylist(listId, { signal, maxTracks = 150 } = {}) {
+  const list = String(listId ?? "").trim();
+  if (!isPlaylistId(list)) throw new MediaError("missing", "That playlist id is not one YouTube accepts.");
+
+  const first = await youtubeGet("/playlists", { part: "snippet,contentDetails", id: list, maxResults: 1 }, signal);
+  const head = first?.items?.[0];
+  if (!head) throw new MediaError("missing", "YouTube has no playlist with that id.");
+
+  const tracks = [];
+  let pageToken = "";
+  while (tracks.length < maxTracks) {
+    const params = { part: "snippet,contentDetails", playlistId: list, maxResults: 50 };
+    if (pageToken) params.pageToken = pageToken;
+    const page = await youtubeGet("/playlistItems", params, signal);
+    for (const item of page?.items ?? []) {
+      const track = trackFromItem(item, tracks.length + 1);
+      // Deleted and private videos keep a row but carry no video id.
+      if (track.videoId) tracks.push(track);
+      if (tracks.length >= maxTracks) break;
+    }
+    pageToken = String(page?.nextPageToken ?? "");
+    if (!pageToken) break;
+  }
+
+  const snippet = head.snippet ?? {};
+  return {
+    title: String(snippet.title ?? "").trim(),
+    channel: String(snippet.channelTitle ?? "").trim(),
+    thumb: bestThumb(snippet.thumbnails),
+    itemCount: Number(head.contentDetails?.itemCount ?? tracks.length),
+    tracks,
+    fetchedAt: new Date().toISOString(),
+  };
 }
 
 function tmdbImage(path, size) {

@@ -1,4 +1,10 @@
-import { BOOK_SORTS, BOOK_STATUS_BUCKETS, bookGroupKeyFor, isBookType } from "./catalog.js";
+import {
+  BOOK_SORTS,
+  BOOK_STATUS_BUCKETS,
+  BOOK_STATUS_GROUPS,
+  bookGroupKeyFor,
+  isBookType,
+} from "./catalog.js";
 
 // Books get the same two screens Cinema has: `#/books` is the hub (one search
 // box, then a grid of category cards), `#/books/<axis>/<slug>` is one category
@@ -64,6 +70,19 @@ function counted(nodes, read) {
 
 // Every card carries the value it filters by, a slug for the URL and a count of
 // the whole shelf — counts never move when a search is running on a sub-page.
+// A shelf merges several Notion statuses; the note names the ones the card's own
+// label does not, so a book filed "Not started" is not lost behind a shelf called
+// "Want to Read". Two names show, the rest fold into a count and the full list
+// rides in the title attribute.
+function statusNote(bucket) {
+  const group = BOOK_STATUS_GROUPS.find((entry) => entry.key === bucket.group);
+  const rest = (group?.statuses ?? []).filter((status) => status !== bucket.label);
+  if (!rest.length) return {};
+  const shown = rest.slice(0, 2).join(" · ");
+  const more = rest.length > 2 ? ` +${rest.length - 2}` : "";
+  return { note: `${shown}${more}`, noteTitle: rest.join(", ") };
+}
+
 export function hubCards(nodes, axis) {
   const shelf = booksOnShelf(nodes);
 
@@ -73,6 +92,7 @@ export function hubCards(nodes, axis) {
       value: bucket.group,
       slug: bookSlug(bucket.label),
       count: shelf.filter((node) => matchesBookCategory(node, "status", bucket.group)).length,
+      ...statusNote(bucket),
     }));
     const adaptedCount = shelf.filter(adapted).length;
     if (adaptedCount) {

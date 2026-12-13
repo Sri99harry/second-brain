@@ -75,6 +75,15 @@ export function renderSettings(view) {
           </div>
         </div>
 
+        <div class="field">
+          <label class="label" for="youtube-key">YouTube Data API key</label>
+          <input class="input" id="youtube-key" type="password" autocomplete="off" spellcheck="false" placeholder="AIza…" value="${esc(settings.youtubeKey)}" />
+          <div class="row" style="justify-content: space-between">
+            ${keyState(Boolean(settings.youtubeKey))}
+            <span class="hint">Reads playlist names and tracklists for Playlists.</span>
+          </div>
+        </div>
+
         <div class="row">
           <button class="btn btn-primary" type="button" id="save-keys">Save keys</button>
           <button class="btn btn-quiet" type="button" id="clear-keys">Clear keys</button>
@@ -146,7 +155,8 @@ export function renderSettings(view) {
         </p>
         <hr class="divider" />
         <p class="hint">
-          Firebase key on this device: <code>${hasFirebaseKey ? "saved" : "missing"}</code>. The Gemini and TMDB keys
+          Firebase key on this device: <code>${hasFirebaseKey ? "saved" : "missing"}</code>. The Gemini, TMDB and
+          YouTube keys
           above stay in this browser only — notes sync, credentials do not.
         </p>
       </section>
@@ -192,19 +202,20 @@ export function renderSettings(view) {
 
   const gemini = view.querySelector("#gemini-key");
   const tmdb = view.querySelector("#tmdb-key");
+  const youtube = view.querySelector("#youtube-key");
 
   wireFillCard(view);
   wireBookFillCard(view);
 
   view.querySelector("#save-keys").addEventListener("click", () => {
-    setSettings({ geminiKey: gemini.value.trim(), tmdbKey: tmdb.value.trim() });
+    setSettings({ geminiKey: gemini.value.trim(), tmdbKey: tmdb.value.trim(), youtubeKey: youtube.value.trim() });
     renderSettings(view);
     toast("Keys saved to this browser");
   });
 
   view.querySelector("#clear-keys").addEventListener("click", () => {
-    if (!window.confirm("Remove both saved keys from this browser?")) return;
-    setSettings({ geminiKey: "", tmdbKey: "" });
+    if (!window.confirm("Remove all saved keys from this browser?")) return;
+    setSettings({ geminiKey: "", tmdbKey: "", youtubeKey: "" });
     renderSettings(view);
     toast("Keys removed");
   });

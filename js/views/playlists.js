@@ -2,7 +2,9 @@ import { all, save } from "../store.js";
 import { TYPE_MARK } from "../parser.js";
 import { emptyState } from "../rows.js";
 import { esc } from "../util.js";
+import { MediaError, fetchYouTubePlaylist, hasYoutubeKey } from "../media.js";
 import {
+  filterTracks,
   hubPlaylists,
   hubSections,
   isPlaylistHubSection,
@@ -12,10 +14,15 @@ import {
   musicDirectorsOf,
   playlistAppUrl,
   playlistByRef,
+  playlistListId,
   playlistOf,
   playlistSubHref,
   playlistSubPage,
+  playlistTracksOf,
   singersOf,
+  syncedLabel,
+  trackAppUrl,
+  trackCountLabel,
 } from "../playlists-lib.js";
 
 // `#/playlists` is the YouTube Music hub: a search box over cover-card sections
@@ -281,12 +288,14 @@ function playlistHero(node, openUrl, art, moods) {
   const meta = node.meta ?? {};
   const directors = musicDirectorsOf(node);
   const singers = singersOf(node);
+  const tracks = playlistTracksOf(node);
   const chips = [
     meta.language ? `<span class="chip chip-lang">${esc(meta.language)}</span>` : "",
     ...directors.map((name) => `<span class="chip">${esc(name)}</span>`),
     ...singers.map((name) => `<span class="chip">${esc(name)}</span>`),
     ...moods.map((mood) => `<span class="chip chip-mood" data-mood-name="${esc(mood)}">${esc(mood)}</span>`),
   ].filter(Boolean);
+  const synced = syncedLabel(meta.tracksSyncAt);
 
   return `<section class="playlist-hero${art ? "" : " is-blank"}"${
     art ? "" : ` style="--hero-tint:${esc(moodGradient(moods[0] ?? ""))}"`
@@ -295,12 +304,21 @@ function playlistHero(node, openUrl, art, moods) {
       <div class="playlist-hero-body">
         <p class="playlist-hero-kicker">${esc(meta.provider ?? "YT Music")} playlist</p>
         <h2 class="playlist-hero-title">${esc(node.title)}</h2>
+        <p class="playlist-hero-meta" id="pl-hero-meta">
+          ${tracks.length ? `<span>${trackCountLabel(tracks.length)}</span>` : ""}
+          ${synced ? `<span class="playlist-hero-stamp">${esc(synced)}</span>` : ""}
+        </p>
         ${chips.length ? `<div class="playlist-hero-chips">${chips.join("")}</div>` : ""}
-        ${
-          openUrl
-            ? `<a class="btn btn-primary playlist-hero-cta" href="${esc(openUrl)}" target="_blank" rel="noopener noreferrer"><span aria-hidden="true">▶</span> Open in YT Music ↗</a>`
-            : `<p class="playlist-hero-hint">No link saved yet — edit this playlist to add one.</p>`
-        }
+        <div class="playlist-hero-actions">
+          ${
+            openUrl
+              ? `<a class="btn btn-primary playlist-hero-cta" href="${esc(openUrl)}" target="_blank" rel="noopener noreferrer"><span aria-hidden="true">▶</span> Open in YT Music ↗</a>`
+              : `<p class="playlist-hero-hint">No link saved yet — edit this playlist to add one.</p>`
+          }
+          ${syncButtonHtml(node)}
+          <a class="btn btn-quiet" href="#/node/${esc(node.id)}?edit=1">Edit</a>
+        </div>
+        <p class="playlist-hero-status" id="pl-sync-status" role="status" aria-live="polite"></p>
         ${
           meta.embedOk === false
             ? `<p class="playlist-hero-hint">YouTube would not share this playlist. Set it to Unlisted or Public in YT Music and the link above still opens it.</p>`
@@ -308,6 +326,117 @@ function playlistHero(node, openUrl, art, moods) {
         }
       </div>
     </section>`;
+}
+
+// Reading the tracklist costs one Data API request per 50 tracks, so the button
+// only appears once a key is saved and the node carries a usable list id.
+function syncButtonHtml(node) {
+  if (!playlistListId(node) || !hasYoutubeKey()) return "";
+  return `<button class="btn btn-quiet" type="button" id="pl-sync"><span aria-hidden="true">↻</span> Sync tracks</button>`;
+}
+
+function trackRow(track) {
+  const url = trackAppUrl(track.videoId);
+  const art = track.thumb
+    ? `<img src="${esc(track.thumb)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" />`
+    : `<span class="pl-track-mark" aria-hidden="true">♪</span>`;
+  const inner = `
+      <span class="pl-track-art" aria-hidden="true">${art}</span>
+      <span class="pl-track-text">
+        <span class="pl-track-title">${esc(track.title)}</span>
+        ${track.artist ? `<span class="pl-track-artist">${esc(track.artist)}</span>` : ""}
+      </span>
+      <span class="pl-track-open" aria-hidden="true">↗</span>`;
+  return url
+    ? `<li><a class="pl-track" href="${esc(url)}" target="_blank" rel="noopener noreferrer" aria-label="${esc(
+        `${track.title}${track.artist ? ` by ${track.artist}` : ""} on YT Music`,
+      )}">${inner}</a></li>`
+    : `<li><span class="pl-track is-dead">${inner}</span></li>`;
+}
+
+function trackListHtml(node) {
+  const tracks = playlistTracksOf(node);
+  const head = `<div class="section-head"><h2>Tracklist</h2><span class="count" id="pl-track-count">${trackCountLabel(
+    tracks.length,
+  )}</span></div>`;
+
+  if (!tracks.length) {
+    return `<section class="pl-tracks" data-tracklist="empty">
+      ${head}
+      ${
+        syncButtonHtml(node)
+          ? `<p class="pl-tracks-hint">Sync this playlist to pull its tracks from YouTube.</p>`
+          : `<p class="pl-tracks-hint">No tracklist saved. ${
+              playlistListId(node)
+                ? "Add a YouTube Data API key in Settings, then sync."
+                : "Save a YT Music link in the editor first."
+            }</p>`
+      }
+    </section>`;
+  }
+
+  return `<section class="pl-tracks" data-tracklist="ready">
+      ${head}
+      ${
+        tracks.length > 10
+          ? `<div class="pl-track-search"><input class="input" id="pl-track-q" type="search" placeholder="Filter ${tracks.length} tracks" aria-label="Filter the tracklist" autocomplete="off" /></div>`
+          : ""
+      }
+      <ol class="pl-track-list" id="pl-track-list">${tracks.map(trackRow).join("")}</ol>
+      <p class="pl-tracks-hint" id="pl-track-none" hidden>No track matches that filter.</p>
+    </section>`;
+}
+
+function wireTrackList(view, node) {
+  const input = view.querySelector("#pl-track-q");
+  const list = view.querySelector("#pl-track-list");
+  const count = view.querySelector("#pl-track-count");
+  const none = view.querySelector("#pl-track-none");
+  if (!input || !list) return;
+  const tracks = playlistTracksOf(node);
+  input.addEventListener("input", () => {
+    const shown = filterTracks(tracks, input.value);
+    list.innerHTML = shown.map(trackRow).join("");
+    count.textContent = input.value.trim() ? `${shown.length} of ${tracks.length} tracks` : trackCountLabel(tracks.length);
+    none.hidden = shown.length > 0;
+  });
+}
+
+function wireSync(view, node) {
+  const button = view.querySelector("#pl-sync");
+  if (!button) return;
+  const status = view.querySelector("#pl-sync-status");
+  let busy = false;
+
+  button.addEventListener("click", async () => {
+    if (busy) return;
+    busy = true;
+    const label = button.innerHTML;
+    button.disabled = true;
+    button.setAttribute("aria-busy", "true");
+    button.textContent = "Syncing…";
+    status.textContent = "Reading the playlist from YouTube…";
+    status.className = "playlist-hero-status";
+
+    try {
+      const data = await fetchYouTubePlaylist(playlistListId(node));
+      const patch = { tracks: data.tracks, tracksSyncAt: data.fetchedAt };
+      if (data.title) patch.youtubeTitle = data.title;
+      if (data.thumb) patch.thumb = data.thumb;
+      save({ id: node.id, meta: { ...(node.meta ?? {}), ...patch } });
+      // Re-render the page so the hero, count and tracklist agree with what was saved.
+      window.dispatchEvent(new Event("sb:redraw"));
+    } catch (error) {
+      const message =
+        error instanceof MediaError ? error.message : "The sync did not finish. Try again in a moment.";
+      status.textContent = message;
+      status.className = "playlist-hero-status is-error";
+      button.disabled = false;
+      button.innerHTML = label;
+      button.removeAttribute("aria-busy");
+      busy = false;
+    }
+  });
 }
 
 function renderDetail(view, route, node) {
@@ -328,7 +457,11 @@ function renderDetail(view, route, node) {
           )}</a></p>`
         : ""
     }
+    ${trackListHtml(node)}
     ${notesArea(node)}`;
+
+  wireSync(view, node);
+  wireTrackList(view, node);
 
   const notes = view.querySelector("#pl-notes");
   const hint = view.querySelector("#pl-notes-hint");

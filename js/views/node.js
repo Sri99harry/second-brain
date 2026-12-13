@@ -373,6 +373,12 @@ function editorMediaSection(node) {
             (node.meta?.singers ?? []).join(", "),
           )}" maxlength="120" placeholder="Sid Sriram, Shreya Ghoshal" />
         </div>
+        <div class="field">
+          <label class="label" for="ed-pl-cover">Cover art URL</label>
+          <input class="input" id="ed-pl-cover" value="${esc(node.meta?.thumb ?? "")}" maxlength="400"
+            placeholder="https://i.ytimg.com/…" inputmode="url" />
+          <span class="hint">Sync fills this from YouTube; paste one to override it.</span>
+        </div>
       </div>
     </section>`;
 }
@@ -393,6 +399,7 @@ function wireEditorMedia(view, node) {
   const languageInput = view.querySelector("#ed-pl-language");
   const directorsInput = view.querySelector("#ed-pl-directors");
   const singersInput = view.querySelector("#ed-pl-singers");
+  const coverInput = view.querySelector("#ed-pl-cover");
   const splitNames = (input) =>
     input
       ? input.value
@@ -429,6 +436,8 @@ function wireEditorMedia(view, node) {
       };
     }
     return {
+      // Spread first so a synced tracklist survives an edit to the other fields.
+      ...meta,
       provider: meta.provider ?? "",
       sourceUrl: meta.sourceUrl ?? "",
       appUrl: meta.appUrl ?? "",
@@ -464,6 +473,7 @@ function wireEditorMedia(view, node) {
             language,
             musicDirectors: splitNames(directorsInput).length ? splitNames(directorsInput) : baseMeta().musicDirectors,
             singers: splitNames(singersInput).length ? splitNames(singersInput) : baseMeta().singers,
+            thumb: coverInput ? coverInput.value.trim() : baseMeta().thumb,
           }
         : {}),
     };

@@ -90,6 +90,19 @@ export function playlistEmbedUrl(node) {
 
 export const isPlaylistPlayable = (node) => Boolean(playlistEmbedUrl(node));
 
+// The id the Data API wants: meta.ytList first, otherwise the `list=` value in
+// whichever link the node was saved with.
+export function playlistListId(node) {
+  const meta = node?.meta ?? {};
+  const direct = String(meta.ytList ?? "").trim();
+  if (isPlaylistId(direct)) return direct;
+  for (const raw of [meta.appUrl, meta.sourceUrl, meta.embedUrl]) {
+    const found = /[?&]list=([\w-]{12,})/.exec(String(raw ?? ""));
+    if (found) return found[1];
+  }
+  return "";
+}
+
 // The hub's counts are library-wide, so a mood pill never moves while a search
 // is running.
 export function moodCounts(nodes) {
@@ -300,4 +313,84 @@ export function hubPlaylists(nodes, { mood = "", q = "", axis = "", value = "" }
 
 export function playlistByRef(nodes, ref) {
   return playlistOf(nodes).find((node) => node.id === ref) ?? null;
+}
+
+// ── tracks ────────────────────────────────────────────────────────────────
+// A synced tracklist lives on the node's meta, so the shelf never needs the
+// network to draw it. These helpers read and filter that list; the API call
+// itself lives in media.js.
+
+const THUMB_ORDER = ["maxres", "standard", "high", "medium", "default"];
+
+// YouTube reports one thumbnail per size; the largest that exists wins.
+export function bestThumb(thumbs) {
+  if (!thumbs) return "";
+  for (const size of THUMB_ORDER) {
+    const url = thumbs[size]?.url;
+    if (url) return String(url);
+  }
+  return "";
+}
+
+// Auto-generated "Artist - Topic" channels name the artist twice otherwise.
+export function cleanYouTubeTitle(title) {
+  return String(title ?? "")
+    .replace(/\s*-\s*Topic\s*$/i, "")
+    .trim();
+}
+
+export function trackAppUrl(videoId) {
+  const id = String(videoId ?? "").trim();
+  return id ? `https://music.youtube.com/watch?v=${encodeURIComponent(id)}` : "";
+}
+
+export function trackFromItem(item, position = 0) {
+  const snippet = item?.snippet ?? {};
+  const videoId = String(snippet.resourceId?.videoId ?? "").trim();
+  const title = cleanYouTubeTitle(snippet.title) || "Untitled track";
+  const channel = cleanYouTubeTitle(snippet.videoOwnerChannelTitle ?? "");
+  return {
+    videoId,
+    title,
+    artist: channel,
+    position,
+    thumb: bestThumb(snippet.thumbnails),
+  };
+}
+
+export function playlistTracksOf(node) {
+  const list = node?.meta?.tracks;
+  if (!Array.isArray(list)) return [];
+  return list
+    .filter((track) => track && typeof track === "object")
+    .map((track, index) => ({
+      videoId: String(track.videoId ?? "").trim(),
+      title: String(track.title ?? "").trim() || "Untitled track",
+      artist: String(track.artist ?? "").trim(),
+      position: Number.isFinite(track.position) ? track.position : index + 1,
+      thumb: String(track.thumb ?? "").trim(),
+    }));
+}
+
+export function filterTracks(tracks, query) {
+  const needle = String(query ?? "").trim().toLowerCase();
+  if (!needle) return tracks ?? [];
+  return (tracks ?? []).filter((track) =>
+    `${track.title} ${track.artist}`.toLowerCase().includes(needle),
+  );
+}
+
+export function trackCountLabel(count) {
+  if (!count) return "No tracks yet";
+  return count === 1 ? "1 track" : `${count} tracks`;
+}
+
+// The hero shows when the list was last read, so a stale count is never silent.
+export function syncedLabel(iso) {
+  const stamp = Date.parse(String(iso ?? ""));
+  if (!Number.isFinite(stamp)) return "";
+  const days = Math.floor((Date.now() - stamp) / 86400000);
+  if (days <= 0) return "synced today";
+  if (days === 1) return "synced yesterday";
+  return `synced ${days} days ago`;
 }
