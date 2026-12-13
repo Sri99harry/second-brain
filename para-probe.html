@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
+    <title>PARA test fixture — Second Brain</title>
+    <link rel="stylesheet" href="css/tokens.css" />
+    <link rel="stylesheet" href="css/app.css" />
+    <link rel="stylesheet" href="css/media.css" />
+    <style>
+      body { margin: 0; background: var(--bg); }
+      .probe-banner {
+        margin: 0;
+        padding: 8px var(--s4);
+        background: var(--surface-2);
+        border-bottom: 1px solid var(--border);
+        color: var(--muted);
+        font-family: var(--font-mono);
+        font-size: 12px;
+      }
+      .view { padding: var(--s5) var(--s4) calc(var(--s6) * 2); }
+      .app { grid-template-columns: minmax(0, 1fr); }
+    </style>
+  </head>
+  <body>
+    <p class="probe-banner">Test fixture · 2 areas, 4 projects, notes · your own shelf is put back when you leave this page</p>
+    <main class="app"><div class="view view-wide" id="view"></div></main>
+    <script type="module">
+      const NODES_KEY = "sb:v1:nodes";
+      const SETTINGS_KEY = "sb:v1:settings";
+      const SEEDED_KEY = "sb:v1:seeded";
+      const BACKUP_KEY = "sb:v1:probe-backup";
+
+      const restore = () => {
+        const backup = localStorage.getItem(BACKUP_KEY);
+        if (backup === null) return;
+        const parsed = JSON.parse(backup);
+        if (parsed.nodes === null) localStorage.removeItem(NODES_KEY);
+        else localStorage.setItem(NODES_KEY, parsed.nodes);
+        if (parsed.settings === null) localStorage.removeItem(SETTINGS_KEY);
+        else localStorage.setItem(SETTINGS_KEY, parsed.settings);
+        if (parsed.seeded === null) localStorage.removeItem(SEEDED_KEY);
+        else localStorage.setItem(SEEDED_KEY, parsed.seeded);
+        localStorage.removeItem(BACKUP_KEY);
+      };
+
+      restore();
+      localStorage.setItem(
+        BACKUP_KEY,
+        JSON.stringify({
+          nodes: localStorage.getItem(NODES_KEY),
+          settings: localStorage.getItem(SETTINGS_KEY),
+          seeded: localStorage.getItem(SEEDED_KEY),
+        }),
+      );
+
+      const at = (day) => `2026-12-${String(day).padStart(2, "0")}T10:00:00.000Z`;
+      const node = (id, title, type, content, meta = {}, day = 5) => ({
+        id, title, type, content, createdAt: at(day), updatedAt: at(day), tags: [], links: [], meta,
+      });
+
+      const nodes = [
+        node("a1", "Health & Fitness", "area", "", { status: "Ongoing" }, 1),
+        node("a2", "Work", "area", "", { status: "Ongoing" }, 1),
+        node("p1", "Build Garden", "project", "Beds by spring.\n\n[[Health & Fitness]]", {
+          status: "In progress",
+          startDate: "2026-12-01",
+          endDate: "2027-03-01",
+        }, 2),
+        node("p2", "Plan Trip", "project", "Long weekend somewhere.\n\n[[Health - Fitness]]", { status: "Planned" }, 3),
+        node("p3", "Quarterly budget", "project", "", { status: "Done" }, 4),
+        node("p4", "Read the house manual", "project", "", { status: "Continuity" }, 4),
+        node("p5", "Inbox one", "project", "", { status: "Inbox" }, 6),
+        node("p6", "Inbox two", "project", "", { status: "Inbox" }, 6),
+        node("p7", "Inbox three", "project", "", { status: "Inbox" }, 6),
+        node("p8", "Inbox four", "project", "", { status: "Inbox" }, 6),
+        node("p9", "Inbox five", "project", "", { status: "Inbox" }, 6),
+        node("n1", "Seed list", "note", "Tomatoes, beans.\n\n[[Build Garden]]", { notebook: "Garden" }, 5),
+        node("n2", "Garden ideas", "note", "Raised beds.\n\n[[Build Garden]]", {}, 5),
+        node("n3", "Beds sketch", "note", "Corners at 2.4m.", {}, 5),
+        node("t1", "Order seeds", "task", "[[Build Garden]]", { done: true, priority: "High" }, 5),
+        node("t2", "Clear the shed", "task", "[[Build Garden]]", { done: false }, 5),
+        node("t3", "Measure the beds", "task", "[[Build Garden]]", { done: false }, 5),
+        node("r1", "Notion guide", "resource", "[[Work]]", { url: "https://www.notion.so/help" }, 5),
+      ];
+      localStorage.setItem(NODES_KEY, JSON.stringify(nodes));
+      localStorage.setItem(SEEDED_KEY, "1");
+      window.addEventListener("beforeunload", restore);
+
+      const { boot } = await import("./js/store.js");
+      const { parseRoute } = await import("./js/router.js");
+      const { renderProjects } = await import("./js/views/projects.js");
+      const { renderNode } = await import("./js/views/node.js");
+      boot();
+
+      const view = document.getElementById("view");
+      const draw = () => {
+        const route = parseRoute();
+        if (route.name === "node") renderNode(view, route);
+        else renderProjects(view, route);
+        window.scrollTo({ top: 0, behavior: "instant" });
+        view.scrollTo({ top: 0, behavior: "instant" });
+      };
+      window.addEventListener("hashchange", draw);
+      window.addEventListener("sb:redraw", draw);
+      draw();
+    </script>
+  </body>
+</html>

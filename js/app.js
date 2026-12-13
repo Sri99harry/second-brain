@@ -1,6 +1,7 @@
 import { all, boot, findByTitle, save, subscribe } from "./store.js";
 import { parseRoute, go, setActive } from "./router.js";
 import { TYPES, TYPE_LABEL } from "./parser.js";
+import { setRelation } from "./para.js";
 import {
   BOOK_STATUS,
   BOOK_STATUS_DEFAULT,
@@ -201,6 +202,19 @@ function render() {
 let lastFocus = null;
 let sheetOpen = false;
 let ignoreSheetClickUntil = 0;
+// Set by the "+ New note" button on a project: the note it saves is filed under
+// that project with the same [[Title]] token the importer writes.
+let captureRelation = "";
+const captureRelationHint = document.getElementById("capture-relation");
+
+window.addEventListener("sb:capture", (event) => {
+  captureRelation = String(event.detail?.relation ?? "").trim();
+  openSheet(event.detail?.type ?? "note");
+  if (captureRelationHint) {
+    captureRelationHint.hidden = !captureRelation;
+    captureRelationHint.textContent = captureRelation ? `Filed under “${captureRelation}”` : "";
+  }
+});
 
 function openSheet(type = "") {
   if (sheetOpen) {
@@ -236,6 +250,11 @@ function closeSheet() {
 function resetSheet() {
   form.reset();
   paintCaptureType("thought");
+  captureRelation = "";
+  if (captureRelationHint) {
+    captureRelationHint.hidden = true;
+    captureRelationHint.textContent = "";
+  }
 }
 
 for (const chip of kindChips) {
@@ -256,7 +275,8 @@ form.addEventListener("submit", (event) => {
   }
   const [first, ...rest] = raw.split("\n");
   const title = first.trim();
-  const content = rest.join("\n").trim();
+  const body = rest.join("\n").trim();
+  const content = captureRelation ? setRelation(body, captureRelation) : body;
   const node = save({ title, type: captureType.value, content, tags: [], meta: readCaptureMeta(captureType.value) });
   const isMedia = isMediaType(node.type);
   closeSheet();

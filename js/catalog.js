@@ -11,7 +11,7 @@ export const PROJECT_STATUS = ["Inbox", "Planned", "In progress", "Done", "Conti
 
 // The order Projects groups are drawn in. Continuity is a project kept alive on
 // purpose, so it comes after Done and before the archive.
-export const PROJECT_GROUPS = ["In progress", "Planned", "Inbox", "Continuity", "Done"];
+export const PROJECT_GROUPS = ["In progress", "Planned", "Inbox", "Done", "Continuity"];
 
 export const TASK_PRIORITY = ["Low", "Medium", "High"];
 

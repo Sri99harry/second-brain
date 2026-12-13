@@ -1,4 +1,5 @@
-import { all, backlinksOf, get, linkedWith, outgoingLinks, projectProgress, remove, save } from "../store.js";
+import { dropRelation, setRelation } from "../para.js";
+import { all, backlinksOf, get, linkedWith, nodesOfType, outgoingLinks, projectProgress, remove, save } from "../store.js";
 import { renderBody, TYPES, TYPE_LABEL, TYPE_MARK } from "../parser.js";
 import {
   isCinemaType,
@@ -204,6 +205,12 @@ function editorParaSection(node) {
   const meta = node.meta ?? {};
   const flag = (value) => (value === true ? " checked" : "");
   return `<section class="field para-editor" id="para-editor">
+      <div class="editor-para-group" data-para-for="relation" hidden>
+        <div class="field">
+          <label class="label" for="ed-relation" id="ed-relation-label">Area</label>
+          <select class="select" id="ed-relation"></select>
+        </div>
+      </div>
       <div class="editor-para-group" data-para-for="project" hidden>
         <div class="editor-row">
           <div class="field">
@@ -267,9 +274,11 @@ function editorParaSection(node) {
     </section>`;
 }
 
-function wireEditorPara(view) {
+function wireEditorPara(view, node) {
   const section = view.querySelector("#para-editor");
   const typeSelect = view.querySelector("#ed-type");
+  const relationSelect = view.querySelector("#ed-relation");
+  const relationLabel = view.querySelector("#ed-relation-label");
   const paint = () => {
     const type = typeSelect.value;
     const wants = new Set();
@@ -284,6 +293,22 @@ function wireEditorPara(view) {
       wants.add("note");
       wants.add("flags");
     }
+    // A project carries its area; a note or a task carries the project it feeds.
+    const relationType = type === "project" ? "area" : NOTE_TYPES.includes(type) || type === "task" ? "project" : "";
+    if (relationType) {
+      wants.add("relation");
+      const current = linkedWith(node, [relationType])[0]?.title ?? "";
+      relationLabel.textContent = relationType === "area" ? "Area" : "Project";
+      relationSelect.innerHTML = [
+        `<option value="">${relationType === "area" ? "No area" : "No project"}</option>`,
+        ...nodesOfType(relationType)
+          .filter((other) => other.id !== node.id)
+          .map((other) => `<option value="${esc(other.title)}">${esc(other.title)}</option>`),
+      ].join("");
+      const known = [...relationSelect.options].some((option) => option.value === current);
+      relationSelect.value = known ? current : "";
+      relationSelect.dataset.current = known ? current : "";
+    }
     section.querySelectorAll("[data-para-for]").forEach((group) => {
       group.hidden = !wants.has(group.dataset.paraFor);
     });
@@ -291,6 +316,20 @@ function wireEditorPara(view) {
   };
   typeSelect.addEventListener("change", paint);
   paint();
+}
+
+// The pickers edit the same [[Title]] words the importer writes, so there is one
+// relation model and no parallel field to drift.
+function relationPatch(content, view) {
+  const group = view.querySelector('[data-para-for="relation"]');
+  const select = view.querySelector("#ed-relation");
+  if (!group || group.hidden || !select) return content;
+  const current = select.dataset.current ?? "";
+  const next = select.value;
+  let out = content;
+  if (current && current !== next) out = dropRelation(out, current);
+  if (next) out = setRelation(out, next);
+  return out;
 }
 
 // Only the fields the node's own type owns are written, so switching type never
@@ -709,6 +748,53 @@ function paraPill(text, kind = "") {
   return `<span class="pill${kind ? ` pill-${kind}` : ""}">${esc(text)}</span>`;
 }
 
+// The project's area, editable where the project is read. It writes the same
+// [[Area]] token the editor writes, so both paths leave identical data.
+function areaPicker(node) {
+  const current = linkedWith(node, ["area"])[0]?.title ?? "";
+  const areas = nodesOfType("area").filter((area) => area.id !== node.id);
+  const known = areas.some((area) => area.title === current);
+  return `<label class="para-pick">
+      <span class="para-pick-label">Area</span>
+      <select class="select select-sm" data-para-area aria-label="Assign an area">
+        <option value="">No area</option>
+        ${areas
+          .map((area) => `<option value="${esc(area.title)}"${area.title === current ? " selected" : ""}>${esc(area.title)}</option>`)
+          .join("")}
+        ${current && !known ? `<option value="${esc(current)}" selected>${esc(current)}</option>` : ""}
+      </select>
+    </label>`;
+}
+
+function projectChip(node) {
+  if (!(NOTE_TYPES.includes(node.type) || node.type === "task")) return "";
+  const project = linkedWith(node, ["project"])[0];
+  return project
+    ? `<a class="pill pill-project" href="#/node/${esc(project.id)}">${esc(project.title)}</a>`
+    : "";
+}
+
+function noteActions(node) {
+  if (node.type !== "project") return "";
+  const linked = linkedWith(node, NOTE_TYPES).map((note) => note.id);
+  const free = nodesOfType("note").filter((note) => !linked.includes(note.id) && note.id !== node.id);
+  return `<div class="para-actions">
+      <button class="btn btn-quiet btn-sm" type="button" data-new-note>+ New note</button>
+      ${
+        free.length
+          ? `<label class="para-link-existing">
+              <span class="sr-only">Link an existing note</span>
+              <select class="select select-sm" data-note-pick>
+                <option value="">Link a note…</option>
+                ${free.map((note) => `<option value="${esc(note.title)}">${esc(note.title)}</option>`).join("")}
+              </select>
+              <button class="btn btn-quiet btn-sm" type="button" data-link-note>Link</button>
+            </label>`
+          : ""
+      }
+    </div>`;
+}
+
 function paraGroup(title, list, { taskToggle = false } = {}) {
   if (!list.length) return "";
   return `<div class="para-group">
@@ -752,6 +838,7 @@ function paraPanel(node) {
         <div class="para-progress">${progressBar(progress.percent, progress)}</div>
         ${dates.length ? `<p class="hint">${esc(fmtDay(dates[0]))} → ${esc(fmtDay(dates[1] ?? dates[0]))}</p>` : ""}
         ${paraGroup("Tasks", linkedWith(node, ["task"]), { taskToggle: true })}
+        ${noteActions(node)}
         ${paraGroup("Notes", linkedWith(node, NOTE_TYPES))}
         ${paraGroup("Areas", linkedWith(node, ["area"]))}
         ${paraGroup("Resources", linkedWith(node, ["resource"]))}
@@ -856,6 +943,7 @@ function renderReader(view, node) {
           <span>created ${esc(fmtDateTime(node.createdAt))}</span>
           <span>updated ${esc(fmtRelative(node.updatedAt))}</span>
           <span>${inbound.length} linked from</span>
+          ${projectChip(node)}
           ${node.meta?.favorite === true ? paraPill("Favourite") : ""}
           ${node.meta?.archive === true ? paraPill("Archived") : ""}
         </div>
@@ -871,6 +959,7 @@ function renderReader(view, node) {
                 </button>`
               : ""
           }
+          ${node.type === "project" ? areaPicker(node) : ""}
           <button class="btn btn-quiet btn-sm" type="button" data-delete-node>Delete</button>
         </div>
       </header>
@@ -935,6 +1024,31 @@ function renderReader(view, node) {
       if (!task) return;
       save({ id: task.id, meta: { ...task.meta, done: task.meta?.done !== true } });
     });
+  });
+
+  view.querySelector("[data-para-area]")?.addEventListener("change", (event) => {
+    const current = linkedWith(node, ["area"])[0]?.title ?? "";
+    const next = event.target.value;
+    let content = node.content ?? "";
+    if (current && current !== next) content = dropRelation(content, current);
+    if (next) content = setRelation(content, next);
+    save({ id: node.id, content });
+    renderNode(view, { param: node.id, query: new URLSearchParams() });
+  });
+
+  view.querySelector("[data-new-note]")?.addEventListener("click", () => {
+    window.dispatchEvent(new CustomEvent("sb:capture", { detail: { type: "note", relation: node.title } }));
+  });
+
+  view.querySelector("[data-link-note]")?.addEventListener("click", () => {
+    const pick = view.querySelector("[data-note-pick]");
+    const title = pick?.value ?? "";
+    if (!title) {
+      pick?.focus();
+      return;
+    }
+    save({ id: node.id, content: setRelation(node.content, title) });
+    renderNode(view, { param: node.id, query: new URLSearchParams() });
   });
 
   wireMediaPanel(view, node);
@@ -1100,7 +1214,7 @@ function renderEditor(view, node) {
   });
 
   const readMediaMeta = wireEditorMedia(view, node);
-  wireEditorPara(view);
+  wireEditorPara(view, node);
   wireCinemaEditor(view, typeSelect, node);
   wireBooksEditor(view, typeSelect);
 
@@ -1124,7 +1238,7 @@ function renderEditor(view, node) {
       id: node.id,
       title,
       type: nextType,
-      content: textarea.value,
+      content: relationPatch(textarea.value, view),
       tags,
       meta: {
         ...node.meta,

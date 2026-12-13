@@ -2212,6 +2212,16 @@ a.node-title {
   margin-bottom: var(--s5);
   padding-bottom: 2px;
   overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.chip-row::-webkit-scrollbar,
+.segmented::-webkit-scrollbar {
+  display: none;
+}
+
+.segmented {
+  scrollbar-width: none;
 }
 
 .chip-row .chip {
@@ -2297,6 +2307,149 @@ a.node-title {
 .project-foot {
   font-size: var(--fs-1);
   color: var(--muted-2);
+}
+
+.project-areas {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1);
+}
+
+.chip-area {
+  line-height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.project-tasks {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted-2);
+}
+
+/* A long Inbox folds into a summary; the chevron shows the state. */
+.status-inbox > summary {
+  list-style: none;
+  cursor: pointer;
+  align-items: center;
+}
+
+.status-inbox > summary::-webkit-details-marker {
+  display: none;
+}
+
+.status-chevron {
+  margin-left: auto;
+  color: var(--muted-2);
+  font-size: 11px;
+  transition: transform var(--t-fast) var(--ease);
+}
+
+.status-inbox[open] .status-chevron {
+  transform: rotate(90deg);
+}
+
+.status-inbox > summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+  border-radius: var(--r-sm);
+}
+
+.para-shelves {
+  display: grid;
+  gap: var(--s4);
+  margin-top: var(--s6);
+}
+
+@media (min-width: 900px) {
+  .para-shelves {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .para-shelves .panel {
+    margin-top: 0;
+  }
+}
+
+.para-shelf .panel-head h2 {
+  font-family: var(--font-mono);
+  font-size: var(--fs-2);
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: var(--muted);
+}
+
+.para-shelf .hint {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  text-decoration: none;
+}
+
+.para-pick {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+}
+
+.para-pick-label {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted-2);
+}
+
+.para-pick .select {
+  width: auto;
+  min-height: 32px;
+  padding: 4px var(--s2);
+  font-size: var(--fs-1);
+}
+
+.para-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+  margin-bottom: var(--s3);
+}
+
+.para-link-existing {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+}
+
+.para-link-existing .select {
+  width: auto;
+  max-width: 200px;
+  min-height: 32px;
+  padding: 4px var(--s2);
+  font-size: var(--fs-1);
+}
+
+.pill-project {
+  text-decoration: none;
+}
+
+.pill-project:hover {
+  border-color: var(--border-strong);
+  color: var(--heading);
+}
+
+.capture-relation {
+  margin: 0 0 var(--s3);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--accent);
 }
 
 .progress {

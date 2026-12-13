@@ -104,6 +104,16 @@ export function titleKey(title) {
   return String(title).trim().toLowerCase();
 }
 
+// Case, punctuation and spacing blind: "Health - Fitness" and "Health & Fitness"
+// are the same relation, which is how Notion relation cells arrive from a CSV.
+export function relaxedKey(title) {
+  return String(title)
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+}
+
 export function uniqueBy(list, keyFn) {
   const seen = new Set();
   return list.filter((item) => {

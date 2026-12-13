@@ -98,7 +98,14 @@
       boot();
 
       const view = document.getElementById("view");
-      const draw = () => renderCinema(view, parseRoute());
+      // app.js resets both scrollers after every render (js/app.js:196); below
+      // 900px the view is its own scroll pane, so a stale scrollTop makes the
+      // header clip against the banner and reads as a false overlap.
+      const draw = () => {
+        renderCinema(view, parseRoute());
+        window.scrollTo({ top: 0, behavior: "instant" });
+        view.scrollTo({ top: 0, behavior: "instant" });
+      };
       window.addEventListener("hashchange", draw);
       draw();
 

@@ -1,7 +1,7 @@
 import { extractLinks, extractTags, resolveLinks, TYPES } from "./parser.js";
 import { linkedWithIn, progressIn } from "./para.js";
 import { seedNodes } from "./seed.js";
-import { titleKey } from "./util.js";
+import { titleKey, relaxedKey } from "./util.js";
 
 const NODES_KEY = "sb:v1:nodes";
 const SETTINGS_KEY = "sb:v1:settings";
@@ -111,8 +111,25 @@ function titleMap(extra) {
 }
 
 function reindexAll() {
+  const relaxed = new Map();
+  for (const node of nodes) relaxed.set(relaxedKey(node.title), node);
+  const titleMapFor = (node) => titleMap(node);
+
+  // A relation exported by Notion arrives as the CSV cell text, so it can be
+  // "Health - Fitness" where the node is "Health & Fitness". Left alone the
+  // token dangles and the area box stays empty; rewriting it to the node's own
+  // title heals data imported before the importer learned to do this itself.
+  const repair = (content, map) =>
+    String(content ?? "").replace(/\[\[([^[\]\n]{1,140})\]\]/g, (full, raw) => {
+      const title = raw.trim();
+      if (!title || map.get(titleKey(title))) return full;
+      const node = relaxed.get(relaxedKey(title));
+      return node ? `[[${node.title}]]` : full;
+    });
+
   for (const node of nodes) {
-    const map = titleMap(node);
+    const map = titleMapFor(node);
+    node.content = repair(node.content, map);
     node.links = resolveLinks(extractLinks(node.content), map);
     node.tags = [...new Set([...node.tags, ...extractTags(node.content), ...extractTags(node.title)])];
   }

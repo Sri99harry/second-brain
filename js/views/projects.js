@@ -29,26 +29,84 @@ function hostOf(url) {
   }
 }
 
+// A card reads like a Notion card: status first, then the title, the area it is
+// filed under, the dates, progress over its linked tasks, and the counts of what
+// hangs off it. The empty progress bar is left out rather than drawn at zero.
 function projectCard(project) {
   const meta = project.meta ?? {};
+  const status = meta.status || "Inbox";
   const progress = projectProgress(project);
   const areas = linkedWith(project, ["area"]);
+  const notes = linkedWith(project, NOTE_TYPES);
+  const resources = linkedWith(project, ["resource"]);
   const dates = [meta.startDate, meta.endDate].filter(Boolean).map(fmtDay);
-  const foot = [
-    areas.map((area) => area.title).join(", "),
-    progress.total ? `${progress.total} task${progress.total === 1 ? "" : "s"}` : "no tasks",
+  const counts = [
+    notes.length ? `${notes.length} note${notes.length === 1 ? "" : "s"}` : "",
+    resources.length ? `${resources.length} resource${resources.length === 1 ? "" : "s"}` : "",
   ]
     .filter(Boolean)
     .join(" · ");
 
   return `<a class="project-card" href="#/node/${esc(project.id)}">
       <span class="project-top">
-        <span class="project-title">${esc(project.title)}</span>
+        <span class="pill pill-status" data-status="${esc(status)}">${esc(status)}</span>
         ${meta.favorite === true ? `<span class="chip chip-star" title="Favourite">★</span>` : ""}
       </span>
+      <span class="project-title">${esc(project.title)}</span>
+      ${
+        areas.length
+          ? `<span class="project-areas">${areas
+              .map((area) => `<span class="chip chip-area">${esc(area.title)}</span>`)
+              .join("")}</span>`
+          : ""
+      }
       ${dates.length ? `<span class="project-dates">${esc(dates.join(" → "))}</span>` : ""}
-      ${progressBar(progress.percent, progress)}
-      <span class="project-foot">${esc(foot)}</span>
+      ${
+        progress.total
+          ? progressBar(progress.percent, progress)
+          : `<span class="project-tasks">${progress.done ? "" : "no tasks yet"}</span>`
+      }
+      ${counts ? `<span class="project-foot">${esc(counts)}</span>` : ""}
+    </a>`;
+}
+
+function statusGroup(group) {
+  const slug = group.status.replace(/\s+/g, "-");
+  const head = `<h2 id="status-${esc(slug)}">${esc(group.status)}</h2><span class="para-count">${group.list.length}</span>`;
+  const grid = `<div class="project-grid">${group.list.map(projectCard).join("")}</div>`;
+  // Inbox is where captures pile up, so it folds away once it is longer than a
+  // single row of cards; a short inbox stays open.
+  if (group.status === "Inbox" && group.list.length > 4) {
+    return `<details class="status-group status-inbox">
+        <summary class="status-head">${head}<span class="status-chevron" aria-hidden="true">▸</span></summary>
+        ${grid}
+      </details>`;
+  }
+  return `<section class="status-group" aria-labelledby="status-${esc(slug)}">
+      <div class="status-head">${head}</div>
+      ${grid}
+    </section>`;
+}
+
+function areaCard(area) {
+  const projects = linkedWith(area, ["project"]);
+  const notes = linkedWith(area, NOTE_TYPES);
+  const resources = linkedWith(area, ["resource"]);
+  return `<a class="link-card" href="#/node/${esc(area.id)}">
+      <span class="link-card-title">${esc(area.title)}</span>
+      <span class="hint">${projects.length} project${projects.length === 1 ? "" : "s"} · ${notes.length} note${
+        notes.length === 1 ? "" : "s"
+      } · ${resources.length} resource${resources.length === 1 ? "" : "s"}</span>
+    </a>`;
+}
+
+function resourceCard(resource) {
+  const url = String(resource.meta?.url ?? "").trim();
+  const host = hostOf(url);
+  const tags = resource.tags.map((tag) => `#${tag}`).join(" ");
+  return `<a class="link-card" href="#/node/${esc(resource.id)}">
+      <span class="link-card-title">${esc(resource.title)}</span>
+      <span class="hint">${esc([host, tags].filter(Boolean).join(" · ") || "no URL saved")}</span>
     </a>`;
 }
 
@@ -81,18 +139,28 @@ function projectsTab(route) {
       }">${showArchived ? "Hiding nothing" : "Show archived"}</a>
     </div>`;
 
+  const areaShelf = areas.length
+    ? `<section class="panel para-shelf" aria-labelledby="areas-heading">
+        <div class="panel-head">
+          <h2 id="areas-heading">Areas</h2>
+          <a class="hint" href="#/projects/areas">All ${areas.length} →</a>
+        </div>
+        <div class="link-list">${areas.map(areaCard).join("")}</div>
+      </section>`
+    : "";
+  const resources = nodesOfType("resource");
+  const resourceShelf = resources.length
+    ? `<section class="panel para-shelf" aria-labelledby="resources-heading">
+        <div class="panel-head">
+          <h2 id="resources-heading">Resources</h2>
+          <a class="hint" href="#/projects/resources">All ${resources.length} →</a>
+        </div>
+        <div class="link-list">${resources.slice(0, 4).map(resourceCard).join("")}</div>
+      </section>`
+    : "";
+
   const body = groups.length
-    ? groups
-        .map(
-          (group) => `<section class="status-group" aria-labelledby="status-${esc(group.status.replace(/\s+/g, "-"))}">
-            <div class="status-head">
-              <h2 id="status-${esc(group.status.replace(/\s+/g, "-"))}">${esc(group.status)}</h2>
-              <span class="para-count">${group.list.length}</span>
-            </div>
-            <div class="project-grid">${group.list.map(projectCard).join("")}</div>
-          </section>`,
-        )
-        .join("")
+    ? groups.map(statusGroup).join("")
     : emptyState({
         title: areaId ? "No projects in this area yet" : "No projects yet",
         body: "A project is a node with a status and a date range. Write [[Area name]] inside it to file it, and link tasks to it to fill the progress bar.",
@@ -105,7 +173,8 @@ function projectsTab(route) {
       <button class="btn btn-primary btn-sm" type="button" data-open-capture data-capture-type="project">New project</button>
     </header>
     ${filters}
-    ${body}`;
+    ${body}
+    ${groups.length ? `<div class="para-shelves">${areaShelf}${resourceShelf}</div>` : ""}`;
 }
 
 function areasTab() {
@@ -122,19 +191,7 @@ function areasTab() {
       <h1 class="page-title">Areas</h1>
       <button class="btn btn-primary btn-sm" type="button" data-open-capture data-capture-type="area">New area</button>
     </header>
-    <div class="link-list">${areas
-      .map((area) => {
-        const projects = linkedWith(area, ["project"]);
-        const notes = linkedWith(area, NOTE_TYPES);
-        const resources = linkedWith(area, ["resource"]);
-        return `<a class="link-card" href="#/node/${esc(area.id)}">
-            <span class="link-card-title">${esc(area.title)}</span>
-            <span class="hint">${projects.length} project${projects.length === 1 ? "" : "s"} · ${notes.length} note${
-              notes.length === 1 ? "" : "s"
-            } · ${resources.length} resource${resources.length === 1 ? "" : "s"}</span>
-          </a>`;
-      })
-      .join("")}</div>`;
+    <div class="link-list">${areas.map(areaCard).join("")}</div>`;
 }
 
 function resourcesTab() {
@@ -151,17 +208,7 @@ function resourcesTab() {
       <h1 class="page-title">Resources</h1>
       <button class="btn btn-primary btn-sm" type="button" data-open-capture data-capture-type="resource">New resource</button>
     </header>
-    <div class="link-list">${resources
-      .map((resource) => {
-        const url = String(resource.meta?.url ?? "").trim();
-        const host = hostOf(url);
-        const tags = resource.tags.map((tag) => `#${tag}`).join(" ");
-        return `<a class="link-card" href="#/node/${esc(resource.id)}">
-            <span class="link-card-title">${esc(resource.title)}</span>
-            <span class="hint">${esc([host, tags].filter(Boolean).join(" · ") || "no URL saved")}</span>
-          </a>`;
-      })
-      .join("")}</div>`;
+    <div class="link-list">${resources.map(resourceCard).join("")}</div>`;
 }
 
 export function renderProjects(view, route) {

@@ -424,19 +424,31 @@ export function buildImportPlan({ files, existing = [] }) {
 
   const databaseFolders = new Map();
   const databaseRows = new Set();
+  // Notion's row folders hold no files of their own, so the folder list has to
+  // include ancestors, not only folders that directly contain a file.
+  const allFolders = new Set(byFolder.keys());
+  for (const path of texts.keys()) for (const ancestor of ancestorsOf(path)) allFolders.add(ancestor);
+  // The folder a row's own page sits in (Notion nests it as <DB>/<Row id>/), and
+  // which node owns it, so a note written under a project comes back linked to it.
+  const rowFolderOwner = new Map();
   for (const csvPath of chosen.values()) {
     const folder = folderOf(csvPath);
     const base = baseOf(csvPath).toLowerCase();
-    const rowFolders = [...byFolder.keys()].filter(
+    const rowFolders = [...allFolders].filter(
       (candidate) =>
         candidate &&
         candidate !== folder &&
         folderOf(candidate) === folder &&
         stripNotionId(candidate.split("/").pop()).toLowerCase() === base,
     );
+    // Row pages are nested one level deeper than the database folder
+    // (<DB>/<Row id>/<Row id>.md), so row-page matching looks through every
+    // descendant folder; only the database folder itself holds rows alone.
+    const under = (root) =>
+      [...allFolders].filter((candidate) => candidate === root || candidate.startsWith(`${root}/`));
     const paths = [
       ...(folder ? (byFolder.get(folder) ?? []) : []),
-      ...rowFolders.flatMap((rowFolder) => byFolder.get(rowFolder) ?? []),
+      ...rowFolders.flatMap((rowFolder) => under(rowFolder).flatMap((at) => byFolder.get(at) ?? [])),
     ];
 
     const sheet = parseSheet(texts.get(csvPath));
@@ -470,6 +482,7 @@ export function buildImportPlan({ files, existing = [] }) {
       if (page) databaseRows.add(page.path);
       const node = recordToNode(record, { title, page, kind: resolved.type });
       node.id = known.get(node.meta.notionId) ?? undefined;
+      if (page) rowFolderOwner.set(folderOf(page.path), node);
       plan.nodes.push(node);
       bump(node.type === "movie" || node.type === "series" ? "cinema" : node.type);
     }
@@ -493,12 +506,19 @@ export function buildImportPlan({ files, existing = [] }) {
     const file = path.split("/").pop();
     const title = stripNotionId(file) || "Untitled";
     const notionId = notionIdOf(file) || `title:${columnKey(title)}`;
+    // A page nested inside a database row belongs to that row — that is the
+    // Project↔Note relation Notion's export never writes as a column.
+    const owner = ancestorsOf(path)
+      .reverse()
+      .map((ancestor) => rowFolderOwner.get(ancestor))
+      .find(Boolean);
     plan.nodes.push({
       id: known.get(notionId) ?? undefined,
       title,
       type: "note",
       content: cleanBody(texts.get(path), title),
       meta: { notionId },
+      relations: owner && owner.title !== title ? [owner.title] : [],
     });
     bump("note");
     const top = path.includes("/") ? path.slice(0, path.indexOf("/")) : "";
@@ -630,7 +650,10 @@ function linkRelations(plan) {
     for (const title of titles) {
       const target = byTitle.get(columnKey(title));
       if (target === node) continue;
-      appendLink(node, title, Boolean(target));
+      // Write the node's own title, never the CSV cell text: the store resolves
+      // [[tokens]] by exact (lowercased) title, so "Health - Fitness" for a node
+      // named "Health & Fitness" would leave the relation dangling.
+      appendLink(node, target ? target.title : title, Boolean(target));
       if (target) {
         if (!backlinks.has(target)) backlinks.set(target, new Set());
         backlinks.get(target).add(node.title);
