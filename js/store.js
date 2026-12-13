@@ -59,12 +59,50 @@ function readJSON(key, fallback) {
   }
 }
 
-function persistNodes() {
+// This app's own throwaway copies: a probe's restore point, an older build's
+// snapshot. They are never read by the app, so a full disk can reclaim them.
+const SNAPSHOT_KEY = /^sb:(?:v\d+:)?(?:[a-z-]+:)?(?:backup|snapshot)/i;
+
+function pruneSnapshots() {
+  const removed = [];
   try {
-    localStorage.setItem(NODES_KEY, JSON.stringify(nodes));
-    storageState = "ok";
+    for (let index = localStorage.length - 1; index >= 0; index -= 1) {
+      const key = localStorage.key(index);
+      if (!key || key === NODES_KEY || key === DELETED_KEY || !SNAPSHOT_KEY.test(key)) continue;
+      localStorage.removeItem(key);
+      removed.push(key);
+    }
   } catch {
+    /* private mode: nothing to reclaim */
+  }
+  return removed;
+}
+
+function isQuotaError(error) {
+  return error?.name === "QuotaExceededError" || /quota|exceeded/i.test(error?.message ?? "");
+}
+
+// Writes the whole list, and says whether the browser accepted it. A full
+// localStorage is usually an old snapshot, so one is dropped and the write
+// retried once — the import must not look finished while nothing was saved.
+function persistNodes() {
+  const payload = JSON.stringify(nodes);
+  try {
+    localStorage.setItem(NODES_KEY, payload);
+    storageState = "ok";
+    return true;
+  } catch (error) {
+    if (isQuotaError(error) && pruneSnapshots().length) {
+      try {
+        localStorage.setItem(NODES_KEY, payload);
+        storageState = "ok";
+        return true;
+      } catch {
+        /* the payload itself is too large */
+      }
+    }
     storageState = "error";
+    return false;
   }
 }
 
@@ -174,7 +212,9 @@ export function findByTitle(title) {
   return nodes.find((node) => titleKey(node.title) === titleKey(title)) ?? null;
 }
 
-export function save(input) {
+// `silent` updates memory only: a bulk import writes a thousand nodes, and one
+// persist plus one repaint per node would repaint the page a thousand times.
+export function save(input, { silent = false } = {}) {
   const now = new Date().toISOString();
   const existing = input.id ? get(input.id) : null;
   const base = normalise({
@@ -194,9 +234,19 @@ export function save(input) {
   else nodes.unshift(base);
 
   if (tombstones.delete(base.id)) persistTombstones();
-  persistNodes();
-  emit();
+  if (!silent) {
+    persistNodes();
+    emit();
+  }
   return base;
+}
+
+// Ends a silent batch: one write, one repaint. Returns whether the browser
+// accepted the write, so a caller can say so instead of failing quietly.
+export function flush() {
+  const saved = persistNodes();
+  emit();
+  return saved;
 }
 
 export function remove(id) {

@@ -1637,6 +1637,7 @@ export function summarise(plan, existing = plan.existing ?? []) {
 // Writes the plan through the store, yielding so a large workspace does not
 // freeze the tab while the sync queue fills.
 export async function applyImport(plan, { save, onProgress } = {}) {
+  if (typeof save !== "function") throw new Error("applyImport needs a save function");
   let done = 0;
   let created = 0;
   let updated = 0;
@@ -1645,7 +1646,8 @@ export async function applyImport(plan, { save, onProgress } = {}) {
   let cleanedNotes = 0;
   // With "Skip Movies & Books" on, a film or book never reaches the store, even
   // if a plan built without the option is applied.
-  const nodes = plan.skipMedia ? plan.nodes.filter((node) => !MEDIA_NODE_TYPES.has(node.type)) : plan.nodes;
+  const planned = (Array.isArray(plan?.nodes) ? plan.nodes : []).filter(Boolean);
+  const nodes = plan?.skipMedia ? planned.filter((node) => !MEDIA_NODE_TYPES.has(node.type)) : planned;
   for (const node of nodes) {
     const prior = node.previous ?? null;
     if (prior) {

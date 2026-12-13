@@ -23,8 +23,13 @@
     </style>
   </head>
   <body>
-    <p class="probe-banner">Test fixture · settings import summary · your own shelf is put back when you leave this page</p>
-    <main class="app"><div class="probe-card" id="view"></div></main>
+    <p class="probe-banner">Test fixture · the real Notion import card · your own shelf is put back when you leave this page</p>
+    <main class="app">
+      <div class="probe-card" id="view">
+        <section class="card" aria-labelledby="notion-heading" id="notion-card"></section>
+        <p class="hint" id="probe-store">store: waiting</p>
+      </div>
+    </main>
     <script type="module">
       const NODES_KEY = "sb:v1:nodes";
       const SEEDED_KEY = "sb:v1:seeded";
@@ -57,91 +62,130 @@
         node("p1", "Build Garden", "project", "Beds by spring.", { status: "Planned" }, 2),
         node("n1", "Garden ideas", "note", "Raised beds.", {}, 5),
         node("n2", "Build Garden", "note", "Duplicate of the project page.", {}, 6),
+        node("m1", "Dune", "movie", "Seen twice.", { tmdbId: 438631 }, 7),
       ];
       localStorage.setItem(NODES_KEY, JSON.stringify(nodes));
       localStorage.setItem(SEEDED_KEY, "1");
       window.addEventListener("beforeunload", restore);
 
       const enc = (text) => new TextEncoder().encode(text);
-      const files = new Map([
-        ["Areas.csv", enc("Name\nHealth & Fitness\n")],
-        ["Projects.csv", enc("Name,Related to Area(s)\nBuild Garden,Health & Fitness\n")],
-        ["Notes.csv", enc("Name,Related to Project(s)\nGarden ideas,Build Garden\n")],
-        ["Notebooks eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee_all.csv", enc("Name,Related to Areas\nGarden Log,Health & Fitness\n")],
-        ["Notebooks/Garden Log eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.md", enc("# Garden Log\n\nWeekly entries.\n")],
-        ["Topics ffffffffffffffffffffffffffffffff_all.csv", enc("Name\nSoil\n")],
-        ["Projects/Build Garden 33333333333333333333333333333333.md", enc("# Build Garden\n\nArchive: No\nCover: \nCreated time: December 2, 2026 10:00 AM\nFiles & media: \nNotebook: Garden Log\nConfidence: High\n")],
-        ["Notes/Garden ideas 44444444444444444444444444444444.md", enc("# Garden ideas\n\nCreated time: December 2, 2026 10:00 AM\nNotebook: Garden Log\nTopic: Soil\n\n[[Build Garden]]\n")],
+
+      // A zip Notion could have written: local headers, central directory, EOCD,
+      // every entry stored (method 0) — the shape `unzip` reads.
+      const makeZip = (entries) => {
+        const chunks = [];
+        const central = [];
+        let offset = 0;
+        const crcTable = Array.from({ length: 256 }, (_, n) => {
+          let c = n;
+          for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+          return c >>> 0;
+        });
+        const crc = (data) => {
+          let c = 0xffffffff;
+          for (const byte of data) c = crcTable[(c ^ byte) & 0xff] ^ (c >>> 8);
+          return (c ^ 0xffffffff) >>> 0;
+        };
+        for (const [name, contents] of entries) {
+          const nameBytes = enc(name);
+          const data = typeof contents === "string" ? enc(contents) : contents;
+          const local = new Uint8Array(30 + nameBytes.length);
+          const lv = new DataView(local.buffer);
+          lv.setUint32(0, 0x04034b50, true);
+          lv.setUint16(4, 20, true);
+          lv.setUint32(14, crc(data), true);
+          lv.setUint32(18, data.length, true);
+          lv.setUint32(22, data.length, true);
+          lv.setUint16(26, nameBytes.length, true);
+          local.set(nameBytes, 30);
+          chunks.push(local, data);
+          const entry = new Uint8Array(46 + nameBytes.length);
+          const cv = new DataView(entry.buffer);
+          cv.setUint32(0, 0x02014b50, true);
+          cv.setUint16(4, 20, true);
+          cv.setUint16(6, 20, true);
+          cv.setUint32(16, crc(data), true);
+          cv.setUint32(20, data.length, true);
+          cv.setUint32(24, data.length, true);
+          cv.setUint16(28, nameBytes.length, true);
+          cv.setUint32(42, offset, true);
+          entry.set(nameBytes, 46);
+          central.push(entry);
+          offset += local.length + data.length;
+        }
+        const centralSize = central.reduce((sum, entry) => sum + entry.length, 0);
+        const end = new Uint8Array(22);
+        const ev = new DataView(end.buffer);
+        ev.setUint32(0, 0x06054b50, true);
+        ev.setUint16(8, entries.length, true);
+        ev.setUint16(10, entries.length, true);
+        ev.setUint32(12, centralSize, true);
+        ev.setUint32(16, offset, true);
+        return new Blob([...chunks, ...central, end], { type: "application/zip" });
+      };
+
+      const zip = makeZip([
+        ["Areas aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_all.csv", "Name,Status\nHealth & Fitness,Ongoing\nNutrition,Planned\n"],
+        ["Projects aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_all.csv", "Name,Related to Area(s),Status\nBuild Garden,Health & Fitness,Planned\n"],
+        ["Notes aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_all.csv", "Name,Related to Project(s),Notebook\nGarden ideas,Build Garden,Garden Log\n"],
+        ["Notebooks eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee_all.csv", "Name,Related to Areas\nGarden Log,Health & Fitness\n"],
+        ["Notebooks/Garden Log eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.md", "# Garden Log\n\nWeekly entries.\n"],
+        ["Topics ffffffffffffffffffffffffffffffff_all.csv", "Name\nSoil\n"],
+        ["Projects/Build Garden 33333333333333333333333333333333.md", "# Build Garden\n\nArchive: No\nCover: \nCreated time: December 2, 2026 10:00 AM\nFiles & media: \nNotebook: Garden Log\nConfidence: High\n"],
+        ["Notes/Garden ideas 44444444444444444444444444444444.md", "# Garden ideas\n\nCreated time: December 2, 2026 10:00 AM\nNotebook: Garden Log\nTopic: Soil\n\n[[Build Garden]]\n"],
+        ["Movies aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_all.csv", "Name,Rating\nDune,5\n"],
+        ["Movies/Dune bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.md", "# Dune\n\nFilm page.\n"],
       ]);
 
-      const { breakdownText, buildImportPlan, summarise, applyImport, duplicateProjectNotes } = await import("./js/notion-import.js");
-      const { esc } = await import("./js/util.js");
-
-      const plan = buildImportPlan({ files, existing: nodes });
-      const result = await applyImport(plan, { save: async () => {} });
-      const summary = summarise(plan);
-      const dupes = duplicateProjectNotes(nodes);
-      // The Skip Movies & Books path, on its own plan so the link counts above
-      // stay comparable with earlier runs.
-      const mediaFiles = new Map([
-        ["Movies aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_all.csv", enc("Name\nDune\n")],
-        ["Movies/Dune bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.md", enc("# Dune\n\nFilm page.\n")],
-      ]);
-      const skipPlan = buildImportPlan({ files: mediaFiles, existing: nodes, skipMedia: true });
-
-      const saved = [];
-      const save = () => saved.push(1);
-      void save;
-
-      const view = document.getElementById("view");
-      view.innerHTML = `
-        <h2>Notion import</h2>
-        <div class="notion-summary" id="notion-summary">
-          <div class="notion-lines">
-            <p>Areas linked to Projects: ${summary.links.areasToProjects}</p>
-            <p>Notes linked to Projects: ${summary.links.notesToProjects}</p>
-            <p>Notes linked to Areas: ${summary.links.notesToAreas}</p>
-            <p>Notebooks linked to Areas: ${summary.links.notebooksToAreas}</p>
-            <p>Notes linked to Notebooks: ${summary.links.notesToNotebooks}</p>
-            <p>Notes linked to Topics: ${summary.links.notesToTopics}</p>
-            <p>New nodes added: ${result.created} · Existing nodes updated with links: ${result.updated}</p>
-          </div>
-          ${
-            summary.unrecognised.length
-              ? `<p class="hint">${summary.unrecognised.reduce((sum, entry) => sum + entry.keys.length, 0)} property line(s) not recognised (kept as prose).</p>`
-              : ""
-          }
-          ${
-            dupes.length
-              ? `<p class="hint">${dupes.length} note${dupes.length === 1 ? " duplicates" : "s duplicate"} a project's own page.</p>
-                 <button class="btn btn-quiet btn-sm" type="button" id="notion-dedupe">Remove duplicate project notes (${dupes.length})</button>`
-              : `<p class="hint">No duplicate project notes.</p>`
-          }
-          <details id="notion-breakdown" open>
-            <summary>Inspect detected CSVs &amp; folders</summary>
-            <div class="notion-report" id="notion-report">${esc(breakdownText(plan))}</div>
-          </details>
-          <p class="hint" id="notion-skip-line">Skip Movies &amp; Books: ${skipPlan.skippedMedia} film/book row(s) left out, ${skipPlan.nodes.length} node(s) imported</p>
-        </div>`;
-
-      document.title = `PARA-IMPORT ${summary.links.areasToProjects}/${summary.links.notesToProjects}/${summary.links.notesToAreas} new=${result.created} upd=${result.updated} dupes=${dupes.length} skip=${skipPlan.skippedMedia}/${skipPlan.nodes.length}`;
-      void esc;
-
-      const { boot, all, remove } = await import("./js/store.js");
-      boot();
       window.confirm = () => true;
-      view.querySelector("#notion-dedupe")?.addEventListener("click", () => {
-        const list = duplicateProjectNotes(all());
-        const titles = list.slice(0, 5).map((item) => `“${item.title}”`).join(", ");
-        const more = list.length > 5 ? ` and ${list.length - 5} more` : "";
-        if (!window.confirm(`Remove ${list.length} duplicate project note${list.length === 1 ? "" : "s"}? This deletes ${titles}${more}.`)) return;
-        for (const item of list) remove(item.id);
-        const left = duplicateProjectNotes(all()).length;
-        view.querySelector(".notion-summary").innerHTML =
-          `<div class="notion-lines"><p>Areas linked to Projects: ${summary.links.areasToProjects}</p></div>` +
-          `<p class="hint" id="dedupe-status">Removed ${list.length} duplicate project note${list.length === 1 ? "" : "s"}; ${left} left.</p>` +
-          `<p class="hint">${left ? "Still duplicated." : "No duplicate project notes."}</p>`;
+
+      const { boot, all, subscribe } = await import("./js/store.js");
+      const { wireNotionCard } = await import("./js/views/notion-card.js");
+
+      boot();
+
+      const card = document.getElementById("notion-card");
+      const counter = document.getElementById("probe-store");
+      let renders = 0;
+      let importedAt = -1;
+
+      // Exactly what the app does on every store change: the whole Settings
+      // view is thrown away and drawn again from module state.
+      const count = () => {
+        counter.textContent = `store: ${all().length} nodes · renders: ${renders} · summary: ${
+          card.textContent.includes("Import complete") ? "shown" : "missing"
+        }`;
+      };
+      const paint = () => {
+        wireNotionCard(card, { hasMedia: true });
+        count();
+      };
+      subscribe(() => {
+        renders += 1;
+        paint();
       });
+      // The card also repaints itself mid-import; the counter follows the DOM.
+      new MutationObserver(count).observe(card, { childList: true, subtree: true, characterData: true });
+      paint();
+
+      const input = card.querySelector("#notion-file");
+      const transfer = new DataTransfer();
+      transfer.items.add(new File([zip], "second-brain-export.zip", { type: "application/zip" }));
+      input.files = transfer.files;
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+
+      // The check waits for this title, then clicks "Import N nodes".
+      const waitForButton = () => {
+        const button = card.querySelector("#notion-apply");
+        if (button && !button.hidden && /Import \d+ nodes/.test(button.textContent)) {
+          importedAt = all().length;
+          document.title = `READY ${button.textContent} · store ${importedAt}`;
+          return;
+        }
+        setTimeout(waitForButton, 50);
+      };
+      waitForButton();
+      void importedAt;
     </script>
   </body>
 </html>

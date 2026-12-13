@@ -1,5 +1,5 @@
-import { all, clearAll, exportData, getSettings, importData, remove, save, setSettings, stats, storageStatus } from "../store.js";
-import { applyImport, breakdownText, buildImportPlan, duplicateProjectNotes, summarise, unzip } from "../notion-import.js";
+import { clearAll, exportData, getSettings, importData, setSettings, stats, storageStatus } from "../store.js";
+import { wireNotionCard } from "./notion-card.js";
 import { fillCardHtml, wireFillCard } from "./tmdb-fill.js";
 import { bookFillCardHtml, wireBookFillCard } from "./books-fill.js";
 import { hasFirebaseKey } from "../firebase-config.js";
@@ -117,34 +117,7 @@ export function renderSettings(view) {
         <p class="hint" id="backup-status">${counts.nodes} nodes ready to export.</p>
       </section>
 
-      <section class="card" aria-labelledby="notion-heading">
-        <h2 id="notion-heading">Import from Notion</h2>
-        <p>
-          Upload the zip Notion sends you (export with “No files or images”). Areas, projects, tasks, notes, resources,
-          films, series and books come across with their properties; a relation becomes a real
-          <code>[[Title]]</code> link, lookup tables are skipped, and importing the export again updates in place
-          instead of duplicating.
-        </p>
-        <div class="row">
-          <label class="btn btn-quiet" style="cursor: pointer">
-            Choose Notion .zip
-            <input type="file" id="notion-file" accept="application/zip,.zip" hidden />
-          </label>
-          <button class="btn btn-primary" type="button" id="notion-apply" hidden>Import</button>
-        </div>
-        <p class="hint" id="notion-status">Nothing chosen yet.</p>
-        <label class="check">
-          <input type="checkbox" id="notion-skip-media" ${hasMedia ? "checked" : ""} />
-          Skip Movies &amp; Books (leave out the films, series and books in the zip; the ones already in this brain stay
-          untouched)
-        </label>
-        <div class="notion-summary" id="notion-summary" hidden></div>
-        <details id="notion-breakdown" hidden>
-          <summary>Inspect detected CSVs &amp; folders</summary>
-          <div class="notion-report" id="notion-report"></div>
-          <button class="btn btn-quiet btn-sm" type="button" id="notion-copy">Copy</button>
-        </details>
-      </section>
+      <section class="card" aria-labelledby="notion-heading" id="notion-card"></section>
 
       <section class="card" aria-labelledby="sync-heading">
         <h2 id="sync-heading">Private lock &amp; sync</h2>
@@ -285,153 +258,9 @@ export function renderSettings(view) {
     }
   });
 
-  let notionPlan = null;
-  let notionFiles = null;
-  const notionStatus = view.querySelector("#notion-status");
-  const notionApply = view.querySelector("#notion-apply");
-  const notionBreakdown = view.querySelector("#notion-breakdown");
-  const notionReport = view.querySelector("#notion-report");
-  const notionSkipMedia = view.querySelector("#notion-skip-media");
-
-  function paintNotionSummary(plan, result = null) {
-    const box = view.querySelector("#notion-summary");
-    const summary = summarise(plan);
-    const duplicates = duplicateProjectNotes(all());
-    const lines = result
-      ? [
-          `Areas linked to Projects: ${summary.links.areasToProjects}`,
-          `Notes linked to Projects: ${summary.links.notesToProjects}`,
-          `Notes linked to Areas: ${summary.links.notesToAreas}`,
-          `Notebooks linked to Areas: ${summary.links.notebooksToAreas}`,
-          `Notes linked to Notebooks: ${summary.links.notesToNotebooks}`,
-          `Notes linked to Topics: ${summary.links.notesToTopics}`,
-          `New nodes added: ${result.created} · Existing nodes updated with links: ${result.updated}`,
-          ...(result.cleanedLines
-            ? [`Cleaned ${result.cleanedLines} metadata lines in ${result.cleanedNotes} note${result.cleanedNotes === 1 ? "" : "s"}`]
-            : []),
-        ]
-      : [
-          `Areas linked to Projects: ${summary.links.areasToProjects}`,
-          `Notes linked to Projects: ${summary.links.notesToProjects}`,
-          `Notes linked to Areas: ${summary.links.notesToAreas}`,
-          `Notebooks linked to Areas: ${summary.links.notebooksToAreas}`,
-          `Notes linked to Notebooks: ${summary.links.notesToNotebooks}`,
-          `Notes linked to Topics: ${summary.links.notesToTopics}`,
-          `${summary.created} new · ${summary.updated} existing to update (edited prose is kept)`,
-        ];
-    box.innerHTML = `<ul class="notion-lines">${lines.map((line) => `<li>${esc(line)}</li>`).join("")}</ul>
-      ${unrecognisedLines(summary.unrecognised)}
-      ${
-        duplicates.length
-          ? `<p class="hint">${duplicates.length} note${duplicates.length === 1 ? " duplicates" : "s duplicate"} a project's own page.</p>
-             <button class="btn btn-quiet btn-sm" type="button" id="notion-dedupe">Remove duplicate project notes (${duplicates.length})</button>`
-          : `<p class="hint">No duplicate project notes.</p>`
-      }`;
-    box.hidden = false;
-  }
-
-  function planNotion() {
-    if (!notionFiles) return;
-    const plan = buildImportPlan({ files: notionFiles, existing: all(), skipMedia: notionSkipMedia.checked });
-    const summary = summarise(plan);
-    notionStatus.textContent = plan.nodes.length
-      ? `Found ${summary.text}. Nothing is saved until you import.`
-      : `${summary.text} This zip may be one part of a larger export — upload the part that holds your databases.`;
-    notionReport.textContent = breakdownText(plan);
-    notionBreakdown.open = true;
-    notionPlan = plan;
-    if (plan.nodes.length) {
-      paintNotionSummary(plan);
-      notionBreakdown.hidden = false;
-      notionApply.textContent = `Import ${plan.nodes.length} nodes`;
-      notionApply.hidden = false;
-    } else {
-      notionApply.hidden = true;
-      notionBreakdown.hidden = false;
-    }
-  }
-
-  notionSkipMedia.addEventListener("change", planNotion);
-
-  view.querySelector("#notion-file").addEventListener("change", async (event) => {
-    const file = event.target.files?.[0];
-    if (!file) return;
-    notionPlan = null;
-    notionFiles = null;
-    notionApply.hidden = true;
-    notionBreakdown.hidden = true;
-    notionStatus.textContent = `Reading “${file.name}”…`;
-    try {
-      notionFiles = await unzip(new Uint8Array(await file.arrayBuffer()));
-      planNotion();
-    } catch (error) {
-      notionStatus.textContent = `Could not read that zip: ${error.message}`;
-    } finally {
-      event.target.value = "";
-    }
-  });
-
-  view.querySelector("#notion-copy").addEventListener("click", async (event) => {
-    const button = event.currentTarget;
-    try {
-      await navigator.clipboard.writeText(notionReport.textContent);
-      button.textContent = "Copied";
-    } catch {
-      button.textContent = "Select the text above to copy";
-    }
-    setTimeout(() => {
-      button.textContent = "Copy";
-    }, 2500);
-  });
-
-  notionApply.addEventListener("click", async () => {
-    if (!notionPlan) return;
-    const plan = notionPlan;
-    notionPlan = null;
-    notionApply.disabled = true;
-    try {
-      let shown = 0;
-      const result = await applyImport(plan, {
-        save,
-        onProgress: (done, total) => {
-          if (done - shown < 10 && done !== total) return;
-          shown = done;
-          notionStatus.textContent = `Importing ${done} of ${total}…`;
-        },
-      });
-      notionStatus.textContent = `Imported ${result.total} nodes — ${result.created} new, ${result.updated} updated in place${
-        result.retyped ? `, ${result.retyped} retyped` : ""
-      }.`;
-      paintNotionSummary(plan, result);
-      toast(`Imported ${result.total} nodes from Notion`);
-    } catch (error) {
-      notionStatus.textContent = `Import stopped: ${error.message}. What was written so far is kept.`;
-    } finally {
-      notionApply.hidden = true;
-      notionApply.disabled = false;
-    }
-  });
-
-  view.querySelector("#notion-summary").addEventListener("click", (event) => {
-    const button = event.target.closest("#notion-dedupe");
-    if (!button) return;
-    const duplicates = duplicateProjectNotes(all());
-    if (!duplicates.length) return;
-    const names = duplicates.slice(0, 5).map((note) => note.title);
-    const more = duplicates.length > names.length ? ` and ${duplicates.length - names.length} more` : "";
-    if (
-      !window.confirm(
-        `Delete ${duplicates.length} note${duplicates.length === 1 ? "" : "s"} that duplicate a project's own page?\n\n${names.join(
-          " · ",
-        )}${more}\n\nThe projects stay; their notes stay. This cannot be undone.`,
-      )
-    ) {
-      return;
-    }
-    duplicates.forEach((note) => remove(note.id));
-    toast(`Removed ${duplicates.length} duplicate notes`);
-    renderSettings(view);
-  });
+  // The card keeps its plan and its last result in module state, so a repaint
+  // after the import's store write shows the result instead of a blank card.
+  wireNotionCard(view.querySelector("#notion-card"), { hasMedia });
 
   view.querySelector("#wipe-all").addEventListener("click", () => {
     if (!window.confirm(`Delete all ${counts.nodes} nodes from this device and from Firestore?`)) return;
@@ -460,14 +289,3 @@ window.addEventListener("sb:sync", () => {
   pill.textContent = SYNC_LABEL[state] ?? "Not syncing";
 });
 
-// A `Key: Value` line the importer does not know stays in the page's prose; it is
-// listed here so a property that did not arrive is visible instead of silent.
-function unrecognisedLines(entries) {
-  if (!entries?.length) return "";
-  const total = entries.reduce((sum, entry) => sum + entry.keys.length, 0);
-  const items = entries
-    .map((entry) => `<li><code>${esc(entry.path)}</code> — ${entry.keys.map(esc).join(", ")}</li>`)
-    .join("");
-  return `<p class="hint">${total} property line${total === 1 ? "" : "s"} not recognised (kept as prose):</p>
-    <ul class="notion-lines">${items}</ul>`;
-}
