@@ -26,14 +26,14 @@ import {
 import { esc, fmtDateTime, fmtDay, fmtRelative, toast } from "../util.js";
 import { go } from "../router.js";
 import {
-  bookMeta,
+  bookDetail,
   debounce,
   hasTmdbKey,
   MediaError,
   movieMeta,
   parseMediaUrl,
   playlistMeta,
-  searchBooks,
+  searchBooksAny,
   searchTmdb,
   tmdbDetail,
 } from "../media.js";
@@ -194,7 +194,7 @@ const settingsLink = `<button class="btn btn-primary btn-sm" type="button" data-
 
 const MODE_COPY = {
   tmdb: { label: "Find on TMDB", placeholder: "Film or series name" },
-  books: { label: "Find on Open Library", placeholder: "Book title or author" },
+  books: { label: "Find the book online", placeholder: "Book title or author" },
   playlist: { label: "Paste a link", placeholder: "https://youtube.com/watch?v=…" },
 };
 
@@ -496,7 +496,7 @@ function wireEditorMedia(view, node) {
     results.hidden = false;
     results.innerHTML = `<p class="media-status">Searching…</p>`;
     try {
-      const list = mode === "tmdb" ? await searchTmdb(query, controller.signal) : await searchBooks(query, controller.signal);
+      const list = mode === "tmdb" ? await searchTmdb(query, controller.signal) : await searchBooksAny(query, controller.signal);
       paintResults(list);
     } catch (error) {
       if (error.name === "AbortError") return;
@@ -523,7 +523,7 @@ function wireEditorMedia(view, node) {
         : mode === "tmdb"
           ? "Pick a result and the poster, year, genres and overview are filled in."
           : mode === "books"
-            ? "Open Library needs no key. Pick a result for the cover, author and year."
+            ? "Open Library needs no key; Google Books answers when it has nothing. Pick a result for the cover, author, pages and year."
             : "Paste a YouTube or Spotify link and it becomes a player on the node.";
     paintPicked();
   }
@@ -560,6 +560,16 @@ function wireEditorMedia(view, node) {
       } catch (error) {
         paintError(error);
         return;
+      }
+    } else if (mode === "books") {
+      // A search result carries only title, author and year; the detail call adds
+      // the page count, ISBN, subjects and blurb, which the editor then shows.
+      results.innerHTML = `<p class="media-status">Loading details…</p>`;
+      try {
+        pick = await bookDetail(item);
+      } catch (error) {
+        if (error?.name === "AbortError") return;
+        pick = item;
       }
     } else {
       pick = item;

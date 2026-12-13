@@ -411,11 +411,18 @@ export function isBookType(type) {
   return BOOK_TYPES.includes(type);
 }
 
-// Status groups behind the Book World views (Reading / Yet to Read / Done).
+// Status groups behind the Book World views (Reading / To read / Finished). The
+// Notion "Book World" statuses an import brings in (`Not started`, `In progress`,
+// `Done`, `Reading now`, `Finished`) sit in the same group as their own wording,
+// so a shelf never has a book that belongs to no shelf.
 export const BOOK_STATUS_GROUPS = [
-  { key: "todo", label: "To read", statuses: ["Yet to Read", "Not Found"] },
-  { key: "progress", label: "Reading", statuses: ["Reading", "Paused"] },
-  { key: "complete", label: "Finished", statuses: ["Done", "Dropped"] },
+  { key: "todo", label: "To read", statuses: ["Yet to Read", "Not started", "Want to Read", "Not Found"] },
+  {
+    key: "progress",
+    label: "Reading",
+    statuses: ["Reading", "Reading now", "In progress", "Paused", "On hold"],
+  },
+  { key: "complete", label: "Finished", statuses: ["Done", "Finished", "Completed", "Dropped"] },
 ];
 
 export const BOOK_STATUS = BOOK_STATUS_GROUPS.flatMap((group) => group.statuses);
@@ -426,18 +433,31 @@ export function bookGroupFor(status) {
   return BOOK_STATUS_GROUPS.find((group) => group.statuses.includes(status)) ?? null;
 }
 
+// The shelf a book browses under. A blank or unknown status reads as "to read",
+// which is what a book dragged in from a Notion export without a status means.
+export function bookGroupKeyFor(node) {
+  const status = String(node?.meta?.status ?? "").trim() || BOOK_STATUS_DEFAULT;
+  return bookGroupFor(status)?.key ?? "todo";
+}
+
+// The hub's shelf cards: every book, then one card per status group.
+export const BOOK_STATUS_BUCKETS = [
+  { key: "all", label: "All Books", group: "" },
+  { key: "progress", label: "Reading", group: "progress" },
+  { key: "todo", label: "Want to Read", group: "todo" },
+  { key: "complete", label: "Completed", group: "complete" },
+];
+
+export const BOOK_SORTS = [
+  { key: "added", label: "Recently added" },
+  { key: "title", label: "Title A–Z" },
+  { key: "author", label: "Author A–Z" },
+  { key: "year", label: "Year" },
+  { key: "rating", label: "Personal rating" },
+];
+
 // The Notion `Type` property of a book, stored in `meta.bookType`.
 export const BOOK_TYPE_VALUES = ["Book", "Novel", "Play", "Novel Series"];
-
-export const BOOK_TABS = [
-  { key: "all", label: "All" },
-  { key: "reading", label: "Reading", statuses: BOOK_STATUS_GROUPS[1].statuses },
-  { key: "todo", label: "Yet to Read", statuses: BOOK_STATUS_GROUPS[0].statuses },
-  { key: "done", label: "Done", statuses: BOOK_STATUS_GROUPS[2].statuses },
-  { key: "authors", label: "Authors", groupBy: "author" },
-  { key: "series", label: "Series", groupBy: "series" },
-  { key: "adapted", label: "Adapted to Cinema", flag: "adaptedMovie" },
-];
 
 // Reader labels for the Book World properties, in the order they are shown.
 export const BOOK_META_FIELDS = [
@@ -446,11 +466,21 @@ export const BOOK_META_FIELDS = [
   { key: "genres", label: "Genre", list: true },
   { key: "languages", label: "Language", list: true },
   { key: "series", label: "Series" },
+  { key: "pages", label: "Pages" },
+  { key: "publisher", label: "Publisher" },
+  { key: "isbn", label: "ISBN" },
   { key: "firstRead", label: "First read" },
   { key: "timesRead", label: "Times read" },
   { key: "adaptedMovie", label: "Adapted to cinema" },
   { key: "link", label: "Source link", href: true },
+  { key: "overview", label: "About", long: true },
 ];
+
+// What a book auto-fill writes, and what a manual pick may replace. Everything
+// the reader owns — status, rating, type, dates, the adaptation link, notes — is
+// not on this list and is never touched by a fill.
+export const BOOK_FILL_FIELDS = ["cover", "author", "year", "pages", "genres", "languages", "isbn", "publisher", "overview"];
+
 
 // Reader labels for the Pictures properties, in the order they are shown.
 export const CINEMA_META_FIELDS = [

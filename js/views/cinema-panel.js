@@ -19,6 +19,14 @@ import { patchFor, pickMatch } from "../tmdb-bulk.js";
 
 const text = (value) => String(value ?? "").trim();
 const listOf = (value) => (Array.isArray(value) ? value.map(String).filter(Boolean) : []);
+// Whether a saved `types` list already contains one of the eight, ignoring case
+// and the spaces a typed list picks up (" tv series ").
+const hasType = (types, value) => {
+  const wanted = text(value).toLowerCase();
+  return [types ?? []]
+    .flat(Infinity)
+    .some((entry) => text(entry).toLowerCase() === wanted);
+};
 const splitList = (value) =>
   text(value)
     .split(/[,;]/)

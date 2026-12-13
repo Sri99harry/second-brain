@@ -178,9 +178,9 @@ function render() {
     return;
   }
   setActive(route.name);
-  // Cinema is the one shelf that needs the full width; every other view keeps
-  // the reading column.
-  view.classList.toggle("view-wide", route.name === "cinema");
+  // Cinema and Books are the two shelves that need the full width; every other
+  // view keeps the reading column.
+  view.classList.toggle("view-wide", route.name === "cinema" || route.name === "books");
   try {
     routes[route.name](view, route);
   } catch (error) {

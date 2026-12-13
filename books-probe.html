@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
+    <title>Books test fixture — Second Brain</title>
+    <link rel="stylesheet" href="css/tokens.css" />
+    <link rel="stylesheet" href="css/app.css" />
+    <link rel="stylesheet" href="css/media.css" />
+    <style>
+      body { margin: 0; background: var(--bg); }
+      .probe-banner {
+        margin: 0;
+        padding: 8px var(--s4);
+        background: var(--surface-2);
+        border-bottom: 1px solid var(--border);
+        color: var(--muted);
+        font-family: var(--font-mono);
+        font-size: 12px;
+      }
+      .view { padding: var(--s5) var(--s4) calc(var(--s6) * 2); }
+      /* The app's desktop shell is a 248px rail column plus the view. This fixture
+         has no rail, so it gives the view the whole window instead of letting it
+         land in the rail's 248px. */
+      .app { grid-template-columns: minmax(0, 1fr); }
+    </style>
+  </head>
+  <body>
+    <p class="probe-banner">Test fixture · 14 sample books · your own shelf is put back when you leave this page</p>
+    <main class="app"><div class="view view-wide" id="view"></div></main>
+    <script type="module">
+      // Draws the real Books view from the app's own modules against a fixed
+      // 14-book shelf, so the browser checks are repeatable. The visitor's own
+      // nodes are held in a backup key while this page is open and restored on
+      // the way out; if a session ends without restoring, the next load of this
+      // page puts them back before seeding again.
+      const NODES_KEY = "sb:v1:nodes";
+      const SEEDED_KEY = "sb:v1:seeded";
+      const BACKUP_KEY = "sb:v1:probe-backup";
+
+      const restore = () => {
+        const backup = localStorage.getItem(BACKUP_KEY);
+        if (backup === null) return;
+        const parsed = JSON.parse(backup);
+        if (parsed.nodes === null) localStorage.removeItem(NODES_KEY);
+        else localStorage.setItem(NODES_KEY, parsed.nodes);
+        if (parsed.seeded === null) localStorage.removeItem(SEEDED_KEY);
+        else localStorage.setItem(SEEDED_KEY, parsed.seeded);
+        localStorage.removeItem(BACKUP_KEY);
+      };
+
+      restore();
+      localStorage.setItem(
+        BACKUP_KEY,
+        JSON.stringify({ nodes: localStorage.getItem(NODES_KEY), seeded: localStorage.getItem(SEEDED_KEY) }),
+      );
+
+      const at = (day) => `2026-12-${String(day).padStart(2, "0")}T10:00:00.000Z`;
+      const book = (id, title, meta, day) => ({
+        id, title, type: "book", content: "", createdAt: at(day), updatedAt: at(day),
+        tags: [], links: [], meta,
+      });
+
+      // Offline stand-in covers: an SVG gradient as a data URI, so the hub's
+      // cover cards have real artwork to lay out without any network.
+      const cover = (from, to) =>
+        `data:image/svg+xml;utf8,${encodeURIComponent(
+          `<svg xmlns="http://www.w3.org/2000/svg" width="300" height="450"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${from}"/><stop offset="1" stop-color="${to}"/></linearGradient></defs><rect width="300" height="450" fill="url(#g)"/></svg>`,
+        )}`;
+
+      const nodes = [
+        book("b1", "Dune", { status: "Done", bookType: "Novel", author: "Frank Herbert", genres: ["Science fiction", "Adventure"], languages: ["English"], year: 1965, ratingLabel: "9/10", pages: 412, adaptedMovie: "Dune (2021)", cover: cover("#4a3a1e", "#0b0e14") }, 1),
+        book("b2", "Dune Messiah", { status: "Reading now", bookType: "Novel", author: "Frank Herbert", genres: ["Science fiction"], languages: ["English"], year: 1969, cover: cover("#5f4a1e", "#0b0e14") }, 2),
+        book("b3", "The Dispossessed", { status: "In progress", bookType: "Novel", author: "Ursula K. Le Guin", genres: ["Science fiction", "Utopia"], languages: ["English"], year: 1974, ratingLabel: "10/10", cover: cover("#1e4a3a", "#0b0e14") }, 3),
+        book("b4", "The Left Hand of Darkness", { status: "Not started", bookType: "Novel", author: "Ursula K. Le Guin", genres: ["Science fiction"], languages: ["English"], year: 1969, cover: cover("#1e3a5f", "#0b0e14") }, 4),
+        book("b5", "The Hobbit", { status: "Done", bookType: "Novel", author: "J.R.R. Tolkien", genres: ["Fantasy"], languages: ["English"], year: 1937, ratingLabel: "8/10", cover: cover("#3b2a4d", "#0b0e14") }, 5),
+        book("b6", "Emma", { status: "Finished", bookType: "Novel", author: "Jane Austen", genres: ["Classic", "Romance"], languages: ["English"], year: 1815 }, 6),
+        book("b7", "One Hundred Years of Solitude", { status: "Reading", bookType: "Novel", author: "Gabriel García Márquez", genres: ["Magical realism"], languages: ["Spanish"], year: 1967, cover: cover("#4d4314", "#0b0e14") }, 7),
+        book("b8", "Crime and Punishment", { status: "Paused", bookType: "Novel", author: "Fyodor Dostoevsky", genres: ["Classic", "Philosophy"], languages: ["Russian"], year: 1866, adaptedMovie: "Crime and Punishment (1970)" }, 8),
+        book("b9", "The Master and Margarita", { status: "Want to Read", bookType: "Novel", author: "Mikhail Bulgakov", genres: ["Magical realism", "Satire"], languages: ["Russian"], year: 1967, cover: cover("#5f2a1e", "#0b0e14") }, 9),
+        book("b10", "Sapiens", { status: "Done", bookType: "Book", author: "Yuval Noah Harari", genres: ["History", "Philosophy"], languages: ["English"], year: 2011, ratingLabel: "7/10", cover: cover("#144d3e", "#0b0e14") }, 10),
+        book("b11", "The Art of War", { status: "Dropped", bookType: "Book", author: "Sun Tzu", genres: ["Philosophy", "Strategy"], languages: ["Chinese"], year: -500 }, 11),
+        book("b12", "Hamlet", { status: "Done", bookType: "Play", author: "William Shakespeare", genres: ["Tragedy", "Classic"], languages: ["English"], year: 1603, cover: cover("#2b1e3f", "#0b0e14") }, 12),
+        book("b13", "Beloved", { status: "Not Found", bookType: "Novel", author: "Toni Morrison", genres: ["Historical fiction"], languages: ["English"], year: 1987, adaptedMovie: "Beloved (1998)" }, 13),
+        book("b14", "Ulysses", { status: "", bookType: "Novel", author: "James Joyce", genres: ["Modernism"], languages: ["English"], year: 1922, cover: cover("#2a3f1e", "#0b0e14") }, 14),
+      ];
+
+      localStorage.setItem(NODES_KEY, JSON.stringify(nodes));
+      localStorage.setItem(SEEDED_KEY, "1");
+      window.addEventListener("pagehide", restore);
+      window.addEventListener("beforeunload", restore);
+
+      const { boot } = await import("./js/store.js");
+      const { renderBooks } = await import("./js/views/books.js");
+      const { parseRoute } = await import("./js/router.js");
+      boot();
+
+      const view = document.getElementById("view");
+      const draw = () => renderBooks(view, parseRoute());
+      window.addEventListener("hashchange", draw);
+      draw();
+
+      function overlaps() {
+        const all = [...document.querySelectorAll("body *")].filter((el) => {
+          if (el.id === "geom" || el.id === "geom-detail") return false;
+          if (el.closest("[hidden]")) return false;
+          // Decorative layers (a card's cover collage and its gradient) sit under
+          // the text on purpose; they are aria-hidden, so they are not overlaps.
+          if (el.closest("[aria-hidden='true']")) return false;
+          const rect = el.getBoundingClientRect();
+          return rect.width > 1 && rect.height > 1;
+        });
+        const rects = all.map((el) => [el, el.getBoundingClientRect()]);
+        const hits = [];
+        for (let i = 0; i < rects.length; i += 1) {
+          for (let j = i + 1; j < rects.length; j += 1) {
+            const [a, ra] = rects[i];
+            const [b, rb] = rects[j];
+            if (a.contains(b) || b.contains(a)) continue;
+            const w = Math.min(ra.right, rb.right) - Math.max(ra.left, rb.left);
+            const h = Math.min(ra.bottom, rb.bottom) - Math.max(ra.top, rb.top);
+            if (w > 2 && h > 2) hits.push(`${a.id || a.className || a.tagName} / ${b.id || b.className || b.tagName}`);
+          }
+        }
+        return hits;
+      }
+
+      const report = document.createElement("p");
+      report.id = "geom";
+      const detail = document.createElement("p");
+      detail.id = "geom-detail";
+      document.body.append(report, detail);
+      const measure = () => {
+        const list = overlaps();
+        const width = document.documentElement.scrollWidth;
+        const box = (sel) => Math.round(document.querySelector(sel)?.getBoundingClientRect().width ?? -1);
+        const cols = (sel) => getComputedStyle(document.querySelector(sel) ?? document.body).gridTemplateColumns;
+        report.textContent = list.length || width > window.innerWidth + 1 ? "GEOM BAD" : "GEOM OK";
+        detail.textContent = `GEOM detail n=${list.length} width=${width}/${window.innerWidth} view=${box("#view")} body=${box("#books-body")} section=${box(".hub-section")} grid=${box(".hub-grid")} cols=${cols(".hub-grid")} card=${box(".hub-card")} ${list.slice(0, 3).join(" | ")}`;
+      };
+      measure();
+      setInterval(measure, 250);
+    </script>
+  </body>
+</html>

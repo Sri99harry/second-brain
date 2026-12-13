@@ -227,7 +227,7 @@ export function titleSimilarity(left, right) {
 
 // A trailing sequel number, arabic or roman, so "The Godfather 2" can never
 // settle for "The Godfather".
-function sequelMarker(text) {
+export function sequelMarker(text) {
   const flat = similarityText(text);
   const arabic = flat.match(/(?:^|\s)(\d{1,2})$/);
   if (arabic) return Number(arabic[1]);

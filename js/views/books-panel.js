@@ -8,6 +8,7 @@ import {
   isBookType,
 } from "../catalog.js";
 import { esc, toast } from "../util.js";
+import { bookPickHtml, wireBookPick } from "./books-fill.js";
 
 // Books carry the Notion "Book World" properties. The reader and the editor use
 // one list of fields (BOOK_META_FIELDS) and one Status vocabulary, so an imported
@@ -121,6 +122,7 @@ export function booksPanel(node) {
           ? `<dl class="cinema-facts">${facts}</dl>`
           : `<p class="hint">Author and year arrive from Open Library. Type, genre, language, series and the adapted film are added from Edit.</p>`
       }
+      ${bookPickHtml(node)}
       <div class="cinema-controls">
         <label class="done-toggle" for="book-done">
           <span aria-hidden="true">${finished(status) ? "✓" : "○"}</span>
@@ -133,6 +135,9 @@ export function booksPanel(node) {
 
 export function wireBooksPanel(view, node) {
   if (!isBookType(node.type)) return;
+  wireBookPick(view, node, {
+    after: () => window.dispatchEvent(new Event("sb:redraw")),
+  });
   const status = view.querySelector("#book-status");
   status?.addEventListener("change", () => {
     save({
@@ -249,6 +254,28 @@ export function editorBooksSection(node) {
         )}" placeholder="[[Movie title]]" />
         <span class="hint">A film title links itself once that film is saved in Cinema.</span>
       </div>
+      <div class="cinema-row">
+        <div class="field">
+          <label class="label" for="ed-b-pages">Pages</label>
+          <input class="input" id="ed-b-pages" type="number" min="1" max="20000" value="${esc(meta.pages ?? "")}" />
+        </div>
+        <div class="field">
+          <label class="label" for="ed-b-publisher">Publisher</label>
+          <input class="input" id="ed-b-publisher" type="text" maxlength="120" list="ed-b-publisher-values" value="${esc(
+            meta.publisher ?? "",
+          )}" />
+          ${datalist("ed-b-publisher-values", savedLabels("publisher"))}
+        </div>
+      </div>
+      <div class="field">
+        <label class="label" for="ed-b-isbn">ISBN</label>
+        <input class="input" id="ed-b-isbn" type="text" inputmode="numeric" maxlength="20" value="${esc(meta.isbn ?? "")}" />
+      </div>
+      <div class="field">
+        <label class="label" for="ed-b-overview">About</label>
+        <textarea class="input" id="ed-b-overview" rows="3" maxlength="2000">${esc(meta.overview ?? "")}</textarea>
+        <span class="hint">Open Library or Google Books writes a short description here; edit it freely.</span>
+      </div>
       <div class="field">
         <label class="label" for="ed-b-link">Source link</label>
         <input class="input" id="ed-b-link" type="url" inputmode="url" maxlength="500" value="${esc(
@@ -271,6 +298,10 @@ export function readBooksMeta(view) {
     languages: splitList(value("ed-b-lang")),
     series: value("ed-b-series"),
     year: value("ed-b-year"),
+    pages: value("ed-b-pages") ? Number(value("ed-b-pages")) : "",
+    publisher: value("ed-b-publisher"),
+    isbn: value("ed-b-isbn"),
+    overview: value("ed-b-overview"),
     firstRead: value("ed-b-first"),
     timesRead: value("ed-b-times"),
     adaptedMovie: value("ed-b-adapted").replace(/^\[\[|\]\]$/g, "").trim(),

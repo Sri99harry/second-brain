@@ -279,11 +279,192 @@ export async function searchBooks(query, signal) {
 export function bookMeta(pick, rating = null, notes = "") {
   return {
     olKey: pick.olKey ?? "",
+    googleId: pick.googleId ?? "",
     cover: pick.cover ?? "",
     author: pick.author ?? "",
     year: pick.year ?? null,
+    pages: pick.pages ?? null,
+    genres: pick.genres ?? [],
+    languages: pick.languages ?? [],
+    isbn: pick.isbn ?? "",
+    publisher: pick.publisher ?? "",
+    overview: pick.overview ?? "",
     rating: rating ?? null,
     notes,
+  };
+}
+
+// ── Google Books, the fallback when Open Library has nothing ───────────────
+const GOOGLE_BOOKS = "https://www.googleapis.com/books/v1";
+
+// Open Library editions carry MARC three-letter codes ("fre"), Google Books the
+// two-letter ISO code ("fr"); both end up as the English name in `languages`.
+const MARC_LANGUAGES = {
+  eng: "en",
+  fre: "fr",
+  fra: "fr",
+  ger: "de",
+  deu: "de",
+  spa: "es",
+  ita: "it",
+  rus: "ru",
+  jpn: "ja",
+  chi: "zh",
+  zho: "zh",
+  hin: "hi",
+  ara: "ar",
+  por: "pt",
+  dut: "nl",
+  nld: "nl",
+  swe: "sv",
+  kor: "ko",
+  pol: "pl",
+  tur: "tr",
+  ukr: "uk",
+  heb: "he",
+  gre: "el",
+  ell: "el",
+  rum: "ro",
+  ron: "ro",
+  per: "fa",
+  fas: "fa",
+  swa: "sw",
+};
+
+function bookLanguage(code) {
+  const key = String(code ?? "").trim().split("/").pop().toLowerCase();
+  if (!key) return "";
+  return languageName(MARC_LANGUAGES[key] ?? key.slice(0, 2), key.toUpperCase());
+}
+
+function httpsImage(url) {
+  return String(url ?? "").replace(/^http:/i, "https:");
+}
+
+function isbnOf(info) {
+  const ids = info?.industryIdentifiers ?? [];
+  const found = ids.find((entry) => entry.type === "ISBN_13") ?? ids.find((entry) => entry.type === "ISBN_10");
+  return found?.identifier ?? "";
+}
+
+function pickFromGoogle(item) {
+  const info = item?.volumeInfo ?? {};
+  const cover = httpsImage(info.imageLinks?.thumbnail ?? info.imageLinks?.smallThumbnail ?? "");
+  const year = String(info.publishedDate ?? "").match(/\d{4}/);
+  return {
+    type: "book",
+    typeLabel: "Book",
+    source: "google",
+    googleId: item?.id ?? "",
+    olKey: "",
+    title: info.title || "Untitled",
+    author: (info.authors ?? [])[0] ?? "",
+    year: year ? Number(year[0]) : null,
+    cover,
+    thumb: cover,
+    pages: info.pageCount ?? null,
+    genres: (info.categories ?? []).slice(0, 4),
+    languages: info.language ? [bookLanguage(info.language)].filter(Boolean) : [],
+    isbn: isbnOf(info),
+    publisher: info.publisher ?? "",
+    overview: info.description ?? "",
+  };
+}
+
+export async function searchGoogleBooks(query, signal) {
+  const url = new URL(`${GOOGLE_BOOKS}/volumes`);
+  url.searchParams.set("q", query);
+  url.searchParams.set("maxResults", "8");
+  url.searchParams.set("printType", "books");
+
+  let response;
+  try {
+    response = await fetch(url, { signal });
+  } catch (error) {
+    if (error.name === "AbortError") throw error;
+    throw new MediaError("network", "Google Books could not be reached. Check your connection and try again.");
+  }
+  if (!response.ok) {
+    throw new MediaError("http", `Google Books answered ${response.status}. Try again in a moment.`, response.status);
+  }
+
+  const data = await response.json();
+  return (data.items ?? []).slice(0, 8).map(pickFromGoogle);
+}
+
+// Open Library first, because it is open and has the covers this app uses;
+// Google Books only when Open Library answers with nothing at all. A network or
+// HTTP failure is never papered over with the fallback — the reader is told.
+export async function searchBooksAny(query, signal) {
+  const found = await searchBooks(query, signal);
+  if (found.length) return found;
+  return searchGoogleBooks(query, signal);
+}
+
+async function fetchJson(url, signal, label) {
+  let response;
+  try {
+    response = await fetch(url, { signal });
+  } catch (error) {
+    if (error.name === "AbortError") throw error;
+    throw new MediaError("network", `${label} could not be reached. Check your connection and try again.`);
+  }
+  if (response.status === 404) throw new MediaError("missing", `${label} has no record of this book.`);
+  if (!response.ok) throw new MediaError("http", `${label} answered ${response.status}. Try again in a moment.`, response.status);
+  return response.json();
+}
+
+function overviewOf(description) {
+  if (!description) return "";
+  if (typeof description === "string") return description;
+  return String(description.value ?? "");
+}
+
+// A pick carries only what the search returned; the detail call adds the rest
+// (page count, ISBN, subjects, blurb) from the work and a full edition.
+export async function bookDetail(pick, signal) {
+  if (pick?.googleId) {
+    const data = await fetchJson(
+      `${GOOGLE_BOOKS}/volumes/${encodeURIComponent(pick.googleId)}`,
+      signal,
+      "Google Books",
+    );
+    return { ...pick, ...pickFromGoogle(data), source: "google" };
+  }
+  if (!pick?.olKey) throw new MediaError("missing", "This book has no Open Library or Google Books id to look up.");
+
+  const work = await fetchJson(`${OPEN_LIBRARY}${pick.olKey}.json`, signal, "Open Library");
+  let editions = [];
+  try {
+    const data = await fetchJson(`${OPEN_LIBRARY}${pick.olKey}/editions.json?limit=25`, signal, "Open Library");
+    editions = data.entries ?? [];
+  } catch (error) {
+    if (error.name === "AbortError") throw error;
+    editions = [];
+  }
+  const edition =
+    editions.find((entry) => entry.number_of_pages && (entry.isbn_13?.length || entry.isbn_10?.length)) ??
+    editions.find((entry) => entry.number_of_pages) ??
+    editions[0] ??
+    {};
+  const year =
+    pick.year ?? (Number(String(work.first_publish_date ?? edition.publish_date ?? "").match(/\d{4}/)?.[0]) || null);
+  const subjects = (work.subjects ?? []).filter((subject) => String(subject).length <= 40);
+  const languages = (edition.languages ?? []).map((entry) => bookLanguage(entry.key)).filter(Boolean);
+
+  return {
+    ...pick,
+    source: "openlibrary",
+    title: pick.title || work.title || "Untitled",
+    author: pick.author || "",
+    year,
+    cover: pick.cover || olCover(work.covers?.find((id) => id > 0), "L"),
+    pages: work.number_of_pages ?? edition.number_of_pages ?? pick.pages ?? null,
+    genres: subjects.slice(0, 6),
+    languages: languages.length ? languages : pick.languages ?? [],
+    isbn: edition.isbn_13?.[0] ?? edition.isbn_10?.[0] ?? pick.isbn ?? "",
+    publisher: (edition.publishers ?? [])[0] ?? pick.publisher ?? "",
+    overview: overviewOf(work.description) || pick.overview || "",
   };
 }
 

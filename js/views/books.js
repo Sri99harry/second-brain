@@ -1,49 +1,31 @@
 import { all, findByTitle } from "../store.js";
 import { TYPE_MARK } from "../parser.js";
-import { BOOK_STATUS_DEFAULT, BOOK_TABS, MEDIA_CATALOG, bookGroupFor } from "../catalog.js";
+import { BOOK_SORTS, BOOK_STATUS_DEFAULT, bookGroupFor } from "../catalog.js";
+import {
+  booksOnShelf,
+  countLabel,
+  hubSearch,
+  hubSections,
+  isBookAxis,
+  matchesBookCategory,
+  readSubState,
+  subBooks,
+  subHref,
+  subPage,
+} from "../books-lib.js";
 import { emptyState } from "../rows.js";
 import { esc } from "../util.js";
 
-// The Books section: the Notion "Book World" database as one page. Tabs stand in
-// for the saved views, and filters are built from what is actually saved.
+// Books, in the same two screens Cinema has: `#/books` is the hub (a search box,
+// then cards for the shelves, genres and authors), and `#/books/<axis>/<slug>` is
+// one category with its own search, sort and grid/list.
 
 const ADD_LABEL = "+ Add a book";
 const ADD_ATTR = `data-open-capture data-capture-type="book"`;
-const GROUP_TABS = new Set(BOOK_TABS.filter((item) => item.groupBy).map((item) => item.key));
 
-const FILTERS = [
-  { key: "rating", label: "Rating", read: (meta) => [meta.ratingLabel] },
-  { key: "genre", label: "Genre", read: (meta) => (Array.isArray(meta.genres) ? meta.genres : []) },
-  { key: "language", label: "Language", read: (meta) => (Array.isArray(meta.languages) ? meta.languages : []) },
-  { key: "type", label: "Type", read: (meta) => [meta.bookType] },
-];
+const bookCount = (count) => `${count} ${count === 1 ? "book" : "books"}`;
 
 const statusOf = (node) => node.meta?.status || BOOK_STATUS_DEFAULT;
-
-function matches(node, active) {
-  const meta = node.meta ?? {};
-  for (const filter of FILTERS) {
-    const wanted = active[filter.key];
-    if (!wanted) continue;
-    const values = filter.read(meta).map((value) => String(value ?? ""));
-    if (!values.includes(wanted)) return false;
-  }
-  return true;
-}
-
-function tabFilter(nodes, tab) {
-  const entry = BOOK_TABS.find((item) => item.key === tab);
-  if (!entry || entry.key === "all") return nodes;
-  if (entry.statuses) return nodes.filter((node) => entry.statuses.includes(statusOf(node)));
-  if (entry.flag === "adaptedMovie") return nodes.filter((node) => String(node.meta?.adaptedMovie ?? "").trim());
-  return nodes;
-}
-
-function subtitle(node) {
-  const meta = node.meta ?? {};
-  const bits = [meta.author, meta.year, meta.bookType, meta.series].filter(Boolean);
-  return bits.length ? bits.join(" · ") : MEDIA_CATALOG.book.label;
-}
 
 function statusChip(node) {
   const status = statusOf(node);
@@ -53,67 +35,122 @@ function statusChip(node) {
   )}">${esc(status)}</span>`;
 }
 
-function card(node) {
+function artOf(node, className) {
+  const cover = String(node.meta?.cover ?? "").trim();
+  if (cover) {
+    return `<span class="${className} is-cover"><img src="${esc(
+      cover,
+    )}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" /></span>`;
+  }
+  return `<span class="${className} is-blank is-cover"><span class="shelf-mark" aria-hidden="true">${
+    TYPE_MARK.book
+  }</span></span>`;
+}
+
+function subtitle(node) {
   const meta = node.meta ?? {};
-  const art = meta.cover || "";
-  const rating = meta.ratingLabel || "";
-  return `<a class="shelf-card" href="#/node/${esc(node.id)}">
-      ${
-        art
-          ? `<span class="shelf-art is-cover"><img src="${esc(art)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" /></span>`
-          : `<span class="shelf-art is-blank is-cover"><span class="shelf-mark" aria-hidden="true">${TYPE_MARK.book}</span></span>`
-      }
+  const bits = [meta.author, meta.year].filter(Boolean);
+  return bits.length ? bits.join(" · ") : "Book";
+}
+
+function card(node) {
+  const rating = node.meta?.ratingLabel || "";
+  return `<a class="shelf-card books-card" href="#/node/${esc(node.id)}">
+      ${artOf(node, "shelf-art")}
       <span class="shelf-body">
         <span class="shelf-title">${esc(node.title)}</span>
         <span class="shelf-sub">${esc(subtitle(node))}</span>
-        <span class="shelf-meta">${statusChip(node)}${
-          rating ? `<span class="shelf-rating">${esc(rating)}</span>` : ""
-        }</span>
+        <span class="shelf-meta">${statusChip(node)}${rating ? `<span class="shelf-rating">${esc(rating)}</span>` : ""}</span>
       </span>
     </a>`;
 }
 
-function grid(nodes, empty) {
-  if (!nodes.length) {
-    return `<div id="books-grid">${emptyState({ ...empty, actionLabel: ADD_LABEL, actionAttr: ADD_ATTR })}</div>`;
-  }
-  return `<div class="shelf-grid" id="books-grid">${nodes.map(card).join("")}</div>`;
+// The list view: the fields a 2:3 cover card has no room for.
+function row(node) {
+  const meta = node.meta ?? {};
+  const genres = [meta.genres ?? []].flat().filter(Boolean);
+  const languages = [meta.languages ?? []].flat().filter(Boolean);
+  const rating = meta.ratingLabel || "";
+  const sub = [meta.author, meta.publisher, languages.join(", ")].filter(Boolean).join(" · ");
+  return `<a class="cinema-row" href="#/node/${esc(node.id)}">
+      ${artOf(node, "row-art")}
+      <span class="row-main">
+        <span class="row-title">${esc(node.title)}</span>
+        <span class="row-meta">${esc([meta.year, genres.join(", ")].filter(Boolean).join(" · "))}</span>
+        ${sub ? `<span class="row-sub">${esc(sub)}</span>` : ""}
+      </span>
+      <span class="row-right">${rating ? `<span class="shelf-rating">${esc(rating)}</span>` : ""}${statusChip(node)}</span>
+    </a>`;
 }
 
-// Authors and series are single values, so they group as one entry each; genres
-// and languages are lists and would put the same book under several headings.
-function grouped(list, key, empty) {
-  const groups = new Map();
-  for (const node of list) {
-    const raw = node.meta?.[key];
-    const names = Array.isArray(raw) ? raw : [raw];
-    for (const name of names) {
-      const clean = String(name ?? "").trim();
-      if (!clean) continue;
-      if (!groups.has(clean)) groups.set(clean, []);
-      groups.get(clean).push(node);
-    }
-  }
-  if (!groups.size) return grid([], empty);
-  const names = [...groups.keys()].sort((a, b) => a.localeCompare(b));
-  return `<div class="cinema-groups">${names
-    .map(
-      (name) => `<section class="panel cinema-group" aria-labelledby="gb-${esc(name.replace(/\W+/g, "-"))}">
-        <div class="panel-head">
-          <h2 id="gb-${esc(name.replace(/\W+/g, "-"))}">${esc(name)}</h2>
-          <span class="count">${groups.get(name).length}</span>
-        </div>
-        <div class="shelf-grid">${groups.get(name).map(card).join("")}</div>
-      </section>`,
-    )
-    .join("")}</div>`;
+function resultsHtml(nodes, state) {
+  if (!nodes.length) return "";
+  return state.view === "list"
+    ? `<div class="cinema-list">${nodes.map(row).join("")}</div>`
+    : `<div class="shelf-grid cinema-grid books-grid">${nodes.map(card).join("")}</div>`;
 }
 
-function adaptedList(list, empty) {
-  if (!list.length) return grid([], empty);
-  // The row holds two links (the book and the film), so it cannot itself be an
-  // <a>: nested anchors are invalid and the browser hoists the inner one.
-  return `<div class="list">${list
+function emptyHtml({ title, body }) {
+  return emptyState({ title, body, actionLabel: ADD_LABEL, actionAttr: ADD_ATTR });
+}
+
+function searchField(state, placeholder, label) {
+  return `<div class="cinema-search">
+      <input id="books-q" type="search" value="${esc(state.q)}" placeholder="${esc(
+        placeholder,
+      )}" aria-label="${esc(label)}" autocomplete="off" />
+    </div>`;
+}
+
+function addButton() {
+  return `<button class="btn btn-quiet" type="button" data-open-capture data-capture-type="book">+ Add</button>`;
+}
+
+function hubCardHtml(section, entry) {
+  const art = entry.art ?? [];
+  const artHtml = art.length
+    ? `<span class="hub-art${art.length > 1 ? " is-collage" : " is-single"}" aria-hidden="true">${art
+        .map(
+          (src) =>
+            `<img src="${esc(src)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" />`,
+        )
+        .join("")}</span>`
+    : `<span class="hub-art is-blank" aria-hidden="true"></span>`;
+  return `<a class="hub-card" href="${esc(subHref(section.key, entry.slug))}" data-axis="${esc(
+    section.key,
+  )}" data-layout="${esc(section.layout ?? "compact")}">
+      ${artHtml}
+      <span class="hub-shade" aria-hidden="true"></span>
+      <span class="hub-body">
+        <span class="hub-name">${esc(entry.name)}</span>
+        <span class="hub-count">${bookCount(entry.count)}</span>
+      </span>
+    </a>`;
+}
+
+function hubSectionHtml(section) {
+  const more =
+    section.expandable || section.expanded
+      ? `<button class="hub-more" type="button" data-hub-more="${esc(section.key)}" aria-expanded="${
+          section.expanded
+        }">${section.expanded ? "Show less" : `Show all (${section.total})`}</button>`
+      : "";
+  return `<section class="hub-section" aria-labelledby="hub-${esc(section.key)}" data-axis="${esc(section.key)}">
+      <div class="hub-head">
+        <h3 id="hub-${esc(section.key)}">${esc(section.label)}</h3>
+        <span class="count">${section.total}</span>
+        ${more}
+      </div>
+      <div class="hub-grid" data-layout="${esc(section.layout ?? "compact")}">${section.cards
+        .map((entry) => hubCardHtml(section, entry))
+        .join("")}</div>
+    </section>`;
+}
+
+// The Notion "Adapted to Cinema" view: a row holds two links (the book and the
+// film), so it cannot itself be an <a> — the browser would hoist the inner one.
+function adaptedRows(nodes) {
+  return `<div class="list">${nodes
     .map((node) => {
       const title = String(node.meta?.adaptedMovie ?? "").trim();
       const film = findByTitle(title);
@@ -134,95 +171,180 @@ function adaptedList(list, empty) {
     .join("")}</div>`;
 }
 
-function hrefFor(tab, active) {
-  const params = new URLSearchParams();
-  if (tab !== "all") params.set("tab", tab);
-  for (const filter of FILTERS) if (active[filter.key]) params.set(filter.key, active[filter.key]);
-  const query = params.toString();
-  return `#/books${query ? `?${query}` : ""}`;
+function hubBodyHtml(nodes, expanded) {
+  const shelf = booksOnShelf(nodes);
+  if (!shelf.length) {
+    return emptyHtml({
+      title: "No books yet",
+      body: "The shelf is empty. Add a book, or run the Notion import in Settings to bring the Book World across.",
+    });
+  }
+  return hubSections(nodes, { expanded })
+    .filter((section) => section.cards.length)
+    .map(hubSectionHtml)
+    .join("");
 }
 
-function filterValues(nodes, filter) {
-  const seen = new Map();
-  for (const node of nodes) {
-    for (const value of filter.read(node.meta ?? {})) {
-      const clean = String(value ?? "").trim();
-      if (!clean) continue;
-      seen.set(clean, (seen.get(clean) ?? 0) + 1);
+function renderHub(view, route) {
+  const nodes = all();
+  const state = readSubState(route.query);
+  const expanded = {};
+  const shelf = booksOnShelf(nodes);
+
+  view.innerHTML = `
+    <header class="cinema-head">
+      <div class="section-head">
+        <h2>Books</h2>
+        <span class="count" id="books-count">${bookCount(shelf.length)}</span>
+      </div>
+      <div class="cinema-head-actions">${addButton()}</div>
+    </header>
+    ${searchField(state, "Search every book, author or genre", "Search books")}
+    <div id="books-body"></div>`;
+
+  const body = view.querySelector("#books-body");
+  const input = view.querySelector("#books-q");
+
+  const draw = () => {
+    if (!state.q) {
+      body.innerHTML = hubBodyHtml(nodes, expanded);
+      return;
     }
+    const shown = hubSearch(nodes, state.q);
+    const adapted = shown.filter((node) => matchesBookCategory(node, "status", "adapted"));
+    body.innerHTML = shown.length
+      ? `<div class="cinema-results-head"><p class="results-line">${bookCount(shown.length)} matching “${esc(
+          state.q,
+        )}”</p></div>${resultsHtml(shown, state)}${
+          adapted.length ? `<div class="cinema-results-head"><p class="results-line">Adapted to cinema</p></div>${adaptedRows(adapted)}` : ""
+        }`
+      : emptyHtml({
+          title: "Nothing matches that search",
+          body: `No book matches “${state.q}”. Try an author, a genre or a year.`,
+        });
+  };
+
+  body.addEventListener("click", (event) => {
+    const button = event.target.closest?.("[data-hub-more]");
+    if (!button) return;
+    const key = button.dataset.hubMore;
+    expanded[key] = !expanded[key];
+    body.innerHTML = hubBodyHtml(nodes, expanded);
+    body.querySelector(`[data-hub-more="${key}"]`)?.focus();
+  });
+
+  input.addEventListener("input", () => {
+    state.q = input.value.trim();
+    history.replaceState(null, "", state.q ? `#/books?q=${encodeURIComponent(state.q)}` : "#/books");
+    draw();
+  });
+
+  draw();
+}
+
+function renderSubPage(view, route) {
+  const nodes = all();
+  const axis = route.segments[1];
+  const slug = route.segments[2];
+  const state = readSubState(route.query);
+  const page = subPage(nodes, axis, slug);
+
+  if (!page) {
+    view.innerHTML = `
+      <header class="cinema-head">
+        <div class="section-head"><h2>Category not found</h2></div>
+        <div class="cinema-head-actions">${addButton()}</div>
+      </header>
+      <p class="cinema-note">No category lives at this address. <a href="#/books">Back to Books</a>.</p>`;
+    return;
   }
-  return [...seen.keys()].sort((a, b) => a.localeCompare(b));
+
+  view.innerHTML = `
+    <header class="cinema-head">
+      <a class="cinema-back" href="#/books"><span aria-hidden="true">←</span> Books</a>
+      <div class="section-head">
+        <h2>${esc(page.name)}</h2>
+        <span class="count" id="books-count"></span>
+      </div>
+      <div class="cinema-head-actions">${addButton()}</div>
+    </header>
+    <div class="cinema-subbar">
+      ${searchField(state, `Search in ${page.name.toLowerCase()}`, `Search within ${page.name}`)}
+      <label class="cinema-sort"><span class="sr-only">Sort by</span>
+        <select id="books-sort">${BOOK_SORTS.map(
+          (sort) => `<option value="${esc(sort.key)}"${sort.key === state.sort ? " selected" : ""}>${esc(
+            sort.label,
+          )}</option>`,
+        ).join("")}</select>
+      </label>
+      <div class="view-toggle" role="group" aria-label="Layout">
+        <button class="icon-btn" type="button" data-view="grid" aria-pressed="${state.view === "grid"}">Grid</button>
+        <button class="icon-btn" type="button" data-view="list" aria-pressed="${state.view === "list"}">List</button>
+      </div>
+    </div>
+    <div id="books-body"></div>`;
+
+  const body = view.querySelector("#books-body");
+  const count = view.querySelector("#books-count");
+  const input = view.querySelector("#books-q");
+  const sort = view.querySelector("#books-sort");
+
+  const draw = () => {
+    const shown = subBooks(nodes, page, state);
+    count.textContent = countLabel(page, shown.length);
+    if (page.value === "adapted" && !state.q && state.view === "grid") {
+      body.innerHTML = shown.length
+        ? `<div class="cinema-results-head"><p class="results-line">${bookCount(shown.length)}</p></div>${adaptedRows(shown)}`
+        : emptyHtml({
+            title: `Nothing in ${page.name} yet`,
+            body: "This category is empty. Add a book, or pick another category on the Books hub.",
+          });
+      return;
+    }
+    body.innerHTML = shown.length
+      ? resultsHtml(shown, state)
+      : state.q
+        ? emptyHtml({
+            title: "Nothing matches in this category",
+            body: `No book in ${page.name} matches “${state.q}”. Clear the search to see the whole category.`,
+          })
+        : emptyHtml({
+            title: `Nothing in ${page.name} yet`,
+            body: "This category is empty. Add a book, or pick another category on the Books hub.",
+          });
+    view.querySelectorAll("[data-view]").forEach((button) => {
+      button.setAttribute("aria-pressed", String(button.dataset.view === state.view));
+    });
+  };
+
+  const sync = () => history.replaceState(null, "", subHref(page.axis, page.slug, state));
+
+  input.addEventListener("input", () => {
+    state.q = input.value.trim();
+    sync();
+    draw();
+  });
+
+  sort.addEventListener("change", () => {
+    state.sort = sort.value;
+    sync();
+    draw();
+  });
+
+  view.querySelectorAll("[data-view]").forEach((button) => {
+    button.addEventListener("click", () => {
+      state.view = button.dataset.view === "list" ? "list" : "grid";
+      sync();
+      draw();
+    });
+  });
+
+  draw();
 }
 
 export function renderBooks(view, route) {
-  const tab = BOOK_TABS.some((item) => item.key === route.query.get("tab")) ? route.query.get("tab") : "all";
-  const active = Object.fromEntries(FILTERS.map((filter) => [filter.key, route.query.get(filter.key) ?? ""]));
-
-  const books = all()
-    .filter((node) => node.type === "book")
-    .sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
-
-  const inTab = (key) => tabFilter(books, key).filter((node) => matches(node, active));
-
-  const shown = inTab(tab);
-  const filtered = Object.values(active).some(Boolean);
-
-  const tabs = BOOK_TABS.map((item) => {
-    const count = inTab(item.key).length;
-    const current = item.key === tab;
-    return `<a class="chip${current ? " is-active" : ""}" href="${hrefFor(item.key, active)}"${
-      current ? ' aria-current="true"' : ""
-    }>${esc(item.label)}<span class="n">${count}</span></a>`;
-  }).join("");
-
-  // A filter is only offered once something is saved under it, so the row stays
-  // short and never shows an option nobody uses.
-  const filters = FILTERS.map((filter) => {
-    const values = filterValues(books, filter);
-    if (values.length < 2) return "";
-    const pills = values
-      .map((value) => {
-        const current = active[filter.key] === value;
-        const next = { ...active, [filter.key]: current ? "" : value };
-        return `<a class="pill${current ? " is-active" : ""}" href="${hrefFor(tab, next)}"${
-          current ? ' aria-current="true"' : ""
-        }>${esc(value)}</a>`;
-      })
-      .join("");
-    return `<div class="filter-group"><span class="filter-label">${esc(filter.label)}</span><div class="pills">${pills}</div></div>`;
-  })
-    .filter(Boolean)
-    .join("");
-
-  const empty = {
-    title: filtered || tab !== "all" ? "Nothing here yet" : "No books yet",
-    body:
-      filtered || tab !== "all"
-        ? "No saved book matches this tab and filter. Clear a filter, or add the book on screen with + Add a book."
-        : "Search a title or an author and the cover, author and year arrive from Open Library.",
-  };
-
-  const body = GROUP_TABS.has(tab)
-    ? grouped(shown, BOOK_TABS.find((item) => item.key === tab).groupBy, empty)
-    : tab === "adapted"
-      ? adaptedList(shown, empty)
-      : grid(shown, empty);
-
-  view.innerHTML = `
-    <div class="shelf-head">
-      <div class="section-head">
-        <h1 class="page-title">Books</h1>
-        <span class="count">${books.length} ${books.length === 1 ? "book" : "books"}</span>
-      </div>
-      <button class="btn btn-primary" type="button" data-open-capture data-capture-type="book">${ADD_LABEL}</button>
-    </div>
-    <p class="lede">The Book World shelf: what you are reading, what is waiting, and which books became films. Covers and authors fill themselves in from Open Library.</p>
-
-    <div class="chips cinema-tabs" role="group" aria-label="Book views">${tabs}</div>
-    ${filters ? `<div class="cinema-filters">${filters}</div>` : ""}
-
-    ${body}
-  `;
+  if (route.segments && route.segments.length > 2 && isBookAxis(route.segments[1])) renderSubPage(view, route);
+  else renderHub(view, route);
 
   view.querySelectorAll(".shelf-art img").forEach((img) => {
     img.addEventListener("error", () => {
