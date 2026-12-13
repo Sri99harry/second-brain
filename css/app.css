@@ -314,11 +314,21 @@ button {
   height: 20px;
 }
 
-/* Seven sections on a 390px screen: the label has to give a little. */
+/* Eight sections on a 360px screen: the labels scale with the viewport so the
+   longest one ("Playlists") still fits its column instead of running into the
+   next tab. */
 @media (max-width: 480px) {
   .tab {
-    font-size: 10px;
+    font-size: clamp(9px, 2.45vw, 10px);
     gap: 2px;
+    padding: 0 1px;
+    min-width: 0;
+  }
+
+  .tab span {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .tab svg {
