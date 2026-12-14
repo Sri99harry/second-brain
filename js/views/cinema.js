@@ -18,7 +18,7 @@ import {
   subTitles,
 } from "../cinema-lib.js";
 import { emptyState } from "../rows.js";
-import { projectorSvg } from "../projector-renderer.js";
+import { beamFigure, projectorFigure, PROJECTOR_ANCHORS } from "../projector-renderer.js";
 import { projectorSound } from "../audio.js";
 import { esc, go, hueOf, posterPair, watchPosters } from "../util.js";
 
@@ -420,7 +420,7 @@ function renderSubPage(view, route) {
 // (State B): the beam blooms, the reels spin up and the worlds bloom outward
 // along filament lines. Escape or a second click folds everything back.
 
-let portal = { live: false, lit: false, onKey: null };
+let portal = { live: false, lit: false, onKey: null, observer: null };
 
 export function cinemaIsLive() {
   return portal.live;
@@ -429,91 +429,143 @@ export function cinemaIsLive() {
 export function leaveCinema() {
   if (!portal.live) return;
   if (portal.onKey) window.removeEventListener("keydown", portal.onKey);
-  portal = { live: false, lit: false, onKey: null };
+  if (portal.observer) portal.observer.disconnect();
+  portal = { live: false, lit: false, onKey: null, observer: null };
+}
+
+// One world's counts, measured from the shelf — never typed in.
+function portalCount(world, nodes) {
+  const live = (kind) => hubCards(nodes, kind).filter((card) => card.count > 0).length;
+  if (world.key === "all") return `${nodes.length.toLocaleString("en-US")} ${nodes.length === 1 ? "title" : "titles"}`;
+  if (world.key === "actors") return `${live("actor").toLocaleString("en-US")} actors`;
+  if (world.key === "directors") return `${live("director").toLocaleString("en-US")} directors`;
+  if (world.key === "collections") return `${collectionGroups(nodes).length} collections`;
+  if (world.key === "language") return `${live("language")} languages`;
+  if (world.key === "genre") return `${live("genre")} genres`;
+  if (world.key === "type") return `${live("type")} types`;
+  return `${live("status")} shelves`;
 }
 
 function portalCardHtml(world, nodes) {
-  let count = 0;
-  let href = `#/cinema/${world.path}`;
-  let unit = "entries";
-  if (world.key === "all") count = nodes.length;
-  else if (world.key === "actors") count = hubCards(nodes, "actor").filter((card) => card.count > 0).length;
-  else if (world.key === "directors") count = hubCards(nodes, "director").filter((card) => card.count > 0).length;
-  else if (world.key === "collections") {
-    count = collectionGroups(nodes).length;
-    unit = "collections";
-  } else if (world.key === "language") {
-    count = hubCards(nodes, "language").filter((card) => card.count > 0).length;
-    unit = "languages";
-  } else if (world.key === "genre") {
-    count = hubCards(nodes, "genre").filter((card) => card.count > 0).length;
-    unit = "genres";
-  } else if (world.key === "type") {
-    count = hubCards(nodes, "type").filter((card) => card.count > 0).length;
-    unit = "types";
-  } else if (world.key === "status") {
-    count = hubCards(nodes, "status").filter((card) => card.count > 0).length;
-    unit = "shelves";
-  }
-  return `<a class="portal-node" href="${esc(href)}" data-world="${esc(world.key)}" data-side="${esc(world.side ?? "left")}" style="--i:${CINEMA_WORLDS.indexOf(world)}">
-      <span class="portal-node-icon" aria-hidden="true">${world.icon}</span>
-      <span class="portal-node-name">${esc(world.label)}</span>
-      <span class="portal-node-blurb">${esc(world.blurb)}</span>
-      <span class="portal-node-count">${count} ${unit}</span>
+  const side = world.side ?? "left";
+  const n = String(world.n ?? 1).padStart(2, "0");
+  return `<a class="portal-node" href="${esc(`#/cinema/${world.path}`)}" data-world="${esc(world.key)}" data-side="${esc(side)}" data-n="${n}" style="--i:${(world.n ?? 1) - 1};--row:${world.row ?? 0}">
+      <span class="portal-node-badge" aria-hidden="true">${world.icon}</span>
+      <span class="portal-node-body">
+        <span class="portal-node-name"><span class="portal-node-n">${n} /</span> ${esc(world.label)}</span>
+        <span class="portal-node-blurb">${esc(world.blurb)}</span>
+        <span class="portal-node-count">${esc(portalCount(world, nodes))}</span>
+      </span>
     </a>`;
+}
+
+// Filaments are measured, not designed: each badge's projector-facing edge is
+// joined to the lens point by a quadratic curve, so the lines hold at any width.
+function drawFilaments(stage, svg, heroEl) {
+  const img = heroEl.querySelector(".projector-img");
+  if (!img || !img.naturalWidth) return;
+  const stageBox = stage.getBoundingClientRect();
+  if (!stageBox.width) return;
+  const box = img.getBoundingClientRect();
+  const lensX = box.left - stageBox.left + (box.width * PROJECTOR_ANCHORS.lens.x) / 100;
+  const lensY = box.top - stageBox.top + (box.height * PROJECTOR_ANCHORS.lens.y) / 100;
+  const parts = [];
+  let i = 0;
+  for (const card of stage.querySelectorAll(".portal-node")) {
+    const badge = card.querySelector(".portal-node-badge") ?? card;
+    const b = badge.getBoundingClientRect();
+    const sx = (card.dataset.side === "right" ? b.left : b.right) - stageBox.left;
+    const sy = b.top - stageBox.top + b.height / 2;
+    const cx = sx + (lensX - sx) * 0.58;
+    const cy = sy + (lensY - sy) * 0.14;
+    parts.push(
+      `<path class="portal-filament" style="--i:${i}" d="M${sx.toFixed(1)} ${sy.toFixed(1)} Q${cx.toFixed(1)} ${cy.toFixed(1)} ${lensX.toFixed(1)} ${lensY.toFixed(1)}" />`,
+    );
+    i += 1;
+  }
+  svg.setAttribute("viewBox", `0 0 ${Math.round(stageBox.width)} ${Math.round(stageBox.height)}`);
+  svg.innerHTML = parts.join("");
+  for (const path of svg.querySelectorAll("path")) {
+    path.style.setProperty("--len", `${path.getTotalLength()}`);
+    path.classList.add("is-drawn");
+  }
 }
 
 function renderPortal(view) {
   const nodes = all().filter((node) => node.type === "movie" || node.type === "series");
-  const side = (s) => CINEMA_WORLDS.filter((world) => (world.side ?? "left") === s);
   // One machine, one markup copy: `.portal-center` holds the only projector in
-  // the DOM; CSS grid areas (css/media.css) move it to the desktop middle
-  // column and keep it above the mobile card grid, so no duplicate SVG ids.
-  const hero = `
-        <div class="portal-center">
-          <div class="portal-hero" role="button" tabindex="0" aria-pressed="false" aria-label="A 35mm film projector. Activate to roll film.">
-            ${projectorSvg(readPalette())}
-            <span class="portal-beam" aria-hidden="true"></span>
-          </div>
-          <p class="portal-hint" id="portal-hint">Click the Projector to roll film · ${titleCount(nodes.length)}</p>
-        </div>`;
+  // the DOM and the ring holds the only eight cards. On desktop the ring's cards
+  // are placed into the stage grid by `data-side`/`--row`, so the machine sits
+  // between them; on mobile they stack beneath it.
   view.innerHTML = `
     <div class="portal-stage">
-      ${hero}
-      <nav class="portal-grid" id="portal-ring" aria-label="Cinema worlds" aria-hidden="true">
+      <div class="portal-center">
+        <div class="portal-hero" role="button" tabindex="0" aria-pressed="false" aria-label="A 35mm film projector with ${esc(titleCount(nodes.length))} on its reels. Activate to enter the Cinema World.">
+          <span class="portal-figure">
+            ${projectorFigure()}
+            ${beamFigure()}
+          </span>
+        </div>
+        <p class="portal-hint" id="portal-hint">
+          <span id="portal-hint-text">Click the projector to enter the Cinema World <span class="portal-bullet" aria-hidden="true">•</span> ${esc(titleCount(nodes.length))}</span>
+          <span class="portal-caret" aria-hidden="true"></span>
+        </p>
+      </div>
+      <svg class="portal-filaments" aria-hidden="true" focusable="false"></svg>
+      <nav class="portal-ring" id="portal-ring" aria-label="Cinema worlds" aria-hidden="true" hidden>
         ${CINEMA_WORLDS.map((world) => portalCardHtml(world, nodes)).join("")}
       </nav>
-      <div class="portal-columns" aria-label="Cinema worlds">
-        <nav class="portal-col" data-side="left" aria-hidden="true">
-          ${side("left").map((world) => portalCardHtml(world, nodes)).join("")}
-        </nav>
-        <nav class="portal-col" data-side="right" aria-hidden="true">
-          ${side("right").map((world) => portalCardHtml(world, nodes)).join("")}
-        </nav>
-      </div>
     </div>`;
 
+  const stage = view.querySelector(".portal-stage");
   const heroEl = view.querySelector(".portal-hero");
-  const hint = view.querySelector("#portal-hint");
-  portal = { live: true, lit: false, onKey: null };
+  const ring = view.querySelector("#portal-ring");
+  const hintText = view.querySelector("#portal-hint-text");
+  const filaments = view.querySelector(".portal-filaments");
+  const idleHint = `Click the projector to enter the Cinema World <span class="portal-bullet" aria-hidden="true">•</span> ${esc(titleCount(nodes.length))}`;
+  const litHint = `Click the projector to pause <span class="portal-bullet" aria-hidden="true">•</span> Press Escape to return`;
+  portal = { live: true, lit: false, onKey: null, observer: null };
+
+  // The image is the machine's whole mass: filaments measured before it lands
+  // would start from the wrong box, so redraw once it paints.
+  heroEl.querySelector(".projector-img")?.addEventListener("load", () => {
+    if (portal.lit) requestAnimationFrame(() => drawFilaments(stage, filaments, heroEl));
+  });
+
+  const redraw = () => {
+    if (!portal.lit) return;
+    drawFilaments(stage, filaments, heroEl);
+  };
 
   const setLit = (lit) => {
     portal.lit = lit;
     heroEl.classList.toggle("is-lit", lit);
     heroEl.setAttribute("aria-pressed", lit ? "true" : "false");
-    // Both node containers (desktop columns and mobile grid) follow the state.
-    for (const layer of view.querySelectorAll(".portal-col, .portal-grid")) {
-      layer.classList.toggle("is-lit", lit);
-      layer.setAttribute("aria-hidden", lit ? "false" : "true");
+    hintText.innerHTML = lit ? litHint : idleHint;
+    ring.setAttribute("aria-hidden", lit ? "false" : "true");
+    if (lit) {
+      // Reveal first, then flood the state in on the next frame: the cards'
+      // opacity/translate transitions only run from a painted starting style.
+      ring.hidden = false;
+      requestAnimationFrame(() => {
+        stage.classList.add("is-lit");
+        requestAnimationFrame(redraw);
+      });
+      portal.observer?.disconnect();
+      portal.observer = new ResizeObserver(() => requestAnimationFrame(redraw));
+      portal.observer.observe(stage);
+    } else {
+      stage.classList.remove("is-lit");
+      ring.hidden = true;
+      portal.observer?.disconnect();
+      portal.observer = null;
     }
-    hint.textContent = lit
-      ? "Escape or click the projector to dim the lamp"
-      : `Click the Projector to roll film · ${titleCount(nodes.length)}`;
   };
 
   heroEl.addEventListener("click", () => {
-    setLit(!portal.lit);
-    if (portal.lit) projectorSound();
+    const lit = !portal.lit;
+    setLit(lit);
+    if (lit) projectorSound();
   });
   heroEl.addEventListener("keydown", (event) => {
     if (event.key === "Enter" || event.key === " ") {
@@ -529,21 +581,6 @@ function renderPortal(view) {
     }
   };
   window.addEventListener("keydown", portal.onKey);
-}
-
-// The SVG reads the same palette tokens the UI uses (css/app.css), so the
-// machine and the screen share one re-themeable palette.
-function readPalette() {
-  const style = getComputedStyle(document.documentElement);
-  const pick = (name, fallback) => (style.getPropertyValue(name) || "").trim() || fallback;
-  return {
-    steel: pick("--brain-bg-1", "#141A24"),
-    steelLight: pick("--brain-bg-2", "#263244"),
-    silver: pick("--brain-silver", "#8FA4BE"),
-    ivory: pick("--brain-ivory", "#E8EEF5"),
-    cyan: pick("--brain-cyan", "#67b7d1"),
-    bg1: pick("--brain-bg-1", "#05070b"),
-  };
 }
 
 // ── directory pages: one world's index of cards ───────────────────────────

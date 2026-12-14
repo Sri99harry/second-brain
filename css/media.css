@@ -3402,231 +3402,493 @@ a.pl-credit:hover {
   }
 }
 
-/* ── v56: the Projector Portal — one static SVG machine, no canvas ── */
-
+/* ── v57: the Projector Portal — one rendered machine, eight blooming worlds ── */
+/* The cinema lamp is the only warm light in the app: gold is scoped to this
+   stage, on top of the shared obsidian/ice tokens. */
 .portal-stage {
+  --portal-gold: #e7c48a;
   position: relative;
   overflow-x: clip;
   min-height: calc(100dvh - var(--topbar-h, 56px));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--s6);
+  padding: clamp(28px, 8vh, 88px) 20px var(--s7);
   background:
-    radial-gradient(120% 90% at 50% 8%, rgba(103, 183, 209, 0.07), transparent 55%),
-    radial-gradient(90% 70% at 50% 100%, rgba(139, 126, 200, 0.06), transparent 60%);
-}
-
-/* Mobile: compact projector centered on top, 2-column card grid beneath. */
-.portal-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--s3);
-  align-content: start;
-  padding: var(--s4) 24px var(--s6);
-}
-
-.portal-columns {
-  display: none;
+    radial-gradient(72% 48% at 50% 42%, rgba(6, 8, 13, 0), rgba(3, 4, 8, 0.6) 76%),
+    radial-gradient(120% 90% at 50% 4%, rgba(103, 183, 209, 0.05), transparent 56%);
 }
 
 .portal-center {
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: var(--s6) 24px 0;
+  gap: var(--s4);
+  width: 100%;
 }
 
-/* No dark box around the machine: the hero is transparent and the ignited
-   beam must be free to run past the lens, so overflow stays visible. */
+/* No box around the machine: the flame and the beam must run past the lens. */
 .portal-hero {
-  position: relative;
-  width: 320px;
-  max-width: calc(100vw - 48px);
+  width: min(320px, 62vw);
   cursor: pointer;
-  overflow: visible;
   border-radius: 18px;
+  outline-offset: 10px;
+  -webkit-tap-highlight-color: transparent;
 }
 
 .portal-hero:focus-visible {
-  outline: 2px solid var(--brain-cyan, #67b7d1);
-  outline-offset: 4px;
+  outline: 2px solid var(--portal-gold);
 }
 
-.portal-hero .projector-svg {
+.portal-figure {
+  position: relative;
   display: block;
-  width: 320px;
-  height: 280px;
-  max-width: 100%;
+}
+
+/* The render's dark floor is keyed out and its edges feathered inside the PNG
+   itself (alpha), so the machine composites onto the stage with no rectangle
+   and without depending on a blend mode. */
+.projector-img {
+  display: block;
+  width: 100%;
   height: auto;
 }
 
-/* Volumetric light cone: a CSS element outside the SVG so it can extend
-   past the lens without widening the machine's own box. */
-.portal-beam {
+/* Reel sheen: a warm rim light that turns with the reel. Masked to the outer
+   rim so it reads as metal catching the lamp, not a halo around the reel. */
+.reel-sheen {
   position: absolute;
-  left: 88%;
-  top: 50%;
-  width: 46vw;
-  max-width: 560px;
-  height: 90px;
-  transform: translateY(-50%) scaleX(0.2);
-  transform-origin: left center;
-  background: linear-gradient(90deg, rgba(232, 238, 245, 0.4), rgba(103, 183, 209, 0.16) 45%, transparent 90%);
-  clip-path: polygon(0 38%, 100% 0, 100% 100%, 0 62%);
-  filter: blur(2px);
+  left: var(--x);
+  top: var(--y);
+  width: var(--d);
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
   opacity: 0;
   pointer-events: none;
-  transition: opacity 0.35s ease-out, transform 0.35s ease-out;
+  mix-blend-mode: screen;
+  background: conic-gradient(
+    from 0deg,
+    rgba(255, 231, 184, 0) 0deg,
+    rgba(255, 231, 184, 0.5) 26deg,
+    rgba(255, 231, 184, 0) 66deg,
+    rgba(255, 231, 184, 0) 176deg,
+    rgba(255, 231, 184, 0.2) 200deg,
+    rgba(255, 231, 184, 0) 236deg
+  );
+  -webkit-mask-image: radial-gradient(circle, transparent 44%, #000 52%, #000 88%, transparent 100%);
+  mask-image: radial-gradient(circle, transparent 44%, #000 52%, #000 88%, transparent 100%);
+  transition: opacity 0.5s ease-out;
+}
+
+.portal-hero.is-lit .reel-sheen {
+  opacity: 0.85;
+  animation: reel-sheen-turn 2.6s linear infinite;
+}
+
+/* Aura: the lamp's warmth spilling onto the machine body. */
+.portal-aura {
+  position: absolute;
+  left: 50%;
+  top: 54%;
+  width: 118%;
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%) scale(0.86);
+  border-radius: 50%;
+  pointer-events: none;
+  opacity: 0;
+  mix-blend-mode: screen;
+  background: radial-gradient(circle, rgba(255, 206, 132, 0.24), rgba(255, 206, 132, 0.06) 42%, transparent 66%);
+  transition: opacity 0.7s ease-out, transform 0.7s ease-out;
+}
+
+.portal-hero.is-lit .portal-aura {
+  opacity: 1;
+  transform: translate(-50%, -50%) scale(1);
+}
+
+/* Volumetric cone, fired from the lens anchor past the right edge of the
+   machine. A separate element: the image box cannot hold the light. */
+.portal-beam {
+  position: absolute;
+  left: 82%;
+  top: 57%;
+  width: clamp(120px, 34vw, 520px);
+  height: 42%;
+  transform: translateY(-50%) scaleX(0.05);
+  transform-origin: 0 50%;
+  background: linear-gradient(
+    90deg,
+    rgba(255, 228, 174, 0.62),
+    rgba(255, 206, 130, 0.2) 46%,
+    rgba(255, 206, 130, 0) 88%
+  );
+  clip-path: polygon(0 45%, 100% 0, 100% 100%, 0 55%);
+  filter: blur(3px);
+  mix-blend-mode: screen;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.5s ease-out, transform 0.65s cubic-bezier(0.2, 0.7, 0.3, 1);
 }
 
 .portal-hero.is-lit .portal-beam {
-  opacity: 1;
+  opacity: 0.92;
   transform: translateY(-50%) scaleX(1);
 }
 
-/* Ignited machine: lens core glows, reels turn at their own speeds. */
-.portal-hero #projector-core,
-.portal-hero .projector-svg .projector-core {
+.portal-motes {
+  position: absolute;
+  inset: 0;
+}
+
+.portal-mote {
+  position: absolute;
+  left: var(--x);
+  top: var(--y);
+  width: var(--s);
+  height: var(--s);
+  border-radius: 50%;
+  background: rgba(255, 240, 214, 0.95);
+  box-shadow: 0 0 6px rgba(255, 226, 168, 0.8);
   opacity: 0;
-  transition: opacity 0.3s ease-out;
 }
 
-.portal-hero.is-lit #projector-core {
-  opacity: 1;
+.portal-hero.is-lit .portal-mote {
+  animation: mote-drift 7s linear infinite;
+  animation-delay: var(--d);
 }
 
-.portal-hero.is-lit .reel {
-  animation: reel-spin 0.9s linear infinite;
-}
-
-.portal-hero.is-lit #reel-b {
-  animation: reel-spin 1.15s linear infinite reverse;
-}
-
-@keyframes reel-spin {
-  to {
-    transform: rotate(360deg);
+@keyframes mote-drift {
+  0% {
+    transform: translate3d(0, 0, 0);
+    opacity: 0;
+  }
+  18% {
+    opacity: 0.9;
+  }
+  100% {
+    transform: translate3d(var(--drift), -6px, 0);
+    opacity: 0;
   }
 }
 
 .portal-hint {
-  margin: var(--s3) 0 0;
-  font-family: var(--font-display, Georgia, serif);
-  font-size: 0.95rem;
-  letter-spacing: 0.04em;
-  text-align: center;
-  color: color-mix(in srgb, var(--brain-ivory, #f5f1e6) 78%, transparent);
-  max-width: calc(100vw - 48px);
-}
-
-.portal-node,
-.portal-grid .portal-node {
-  pointer-events: auto;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  max-width: min(520px, calc(100vw - 48px));
+  font-family: var(--font-display, Georgia, "Times New Roman", serif);
+  font-size: 0.95rem;
+  line-height: 1.5;
+  letter-spacing: 0.03em;
+  text-align: center;
+  color: color-mix(in srgb, var(--portal-gold) 86%, white);
+  text-wrap: balance;
+}
+
+.portal-bullet {
+  margin-inline: 4px;
+  color: color-mix(in srgb, var(--portal-gold) 70%, transparent);
+}
+
+/* The mockup's small gold caret under the invitation; gone once the lamp is on. */
+.portal-caret {
+  width: 0;
+  height: 0;
+  border-left: 5px solid transparent;
+  border-right: 5px solid transparent;
+  border-top: 7px solid var(--portal-gold);
+  opacity: 0.85;
+  animation: caret-nudge 2.4s ease-in-out infinite;
+  transition: opacity 0.3s ease-out;
+}
+
+.portal-stage.is-lit .portal-caret {
+  opacity: 0;
+  animation: none;
+}
+
+@keyframes caret-nudge {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(3px);
+  }
+}
+
+/* The eight worlds. State A keeps the whole ring out of the layout, so the
+   dormant screen is the machine and nothing else. */
+.portal-ring {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  /* The badges straddle each card's inner edge; the gap covers their overhang. */
+  gap: var(--s4);
   width: 100%;
-  max-width: 220px;
-  margin-inline: auto;
-  padding: var(--s3);
-  border: 1px solid color-mix(in srgb, var(--brain-silver, #e8eef5) 16%, transparent);
+  max-width: 580px;
+}
+
+.portal-ring[hidden] {
+  display: none;
+}
+
+.portal-node {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-height: 58px;
+  padding: 10px 16px;
+  border: 1px solid color-mix(in srgb, var(--portal-gold) 30%, transparent);
   border-radius: var(--r-md, 14px);
-  background: color-mix(in srgb, var(--brain-bg-1, #05070b) 82%, transparent);
+  background: color-mix(in srgb, var(--brain-bg-1, #05070b) 88%, transparent);
+  color: inherit;
   text-decoration: none;
-  min-height: 44px;
-  transition: border-color 0.2s ease-out, box-shadow 0.2s ease-out;
+  opacity: 0;
+  transform: translateY(8px);
+  transition: opacity 0.4s var(--ease, ease-out), transform 0.4s var(--ease, ease-out),
+    border-color var(--t-fast, 140ms), box-shadow var(--t-fast, 140ms);
+  transition-delay: calc(var(--i) * 55ms);
+}
+
+/* The badge straddles the edge that faces the projector. */
+.portal-node[data-side="left"] {
+  padding: 10px 16px;
+}
+
+.portal-node[data-side="right"] {
+  padding: 10px 16px;
+}
+
+.portal-stage.is-lit .portal-node {
+  opacity: 1;
+  transform: none;
 }
 
 .portal-node:hover,
 .portal-node:focus-visible {
-  border-color: color-mix(in srgb, var(--brain-cyan, #67b7d1) 55%, transparent);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  border-color: color-mix(in srgb, var(--portal-gold) 70%, transparent);
+  box-shadow: 0 14px 34px -18px rgba(0, 0, 0, 0.9), 0 0 0 1px color-mix(in srgb, var(--portal-gold) 22%, transparent);
 }
 
-.portal-node-icon {
-  font-size: 1rem;
-  color: var(--brain-cyan, #67b7d1);
+.portal-node:focus-visible {
+  outline: 2px solid var(--portal-gold);
+  outline-offset: 3px;
+}
+
+.portal-node-badge {
+  position: absolute;
+  top: 50%;
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  border: 1px solid color-mix(in srgb, var(--portal-gold) 58%, transparent);
+  background: radial-gradient(circle at 50% 28%, rgba(231, 196, 138, 0.22), rgba(5, 7, 11, 0.95) 74%);
+  color: color-mix(in srgb, var(--portal-gold) 92%, white);
+  font-size: 0.86rem;
+  line-height: 1;
+  transform: translateY(-50%);
+}
+
+.portal-node[data-side="left"] .portal-node-badge {
+  right: -17px;
+}
+
+.portal-node[data-side="right"] .portal-node-badge {
+  left: -17px;
+}
+
+.portal-node-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
 }
 
 .portal-node-name {
-  font-family: var(--font-display, Georgia, serif);
-  font-size: 1.02rem;
-  letter-spacing: 0.01em;
-  color: var(--brain-ivory, #f5f1e6);
+  font-size: 0.76rem;
+  line-height: 1.3;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: color-mix(in srgb, var(--portal-gold) 92%, white);
+}
+
+.portal-node-n {
+  color: color-mix(in srgb, var(--portal-gold) 62%, transparent);
 }
 
 .portal-node-blurb {
-  font-size: 0.78rem;
-  line-height: 1.4;
-  color: color-mix(in srgb, var(--brain-silver, #e8eef5) 70%, transparent);
+  font-family: var(--font-display, Georgia, "Times New Roman", serif);
+  font-size: 0.84rem;
+  line-height: 1.35;
+  color: var(--brain-ivory, #eef4fa);
 }
 
 .portal-node-count {
-  margin-top: var(--s1);
-  font-size: 0.72rem;
-  font-variant-numeric: tabular-nums;
+  font-size: 0.68rem;
+  line-height: 1.3;
   letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: color-mix(in srgb, var(--brain-violet, #8b7ec8) 85%, white);
+  font-variant-numeric: tabular-nums;
+  color: color-mix(in srgb, var(--muted, #9aa8b8) 88%, white);
+}
+
+/* Phone: the grid is a straight index beneath the machine, so the badges go —
+   two of them would share each 16px gutter — and the number in the title line
+   carries the ring's order instead. */
+@media (max-width: 899px) {
+  .portal-node-badge {
+    display: none;
+  }
+}
+
+/* Filaments: measured at runtime from each badge to the lens, so they hold at
+   any viewport. Hidden while the ring is a plain grid under the machine. */
+.portal-filaments {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: none;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.portal-filament {
+  fill: none;
+  stroke: color-mix(in srgb, var(--portal-gold) 58%, transparent);
+  stroke-width: 1;
+  stroke-linecap: round;
+  opacity: 0;
+}
+
+.portal-filament.is-drawn {
+  animation: filament-draw 0.7s ease-out forwards;
+  animation-delay: calc((var(--i) - 1) * 60ms + 160ms);
+}
+
+@keyframes filament-draw {
+  0% {
+    stroke-dashoffset: var(--len);
+    opacity: 0;
+  }
+  25% {
+    opacity: 0.9;
+  }
+  100% {
+    stroke-dashoffset: 0;
+    opacity: 0.72;
+  }
+}
+
+.portal-node,
+.portal-filaments {
+  z-index: 1;
 }
 
 @media (min-width: 900px) {
-  /* Desktop: the single hero copy drops into the middle column via grid
-     placement — `.portal-center` sits between the two card columns even
-     though it is the first child of `.portal-stage`. The mobile grid hides. */
-  .portal-grid {
-    display: none;
-  }
-  .portal-columns {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) 372px minmax(0, 1fr);
-    grid-template-areas: "left center right";
-    align-items: center;
-    gap: var(--s5);
-    padding: var(--s5) 24px var(--s6);
-  }
-  /* Lift the lone hero into the columns' middle track. */
+  /* Desktop: the machine holds the middle column across all four card rows and
+     the ring's cards are placed into the side columns by side + row, so the
+     eight worlds form the ring around the projector without a second markup. */
   .portal-stage {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 372px minmax(0, 1fr);
-    grid-template-areas: "left center right";
+    grid-template-columns: minmax(0, 1fr) clamp(250px, 25vw, 350px) minmax(0, 1fr);
+    grid-template-rows: repeat(4, minmax(0, auto));
+    align-content: center;
+    column-gap: clamp(44px, 5vw, 92px);
+    row-gap: clamp(12px, 2vh, 26px);
+    padding: var(--s7) 40px;
   }
-  .portal-stage > .portal-center {
-    grid-area: center;
+
+  .portal-center {
+    grid-column: 2;
+    grid-row: 1 / -1;
     align-self: center;
-    padding: 0;
+    justify-self: center;
   }
-  .portal-columns {
+
+  .portal-hero {
+    width: min(330px, 24vw);
+  }
+
+  .portal-filaments {
+    display: block;
+  }
+
+  .portal-stage.is-lit .portal-ring {
     display: contents;
   }
-  .portal-columns .portal-col[data-side="left"] {
-    grid-area: left;
-    display: flex;
-    flex-direction: column;
-    gap: var(--s4);
-    align-items: center;
+
+  .portal-stage:not(.is-lit) .portal-ring {
+    display: none;
   }
-  .portal-columns .portal-col[data-side="right"] {
-    grid-area: right;
-    display: flex;
-    flex-direction: column;
-    gap: var(--s4);
-    align-items: center;
-    /* the beam fires to the right: keep the right column one step clear */
-    padding-left: var(--s5);
+
+  .portal-node {
+    grid-row: calc(var(--row) + 1);
+    width: 100%;
+    max-width: 268px;
+  }
+
+  .portal-node[data-side="left"] {
+    grid-column: 1;
+    justify-self: end;
+  }
+
+  .portal-node[data-side="right"] {
+    grid-column: 3;
+    justify-self: start;
+  }
+}
+
+/* Narrow phones: the capsules drop the descriptor line to two lines at most and
+   the machine gives the ring its room. */
+@media (max-width: 420px) {
+  .portal-stage {
+    gap: var(--s5);
+    padding-inline: 16px;
   }
   .portal-node {
-    padding: var(--s4);
+    padding: 9px 12px;
+    min-height: 52px;
+  }
+  .portal-node-name {
+    font-size: 0.68rem;
+    letter-spacing: 0.06em;
+  }
+  .portal-node-blurb {
+    font-size: 0.76rem;
+  }
+  .portal-node-count {
+    font-size: 0.64rem;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .portal-beam {
+  .portal-beam,
+  .portal-aura,
+  .reel-sheen,
+  .portal-node,
+  .portal-caret {
     transition: none;
   }
-  .portal-hero.is-lit .reel {
+  .portal-hero.is-lit .reel-sheen {
     animation: none;
   }
-  .portal-node,
-  .portal-grid.is-lit .portal-node {
-    transition: none;
+  .portal-hero.is-lit .portal-mote {
+    animation: none;
+    opacity: 0.7;
+  }
+  .portal-caret {
+    animation: none;
+  }
+  .portal-filament.is-drawn {
+    animation: none;
+    opacity: 0.72;
   }
 }
 

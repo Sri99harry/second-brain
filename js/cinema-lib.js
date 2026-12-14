@@ -93,18 +93,21 @@ export function collectionGroups(nodes) {
     .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
 }
 
-// The eight worlds of the portal. `world` marks the entries that get an index
-// page of their own at `#/cinema/<path>`; the four data axes above keep their
-// existing singular card routes.
+// The eight worlds of the portal, in the order their filenames thread around
+// the projector. `n` is the badge number and the ignition stagger, `row` the
+// desktop row (0–3) and `side` the column it sits in: 01/08/07/06 down the
+// left, 02/03/04/05 down the right, so each badge faces the machine.
+// `world` marks the entries that get an index page of their own at
+// `#/cinema/<path>`; the four data axes above keep their singular card routes.
 export const CINEMA_WORLDS = [
-  { key: "type", path: "types", label: "Types of Pictures", icon: "◐", blurb: "Features, sitcoms, documentaries", side: "left" },
-  { key: "genre", path: "genres", label: "Genres & Moods", icon: "◆", blurb: "Thrillers, comedies, romances", side: "left" },
-  { key: "language", path: "languages", label: "Languages", icon: "✎", blurb: "What the shelf speaks", side: "left" },
-  { key: "actors", path: "actors", label: "Actors", icon: "★", blurb: "Browse the shelf by performance", side: "left" },
-  { key: "directors", path: "directors", label: "Directors", icon: "◎", blurb: "Browse the shelf by filmmaker", side: "right" },
-  { key: "status", path: "status", label: "Watchlist & History", icon: "◍", blurb: "Watching, queued, finished", side: "right" },
-  { key: "collections", path: "collections", label: "Collections", icon: "❑", blurb: "Series, franchises and box sets", side: "right" },
-  { key: "all", path: "all", label: "All Titles", icon: "▦", blurb: "Every film and series on the shelf", side: "right" },
+  { key: "type", path: "types", label: "Types of Pictures", icon: "◐", blurb: "Movies, series, sitcoms, documentaries", side: "left", row: 0, n: 1 },
+  { key: "genre", path: "genres", label: "Genres & Moods", icon: "◆", blurb: "Sci-fi, thriller, drama, comedy, noir", side: "right", row: 0, n: 2 },
+  { key: "language", path: "languages", label: "Languages", icon: "✎", blurb: "Every language the shelf speaks", side: "right", row: 1, n: 3 },
+  { key: "actors", path: "actors", label: "Actors World", icon: "★", blurb: "Cast directory, filmographies", side: "right", row: 2, n: 4 },
+  { key: "directors", path: "directors", label: "Directors World", icon: "◎", blurb: "Filmmakers and auteurs", side: "right", row: 3, n: 5 },
+  { key: "status", path: "status", label: "Watchlist & History", icon: "◍", blurb: "Watching, yet to watch, completed", side: "left", row: 3, n: 6 },
+  { key: "collections", path: "collections", label: "Curated Collections", icon: "❑", blurb: "Franchises, box sets, marathons", side: "left", row: 2, n: 7 },
+  { key: "all", path: "all", label: "All Titles", icon: "▦", blurb: "Full searchable index of the shelf", side: "left", row: 1, n: 8 },
 ];
 
 export function cinemaSlug(value) {

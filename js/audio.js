@@ -97,11 +97,14 @@ export function bloomSound() {
   tone({ type: "triangle", freq: 880, to: 1320, dur: 0.6, peak: 0.02, at: 0.12 });
 }
 
-// Projector ignition: a switch clack, then the gated whir of the motor coming
-// up to speed over the same ~0.8 s the lens takes to bloom.
+// Projector ignition: a two-part switch clack — the lever down, then the
+// contact snap — over the gated whir of the motor coming up to speed in the
+// same ~0.8 s the lens takes to bloom.
 export function projectorSound() {
   if (isMuted()) return;
-  tone({ type: "square", freq: 210, to: 90, dur: 0.06, peak: 0.09, filter: 900 });
+  tone({ type: "square", freq: 240, to: 120, dur: 0.035, peak: 0.1, filter: 1800 });
+  tone({ type: "triangle", freq: 1500, to: 700, dur: 0.04, peak: 0.06, at: 0.045, filter: 4200 });
+  tone({ type: "square", freq: 96, to: 88, dur: 0.05, peak: 0.05, at: 0.045, filter: 700 });
   tone({ type: "sawtooth", freq: 42, to: 68, dur: 0.8, peak: 0.05, filter: 320, at: 0.08 });
   tone({ type: "sine", freq: 96, to: 120, dur: 0.7, peak: 0.03, at: 0.08 });
 }
