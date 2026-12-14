@@ -3458,7 +3458,7 @@ a.pl-credit:hover {
 .portal-grip {
   position: absolute;
   left: 50%;
-  bottom: 2px;
+  bottom: -20px;
   transform: translateX(-50%);
   font-family: var(--font-body, system-ui, sans-serif);
   font-size: 0.62rem;

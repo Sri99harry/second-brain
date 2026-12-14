@@ -175,7 +175,10 @@
       // click; both outcomes print into the portal token.
       let portalSample = null;
       let portalSampleAt = 0;
-      let dragNote = "drag=pending";
+      // The drag is its own run (?drag=1): a real click from the browser check
+      // landing next to the synthesised sequence would race it.
+      const dragMode = new URLSearchParams(location.search).has("drag");
+      let dragNote = dragMode ? "drag=pending" : "drag=skipped";
       const dragTest = () => {
         const heroEl = document.querySelector(".portal-hero");
         const stageEl = document.querySelector(".portal-stage");
@@ -298,7 +301,7 @@
         let token;
         if (!lit) {
           token =
-            ringDisplay === "none" && ringHidden && visibleNodes === 0 && sized && painted && engineOk && heroCopies === 1 && fullStage && framedRight && dragNote === "drag=no-toggle turn=yes"
+            ringDisplay === "none" && ringHidden && visibleNodes === 0 && sized && painted && engineOk && heroCopies === 1 && fullStage && framedRight && dragNote === (dragMode ? "drag=no-toggle turn=yes" : "drag=skipped")
               ? `PORTAL A OK nodes=0 engine=${engineSel} ${canvasNote} ${pixelNote} ${frameNote} ${dragNote}`
               : `PORTAL A BAD nodes=${visibleNodes} ring=${ringDisplay} engine=${engine}/${engineSel} sized=${sized} ${pixelNote} ${canvasNote} ${frameNote} ${dragNote} heroes=${heroCopies} fullStage=${fullStage} framed=${framedRight}`;
         } else {
@@ -321,6 +324,10 @@
       const maybeDrag = () => {
         if (dragDone) return;
         const canvasEl = document.querySelector("canvas.projector-canvas");
+        if (!dragMode) {
+          dragDone = true;
+          return;
+        }
         const ready = canvasEl?.__cinemaRenderer && canvasEl.__cinemaRenderer.engine() !== "pending";
         // Only from State A: a lit stage answers a click by returning, which is
         // a different gesture than the drag this test measures.

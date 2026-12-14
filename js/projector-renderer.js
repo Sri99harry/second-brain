@@ -602,7 +602,7 @@ function createCanvasEngine(canvas, options = {}) {
 // ── the WebGL engine: a lit machine on a near-black stage ───────────────────
 // Machine space is shared with the canvas fallback: x right, y up, z toward the
 // viewer, the plinth at y ≈ -0.9 and the reels reaching y ≈ 1.0.
-const MACHINE_LENS = [0.9, -0.3, 0.12];
+const MACHINE_LENS = [0.9, -0.2, 0.18];
 
 // Eight points on the silhouette, one per world, so the filaments fan out over
 // the machine instead of piling onto the lens.
@@ -625,7 +625,7 @@ const MACHINE_PALETTE = {
   pewter: 0x465670,
   ice: 0xdce6f2,
   brass: 0xe5bc6a,
-  celluloid: 0x121720,
+  celluloid: 0x0f151f,
 };
 
 function spriteTexture(THREE) {
@@ -699,7 +699,7 @@ const BEAM_FRAG = `
     float w = uSpread * (0.04 + t * 0.96);
     float radial = 1.0 - smoothstep(0.0, w, r);
     radial = pow(radial, uTight);
-    float axial = smoothstep(0.0, 0.045, t) * (1.0 - smoothstep(0.72, 1.0, t));
+    float axial = smoothstep(0.0, 0.045, t) * (1.0 - smoothstep(0.88, 1.0, t));
     vec3 col = mix(uWarm, uGold, smoothstep(0.0, 0.34, t));
     col = mix(col, uIce, smoothstep(0.42, 0.96, t));
     float a = uLit * uAlpha * radial * axial;
@@ -740,12 +740,19 @@ function createWebglEngine(THREE, canvas, options = {}) {
     box: null,
   };
 
-  const env = environmentTexture(THREE);
+  // MeshStandardMaterial needs a PMREM-filtered environment: a raw equirect
+  // texture leaves the metal flat and dark, which is what made v61 read muddy.
+  const envSource = environmentTexture(THREE);
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const env = pmrem.fromEquirectangular(envSource).texture;
+  envSource.dispose();
+  pmrem.dispose();
   scene.environment = env;
+  scene.environmentIntensity = 1.15;
 
   const hemi = new THREE.HemisphereLight(0x8fa8c8, 0x141b26, 1.35);
   scene.add(hemi);
-  const rimLight = new THREE.DirectionalLight(0x67b7d1, 1.8);
+  const rimLight = new THREE.DirectionalLight(0x67b7d1, 2.2);
   rimLight.position.set(-4.5, 3.4, -3.2);
   scene.add(rimLight);
   const fillLight = new THREE.DirectionalLight(0x9fb8d4, 0.85);
@@ -793,6 +800,13 @@ function createWebglEngine(THREE, canvas, options = {}) {
   for (let i = 0; i < 6; i += 1) {
     add(new THREE.BoxGeometry(0.05, 0.56, 0.6), gunMat, -0.79, -0.3, -0.42 + i * 0.17);
   }
+  // Front detailing: a recessed door seam, a nameplate line and vent slits.
+  add(new THREE.BoxGeometry(0.98, 0.52, 0.02), gunMat, -0.2, -0.34, 0.405);
+  add(new THREE.BoxGeometry(0.86, 0.02, 0.014), iceMat, -0.2, -0.1, 0.416);
+  add(new THREE.BoxGeometry(0.34, 0.014, 0.014), brassMat, -0.44, 0.08, 0.416);
+  for (let i = 0; i < 3; i += 1) {
+    add(new THREE.BoxGeometry(0.16, 0.022, 0.016), pewterMat, 0.56, -0.44 + i * 0.07, 0.414);
+  }
   const handle = add(new THREE.TorusGeometry(0.32, 0.032, 8, 24, Math.PI), iceMat, 0, 0.24, 0);
   handle.rotation.z = 0;
   add(new THREE.BoxGeometry(0.05, 0.16, 0.05), brassMat, -0.32, 0.2, 0);
@@ -832,30 +846,37 @@ function createWebglEngine(THREE, canvas, options = {}) {
   add(new THREE.BoxGeometry(0.08, 0.5, 0.1), chassisMat, 0.46, 0.24, 0.16);
 
   // The celluloid ribbon: right reel → guide roller → film gate → left reel.
+  // The lamp house front face is z = 0.4: the ribbon has to ride in front of it
+  // or it disappears inside the body.
   const filmCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(0.46, 0.16, 0.22),
-    new THREE.Vector3(0.24, -0.02, 0.3),
-    new THREE.Vector3(0.06, -0.34, 0.34),
-    new THREE.Vector3(-0.14, -0.06, 0.3),
-    new THREE.Vector3(-0.5, 0.18, 0.26),
+    new THREE.Vector3(0.46, 0.16, 0.44),
+    new THREE.Vector3(0.24, -0.02, 0.5),
+    new THREE.Vector3(0.06, -0.34, 0.52),
+    new THREE.Vector3(-0.14, -0.06, 0.5),
+    new THREE.Vector3(-0.5, 0.18, 0.44),
   ]);
-  add(new THREE.TubeGeometry(filmCurve, 72, 0.022, 6, false), celluloidMat, 0, 0, 0);
-  const roller = add(new THREE.CylinderGeometry(0.045, 0.045, 0.14, 14), brassMat, 0.06, -0.4, 0.36);
+  add(new THREE.TubeGeometry(filmCurve, 72, 0.03, 8, false), celluloidMat, 0, 0, 0);
+  const roller = add(new THREE.CylinderGeometry(0.048, 0.048, 0.16, 14), brassMat, 0.06, -0.4, 0.52);
   roller.rotation.x = Math.PI / 2;
-  const idler = add(new THREE.CylinderGeometry(0.036, 0.036, 0.12, 12), pewterMat, -0.32, -0.44, 0.3);
+  const idler = add(new THREE.CylinderGeometry(0.038, 0.038, 0.13, 12), pewterMat, -0.32, -0.44, 0.48);
   idler.rotation.x = Math.PI / 2;
-  const gateWheel = add(new THREE.CylinderGeometry(0.05, 0.05, 0.1, 14), brassMat, 0.16, -0.56, 0.28);
+  const gateWheel = add(new THREE.CylinderGeometry(0.055, 0.055, 0.11, 14), brassMat, 0.16, -0.56, 0.46);
   gateWheel.rotation.x = Math.PI / 2;
+  // The gate plate the ribbon crosses, so the path reads as threaded film.
+  add(new THREE.BoxGeometry(0.26, 0.42, 0.04), gunMat, 0.06, -0.34, 0.46);
 
   // The lens barrel: three steps into the lamp house, the glass at the front.
   const lensGroup = new THREE.Group();
-  lensGroup.position.set(MACHINE_LENS[0] - 0.34, MACHINE_LENS[1], MACHINE_LENS[2]);
+  // The mouth sits proud of the lamp house (its edge is x = 0.76), so the lens
+  // reads as a barrel and the beam starts at a visible glass, not in mid-air.
+  lensGroup.position.set(MACHINE_LENS[0] - 0.24, MACHINE_LENS[1], MACHINE_LENS[2]);
   body.add(lensGroup);
-  add(new THREE.CylinderGeometry(0.2, 0.24, 0.18, 26), chassisMat, 0, 0, 0, lensGroup).rotation.z = Math.PI / 2;
-  add(new THREE.CylinderGeometry(0.16, 0.18, 0.14, 26), iceMat, 0.14, 0, 0, lensGroup).rotation.z = Math.PI / 2;
-  add(new THREE.CylinderGeometry(0.2, 0.17, 0.05, 26), brassMat, 0.23, 0, 0, lensGroup).rotation.z = Math.PI / 2;
-  const glass = add(new THREE.CylinderGeometry(0.145, 0.145, 0.02, 26), glassMat, 0.26, 0, 0, lensGroup);
+  add(new THREE.CylinderGeometry(0.2, 0.25, 0.2, 28), gunMat, 0, 0, 0, lensGroup).rotation.z = Math.PI / 2;
+  add(new THREE.CylinderGeometry(0.16, 0.2, 0.12, 28), iceMat, 0.14, 0, 0, lensGroup).rotation.z = Math.PI / 2;
+  add(new THREE.CylinderGeometry(0.21, 0.17, 0.06, 28), brassMat, 0.21, 0, 0, lensGroup).rotation.z = Math.PI / 2;
+  const glass = add(new THREE.CylinderGeometry(0.155, 0.155, 0.02, 28), glassMat, 0.23, 0, 0, lensGroup);
   glass.rotation.z = Math.PI / 2;
+  add(new THREE.TorusGeometry(0.205, 0.022, 8, 32), pewterMat, 0.225, 0, 0, lensGroup).rotation.y = Math.PI / 2;
 
   // A small brass knob beside the reels, catching the rim light.
   add(new THREE.TorusGeometry(0.09, 0.022, 8, 18), brassMat, -0.66, 0.02, 0.3).rotation.y = Math.PI / 2;
@@ -885,7 +906,7 @@ function createWebglEngine(THREE, canvas, options = {}) {
       }),
     );
     const mesh = new THREE.Mesh(geometry, material);
-    mesh.position.set(MACHINE_LENS[0] + 0.26, MACHINE_LENS[1], MACHINE_LENS[2] + 0.02);
+    mesh.position.set(MACHINE_LENS[0] + 0.08, MACHINE_LENS[1], MACHINE_LENS[2]);
     mesh.renderOrder = 8;
     mesh.frustumCulled = false;
     mesh.userData.heightRatio = heightRatio;
@@ -894,16 +915,16 @@ function createWebglEngine(THREE, canvas, options = {}) {
   }
 
   const beamHalo = makeBeam({
-    spread: 0.62,
-    tight: 2.6,
-    alpha: 0.22,
+    spread: 0.42,
+    tight: 2.4,
+    alpha: 0.2,
     heightRatio: 0.62,
     warm: 0xfff2d6,
     gold: 0xe6c47a,
     ice: 0x9ec5e0,
   });
   const beamCore = makeBeam({
-    spread: 0.3,
+    spread: 0.22,
     tight: 1.7,
     alpha: 0.5,
     heightRatio: 0.36,
@@ -926,8 +947,8 @@ function createWebglEngine(THREE, canvas, options = {}) {
       }),
     ),
   );
-  lensGlow.position.set(MACHINE_LENS[0] + 0.34, MACHINE_LENS[1], MACHINE_LENS[2] + 0.04);
-  lensGlow.scale.setScalar(1.1);
+  lensGlow.position.set(MACHINE_LENS[0] + 0.06, MACHINE_LENS[1], MACHINE_LENS[2] + 0.02);
+  lensGlow.scale.setScalar(0.8);
   lensGlow.renderOrder = 9;
   machine.add(lensGlow);
 
@@ -1118,14 +1139,14 @@ function createWebglEngine(THREE, canvas, options = {}) {
       target.y += (bcy - f.cy) * tanV * dist;
       const halfW = Math.max(1e-4, (x1 - x0) / 2);
       const halfH = Math.max(1e-4, (y1 - y0) / 2);
-      const scale = Math.max(halfW / (f.halfW * 0.86), halfH / (f.halfH * 0.86));
+      const scale = Math.max(halfW / (f.halfW * 0.92), halfH / (f.halfH * 0.92));
       dist = Math.max(0.4, Math.min(40, dist * Math.min(2, Math.max(0.5, scale))));
     }
     camera.position.set(target.x, target.y, target.z + dist);
     camera.lookAt(target);
     camera.updateMatrixWorld();
     state.distance = dist;
-    state.beamLen = Math.min(7.5, Math.max(2.2, dist * tanH * 2.2));
+    state.beamLen = Math.min(9, Math.max(2.4, dist * tanH * 2.35));
     applyBeam();
   }
 
@@ -1193,11 +1214,12 @@ function createWebglEngine(THREE, canvas, options = {}) {
 
     state.lit += (state.litTarget - state.lit) * Math.min(1, dt * 0.006);
     beamState.uLit.value = state.lit;
-    lensGlow.material.opacity = 0.15 + state.lit * 0.85;
-    lensGlow.scale.setScalar(0.9 + state.lit * 0.9 + Math.sin(t * 0.004) * 0.04 * state.lit);
+    lensGlow.material.opacity = 0.1 + state.lit * 0.9;
+    lensGlow.scale.setScalar(0.7 + state.lit * 0.5 + Math.sin(t * 0.004) * 0.04 * state.lit);
     glassMat.emissiveIntensity = 0.25 + state.lit * 1.5;
     keyLight.intensity = 26 + state.lit * 12;
     hemi.intensity = 1.35 + state.lit * 0.2;
+    rimLight.intensity = 2.2;
 
     const spin = reduced ? 0 : dt * 0.0012 * state.lit;
     state.spin += spin;

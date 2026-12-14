@@ -613,6 +613,15 @@ function renderPortal(view) {
   fitRenderer(renderer, canvasEl, heroEl);
   renderer.start();
 
+  // The stage changes height in both directions — the eight cards arrive on
+  // ignite and leave on Escape — and the canvas spans it, so every change has
+  // to re-fit the machine or the picture is stretched.
+  portal.observer = new ResizeObserver(() => {
+    fitRenderer(renderer, canvasEl, heroEl);
+    if (portal.lit) requestAnimationFrame(redraw);
+  });
+  portal.observer.observe(stage);
+
 
   const redraw = () => {
     if (!portal.lit) return;
@@ -636,14 +645,14 @@ function renderPortal(view) {
         requestAnimationFrame(redraw);
         if (!portal.anchorRaf) portal.anchorRaf = requestAnimationFrame(() => followAnchors(stage, filaments, renderer, canvasEl));
       });
-      portal.observer?.disconnect();
-      portal.observer = new ResizeObserver(() => requestAnimationFrame(redraw));
-      portal.observer.observe(stage);
     } else {
+      // Filaments belong to State B only: leaving the paths behind drew stray
+      // lines across the whole stage after Escape.
+      if (portal.anchorRaf) cancelAnimationFrame(portal.anchorRaf);
+      portal.anchorRaf = 0;
+      filaments.innerHTML = "";
       stage.classList.remove("is-lit");
       ring.hidden = true;
-      portal.observer?.disconnect();
-      portal.observer = null;
     }
   };
 
