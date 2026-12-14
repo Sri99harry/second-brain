@@ -142,12 +142,12 @@
           // The Type badge is absolutely placed on its own poster (media.css:846),
           // so its box always meets the artwork under it; that pair is not a clash.
           if (el.classList.contains("type-badge")) return false;
-          // The projector canvas is the portal's full-bleed background layer;
-          // everything sits on it by design, so it cannot clash with the nodes.
-          if (el.tagName === "CANVAS") return false;
-          // The portal hint floats over the canvas on purpose and never
-          // intercepts a pointer, so it is not a clash either.
-          if (el.classList.contains("portal-hint")) return false;
+          // The projector is a static SVG now (v56); it is the portal's
+          // backdrop machine and everything sits on it by design.
+          if (el.tagName === "svg" || el.closest("svg")) return false;
+          // The beam and hint are decorative layers over the machine; they
+          // never intercept a pointer, so they are not clashes either.
+          if (el.classList.contains("portal-beam") || el.classList.contains("portal-hint")) return false;
           const rect = el.getBoundingClientRect();
           return rect.width > 1 && rect.height > 1;
         });
@@ -171,6 +171,25 @@
       const detail = document.createElement("p");
       detail.id = "geom-detail";
       document.body.append(report, detail);
+      // v56: the projector must be a single, visible SVG machine — no canvas,
+      // no duplicate hero ids.
+      const svgCheck = () => {
+        const svgs = [...document.querySelectorAll("svg.projector-svg")];
+        const canvases = document.querySelectorAll("canvas").length;
+        const first = svgs[0];
+        const box = first?.getBoundingClientRect();
+        const visible = Boolean(first && box && box.width > 100 && box.height > 100 && getComputedStyle(first).display !== "none");
+        const ids = [...document.querySelectorAll(".portal-hero [id]")].map((el) => el.id);
+        const unique = new Set(ids).size === ids.length;
+        const ok = svgs.length === 1 && canvases === 0 && visible && unique;
+        const note = document.createElement("p");
+        note.id = "svg-check";
+        note.textContent = ok
+          ? `SVG OK n=${svgs.length} w=${Math.round(box.width)} h=${Math.round(box.height)}`
+          : `SVG BAD n=${svgs.length} canvas=${canvases} visible=${visible} unique=${unique}`;
+        document.getElementById("svg-check")?.remove();
+        document.body.append(note);
+      };
       const measure = () => {
         const list = overlaps();
         const width = document.documentElement.scrollWidth;
@@ -180,6 +199,7 @@
         detail.textContent = `GEOM detail n=${list.length} width=${width}/${window.innerWidth} view=${box("#view")} body=${box("#cinema-body")} section=${box(".hub-section")} grid=${box(".hub-grid")} cols=${cols(".hub-grid")} card=${box(".hub-card")} ${list.slice(0, 3).join(" | ")}`;
       };
       measure();
+      svgCheck();
       setInterval(measure, 250);
     </script>
   </body>

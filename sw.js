@@ -1,4 +1,4 @@
-const CACHE = "second-brain-v55";
+const CACHE = "second-brain-v56";
 
 const PRECACHE = [
   "./",

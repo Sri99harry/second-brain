@@ -3402,19 +3402,15 @@ a.pl-credit:hover {
   }
 }
 
-/* ── v55: the Projector Portal — bounded shaded machine, 4+4 card columns ── */
+/* ── v56: the Projector Portal — one static SVG machine, no canvas ── */
 
 .portal-stage {
   position: relative;
+  overflow-x: clip;
   min-height: calc(100dvh - var(--topbar-h, 56px));
   background:
     radial-gradient(120% 90% at 50% 8%, rgba(103, 183, 209, 0.07), transparent 55%),
     radial-gradient(90% 70% at 50% 100%, rgba(139, 126, 200, 0.06), transparent 60%);
-}
-
-/* Desktop: two card columns flanking the fixed 340×300 projector stage. */
-.portal-columns {
-  display: none;
 }
 
 /* Mobile: compact projector centered on top, 2-column card grid beneath. */
@@ -3426,6 +3422,10 @@ a.pl-credit:hover {
   padding: var(--s4) 24px var(--s6);
 }
 
+.portal-columns {
+  display: none;
+}
+
 .portal-center {
   display: flex;
   flex-direction: column;
@@ -3433,28 +3433,15 @@ a.pl-credit:hover {
   padding: var(--s6) 24px 0;
 }
 
-@media (min-width: 900px) {
-  /* Desktop shows the machine once, in the middle column; the mobile hero
-     copy above the card grid is hidden there. */
-  .portal-stage > .portal-center {
-    display: none;
-  }
-  .portal-columns .portal-center {
-    display: flex;
-    padding: 0;
-  }
-}
-
+/* No dark box around the machine: the hero is transparent and the ignited
+   beam must be free to run past the lens, so overflow stays visible. */
 .portal-hero {
   position: relative;
-  width: 340px;
+  width: 320px;
   max-width: calc(100vw - 48px);
-  height: 300px;
   cursor: pointer;
+  overflow: visible;
   border-radius: 18px;
-  background: radial-gradient(90% 90% at 50% 45%, rgba(38, 50, 68, 0.5), rgba(20, 26, 36, 0.2) 60%, transparent);
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
-  overflow: hidden;
 }
 
 .portal-hero:focus-visible {
@@ -3462,12 +3449,61 @@ a.pl-credit:hover {
   outline-offset: 4px;
 }
 
-.portal-hero #projector-canvas {
+.portal-hero .projector-svg {
   display: block;
-  width: 340px;
-  height: 300px;
+  width: 320px;
+  height: 280px;
   max-width: 100%;
-  max-height: 100%;
+  height: auto;
+}
+
+/* Volumetric light cone: a CSS element outside the SVG so it can extend
+   past the lens without widening the machine's own box. */
+.portal-beam {
+  position: absolute;
+  left: 88%;
+  top: 50%;
+  width: 46vw;
+  max-width: 560px;
+  height: 90px;
+  transform: translateY(-50%) scaleX(0.2);
+  transform-origin: left center;
+  background: linear-gradient(90deg, rgba(232, 238, 245, 0.4), rgba(103, 183, 209, 0.16) 45%, transparent 90%);
+  clip-path: polygon(0 38%, 100% 0, 100% 100%, 0 62%);
+  filter: blur(2px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.35s ease-out, transform 0.35s ease-out;
+}
+
+.portal-hero.is-lit .portal-beam {
+  opacity: 1;
+  transform: translateY(-50%) scaleX(1);
+}
+
+/* Ignited machine: lens core glows, reels turn at their own speeds. */
+.portal-hero #projector-core,
+.portal-hero .projector-svg .projector-core {
+  opacity: 0;
+  transition: opacity 0.3s ease-out;
+}
+
+.portal-hero.is-lit #projector-core {
+  opacity: 1;
+}
+
+.portal-hero.is-lit .reel {
+  animation: reel-spin 0.9s linear infinite;
+}
+
+.portal-hero.is-lit #reel-b {
+  animation: reel-spin 1.15s linear infinite reverse;
+}
+
+@keyframes reel-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .portal-hint {
@@ -3486,12 +3522,16 @@ a.pl-credit:hover {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  width: 100%;
+  max-width: 220px;
+  margin-inline: auto;
   padding: var(--s3);
   border: 1px solid color-mix(in srgb, var(--brain-silver, #e8eef5) 16%, transparent);
   border-radius: var(--r-md, 14px);
   background: color-mix(in srgb, var(--brain-bg-1, #05070b) 82%, transparent);
   text-decoration: none;
   min-height: 44px;
+  transition: border-color 0.2s ease-out, box-shadow 0.2s ease-out;
 }
 
 .portal-node:hover,
@@ -3528,30 +3568,65 @@ a.pl-credit:hover {
 }
 
 @media (min-width: 900px) {
+  /* Desktop: the single hero copy drops into the middle column via grid
+     placement — `.portal-center` sits between the two card columns even
+     though it is the first child of `.portal-stage`. The mobile grid hides. */
   .portal-grid {
     display: none;
   }
   .portal-columns {
     display: grid;
     grid-template-columns: minmax(0, 1fr) 372px minmax(0, 1fr);
+    grid-template-areas: "left center right";
     align-items: center;
     gap: var(--s5);
     padding: var(--s5) 24px var(--s6);
   }
-  .portal-col {
+  /* Lift the lone hero into the columns' middle track. */
+  .portal-stage {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 372px minmax(0, 1fr);
+    grid-template-areas: "left center right";
+  }
+  .portal-stage > .portal-center {
+    grid-area: center;
+    align-self: center;
+    padding: 0;
+  }
+  .portal-columns {
+    display: contents;
+  }
+  .portal-columns .portal-col[data-side="left"] {
+    grid-area: left;
     display: flex;
     flex-direction: column;
     gap: var(--s4);
+    align-items: center;
   }
-  .portal-col[data-side="right"] {
+  .portal-columns .portal-col[data-side="right"] {
+    grid-area: right;
+    display: flex;
+    flex-direction: column;
+    gap: var(--s4);
+    align-items: center;
     /* the beam fires to the right: keep the right column one step clear */
     padding-left: var(--s5);
   }
-  .portal-center {
-    padding: 0;
-  }
   .portal-node {
     padding: var(--s4);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .portal-beam {
+    transition: none;
+  }
+  .portal-hero.is-lit .reel {
+    animation: none;
+  }
+  .portal-node,
+  .portal-grid.is-lit .portal-node {
+    transition: none;
   }
 }
 
@@ -3574,11 +3649,4 @@ a.pl-credit:hover {
 /* Hide the floating add button on the cinema route, as on the brain route. */
 body.on-cinema .fab {
   display: none;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .portal-node,
-  .portal-grid.is-lit .portal-node {
-    transition: none;
-  }
 }

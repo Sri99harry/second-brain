@@ -18,7 +18,7 @@ import {
   subTitles,
 } from "../cinema-lib.js";
 import { emptyState } from "../rows.js";
-import { createProjector, STAGE_W, STAGE_H } from "../projector-renderer.js";
+import { projectorSvg } from "../projector-renderer.js";
 import { projectorSound } from "../audio.js";
 import { esc, go, hueOf, posterPair, watchPosters } from "../util.js";
 
@@ -420,17 +420,16 @@ function renderSubPage(view, route) {
 // (State B): the beam blooms, the reels spin up and the worlds bloom outward
 // along filament lines. Escape or a second click folds everything back.
 
-let portal = { renderer: null, lit: false, onKey: null };
+let portal = { live: false, lit: false, onKey: null };
 
 export function cinemaIsLive() {
-  return Boolean(portal.renderer);
+  return portal.live;
 }
 
 export function leaveCinema() {
-  if (!portal.renderer) return;
+  if (!portal.live) return;
   if (portal.onKey) window.removeEventListener("keydown", portal.onKey);
-  portal.renderer.destroy();
-  portal = { renderer: null, lit: false, onKey: null };
+  portal = { live: false, lit: false, onKey: null };
 }
 
 function portalCardHtml(world, nodes) {
@@ -467,10 +466,14 @@ function portalCardHtml(world, nodes) {
 function renderPortal(view) {
   const nodes = all().filter((node) => node.type === "movie" || node.type === "series");
   const side = (s) => CINEMA_WORLDS.filter((world) => (world.side ?? "left") === s);
+  // One machine, one markup copy: `.portal-center` holds the only projector in
+  // the DOM; CSS grid areas (css/media.css) move it to the desktop middle
+  // column and keep it above the mobile card grid, so no duplicate SVG ids.
   const hero = `
         <div class="portal-center">
-          <div class="portal-hero">
-            <canvas id="projector-canvas" width="${STAGE_W}" height="${STAGE_H}" aria-label="A 35mm film projector. Activate to roll film." role="img"></canvas>
+          <div class="portal-hero" role="button" tabindex="0" aria-pressed="false" aria-label="A 35mm film projector. Activate to roll film.">
+            ${projectorSvg(readPalette())}
+            <span class="portal-beam" aria-hidden="true"></span>
           </div>
           <p class="portal-hint" id="portal-hint">Click the Projector to roll film · ${titleCount(nodes.length)}</p>
         </div>`;
@@ -484,54 +487,63 @@ function renderPortal(view) {
         <nav class="portal-col" data-side="left" aria-hidden="true">
           ${side("left").map((world) => portalCardHtml(world, nodes)).join("")}
         </nav>
-        ${hero}
         <nav class="portal-col" data-side="right" aria-hidden="true">
           ${side("right").map((world) => portalCardHtml(world, nodes)).join("")}
         </nav>
       </div>
     </div>`;
 
-  const canvas = view.querySelector("#projector-canvas");
+  const heroEl = view.querySelector(".portal-hero");
   const hint = view.querySelector("#portal-hint");
-  const renderer = createProjector(canvas);
-  renderer.start();
-  portal = { renderer, lit: false, onKey: null };
-  // The hero is rendered twice (mobile stack + desktop middle column); the
-  // duplicate copy carries no canvas, so wire clicks on both but keep one
-  // live canvas/hint pair.
-  const hints = [...view.querySelectorAll("#portal-hint")];
+  portal = { live: true, lit: false, onKey: null };
 
   const setLit = (lit) => {
     portal.lit = lit;
+    heroEl.classList.toggle("is-lit", lit);
+    heroEl.setAttribute("aria-pressed", lit ? "true" : "false");
     // Both node containers (desktop columns and mobile grid) follow the state.
     for (const layer of view.querySelectorAll(".portal-col, .portal-grid")) {
       layer.classList.toggle("is-lit", lit);
       layer.setAttribute("aria-hidden", lit ? "false" : "true");
     }
-    canvas.classList.toggle("is-lit", lit);
-    for (const hint of hints) {
-      hint.textContent = lit
-        ? "Escape or click the projector to dim the lamp"
-        : `Click the Projector to roll film · ${titleCount(nodes.length)}`;
-    }
-    if (lit) renderer.ignite();
-    else renderer.extinguish();
+    hint.textContent = lit
+      ? "Escape or click the projector to dim the lamp"
+      : `Click the Projector to roll film · ${titleCount(nodes.length)}`;
   };
 
-  for (const hero of view.querySelectorAll(".portal-hero")) {
-    hero.addEventListener("click", () => {
-      setLit(!portal.lit);
-      if (portal.lit) projectorSound();
-    });
-  }
+  heroEl.addEventListener("click", () => {
+    setLit(!portal.lit);
+    if (portal.lit) projectorSound();
+  });
+  heroEl.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      heroEl.click();
+    }
+  });
 
   portal.onKey = (event) => {
     if (event.key === "Escape" && portal.lit) {
       setLit(false);
-      canvas.focus?.();
+      heroEl.focus();
     }
   };
   window.addEventListener("keydown", portal.onKey);
+}
+
+// The SVG reads the same palette tokens the UI uses (css/app.css), so the
+// machine and the screen share one re-themeable palette.
+function readPalette() {
+  const style = getComputedStyle(document.documentElement);
+  const pick = (name, fallback) => (style.getPropertyValue(name) || "").trim() || fallback;
+  return {
+    steel: pick("--brain-bg-1", "#141A24"),
+    steelLight: pick("--brain-bg-2", "#263244"),
+    silver: pick("--brain-silver", "#8FA4BE"),
+    ivory: pick("--brain-ivory", "#E8EEF5"),
+    cyan: pick("--brain-cyan", "#67b7d1"),
+    bg1: pick("--brain-bg-1", "#05070b"),
+  };
 }
 
 // ── directory pages: one world's index of cards ───────────────────────────
