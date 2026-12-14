@@ -2,9 +2,11 @@ import { all } from "../store.js";
 import { TYPE_MARK } from "../parser.js";
 import { CINEMA_SORTS, CINEMA_STATUS_DEFAULT, cinemaGroupFor } from "../catalog.js";
 import {
+  CINEMA_WORLDS,
   contentTypeOf,
   countLabel,
   formatTabs,
+  hubCardArt,
   hubCards,
   hubRails,
   hubSearch,
@@ -15,6 +17,8 @@ import {
   subTitles,
 } from "../cinema-lib.js";
 import { emptyState } from "../rows.js";
+import { createProjector } from "../projector-renderer.js";
+import { projectorSound } from "../audio.js";
 import { esc, go, hueOf, posterPair, watchPosters } from "../util.js";
 
 watchPosters();
@@ -409,7 +413,199 @@ function renderSubPage(view, route) {
   draw();
 }
 
+// ── the projector portal (State A: the dark machine, waiting) ─────────────
+// `#/cinema` is no longer a card hub: a canvas projector in an obsidian void
+// and eight orbital worlds around it. Clicking the projector ignites it
+// (State B): the beam blooms, the reels spin up and the worlds bloom outward
+// along filament lines. Escape or a second click folds everything back.
+
+let portal = { renderer: null, lit: false, onKey: null };
+
+export function cinemaIsLive() {
+  return Boolean(portal.renderer);
+}
+
+export function leaveCinema() {
+  if (!portal.renderer) return;
+  if (portal.onKey) window.removeEventListener("keydown", portal.onKey);
+  portal.renderer.destroy();
+  portal = { renderer: null, lit: false, onKey: null };
+}
+
+function portalCardHtml(world, nodes) {
+  let count = 0;
+  let href = `#/cinema/${world.path}`;
+  if (world.key === "all") count = nodes.length;
+  else if (world.key === "actors" || world.key === "directors") count = hubCards(nodes, world.key.slice(0, -1)).filter((card) => card.count > 0).length;
+  else if (world.key === "collections") count = hubCards(nodes, "collection").filter((card) => card.count > 0).length;
+  else if (world.key === "status") count = hubCards(nodes, "status").filter((card) => card.count > 0).length;
+  else {
+    const kind = { types: "type", genres: "genre", languages: "language" }[world.key];
+    count = hubCards(nodes, kind).filter((card) => card.count > 0).length;
+  }
+  const countLabel = world.key === "status" ? "shelves" : "entries";
+  return `<a class="portal-node" href="${esc(href)}" data-world="${esc(world.key)}" style="--i:${CINEMA_WORLDS.indexOf(world)}">
+      <span class="portal-node-icon" aria-hidden="true">${world.icon}</span>
+      <span class="portal-node-name">${esc(world.label)}</span>
+      <span class="portal-node-blurb">${esc(world.blurb)}</span>
+      <span class="portal-node-count">${count} ${countLabel}</span>
+    </a>`;
+}
+
+function renderPortal(view) {
+  const nodes = all().filter((node) => node.type === "movie" || node.type === "series");
+  view.innerHTML = `
+    <div class="portal-stage">
+      <canvas id="projector-canvas" aria-label="A 16mm film projector. Activate to roll film." role="img"></canvas>
+      <p class="portal-hint" id="portal-hint">Click the Projector to roll film · ${titleCount(nodes.length)}</p>
+      <nav class="portal-ring" id="portal-ring" aria-label="Cinema worlds" aria-hidden="true">
+        ${CINEMA_WORLDS.map((world) => portalCardHtml(world, nodes)).join("")}
+      </nav>
+    </div>`;
+
+  const canvas = view.querySelector("#projector-canvas");
+  const ring = view.querySelector("#portal-ring");
+  const hint = view.querySelector("#portal-hint");
+  const renderer = createProjector(canvas);
+  renderer.start();
+  portal = { renderer, lit: false, onKey: null };
+
+  const setLit = (lit) => {
+    portal.lit = lit;
+    ring.classList.toggle("is-lit", lit);
+    ring.setAttribute("aria-hidden", lit ? "false" : "true");
+    canvas.classList.toggle("is-lit", lit);
+    hint.textContent = lit
+      ? "Escape or click the projector to dim the lamp"
+      : `Click the Projector to roll film · ${titleCount(nodes.length)}`;
+    if (lit) renderer.ignite();
+    else renderer.extinguish();
+  };
+
+  canvas.addEventListener("click", () => {
+    setLit(!portal.lit);
+    if (portal.lit) projectorSound();
+  });
+
+  portal.onKey = (event) => {
+    if (event.key === "Escape" && portal.lit) {
+      setLit(false);
+      canvas.focus?.();
+    }
+  };
+  window.addEventListener("keydown", portal.onKey);
+}
+
+// ── directory pages: one world's index of cards ───────────────────────────
+const DIRECTORY_KINDS = {
+  actors: { kind: "actor", label: "Actors" },
+  directors: { kind: "director", label: "Directors" },
+  collections: { kind: "collection", label: "Collections" },
+  types: { kind: "type", label: "Types" },
+  genres: { kind: "genre", label: "Genres" },
+  languages: { kind: "language", label: "Languages" },
+  status: { kind: "status", label: "Status" },
+};
+
+function directoryCardHtml(world, entry) {
+  const nodes = all().filter((node) => node.type === "movie" || node.type === "series");
+  const art = hubCardArt(nodes, world.kind, entry);
+  const artHtml = art.length
+    ? `<span class="hub-art is-collage" aria-hidden="true">${art
+        .map((src) => `<img src="${esc(src)}" alt="" loading="lazy" decoding="async">`)
+        .join("")}</span>`
+    : `<span class="hub-art is-blank" aria-hidden="true"></span>`;
+  return `<a class="hub-card" href="${esc(subHref(world.kind, entry.slug))}">
+      ${artHtml}
+      <span class="hub-shade" aria-hidden="true"></span>
+      <span class="hub-body">
+        <span class="hub-name">${esc(entry.name)}</span>
+        <span class="hub-count">${titleCount(entry.count)}</span>
+      </span>
+    </a>`;
+}
+
+function renderDirectory(view, route) {
+  const nodes = all().filter((node) => node.type === "movie" || node.type === "series");
+  const world = DIRECTORY_KINDS[route.segments[1]];
+  const state = readSubState(route.query);
+  if (!world) {
+    renderHub(view, route);
+    return;
+  }
+  let cards = hubCards(nodes, world.kind).filter((card) => card.count > 0 || world.kind === "status");
+  if (state.q) {
+    const q = state.q.toLowerCase();
+    cards = cards.filter((entry) => entry.name.toLowerCase().includes(q));
+  }
+  view.innerHTML = `
+    <header class="cinema-head">
+      <a class="cinema-back" href="#/cinema"><span aria-hidden="true">←</span> Cinema</a>
+      <div class="section-head"><h2>${esc(world.label)}</h2><span class="count">${cards.length}</span></div>
+      <div class="cinema-head-actions">${addButton()}</div>
+    </header>
+    ${searchField(state, `Search ${world.label.toLowerCase()}`, `Search ${world.label}`)}
+    <div class="hub-grid" data-layout="compact" id="directory-grid">
+      ${cards.map((entry) => directoryCardHtml(world, entry)).join("")}
+    </div>`;
+  const input = view.querySelector("#cinema-q");
+  input.addEventListener("input", () => {
+    state.q = input.value.trim();
+    const url = state.q ? `#/cinema/${route.segments[1]}?q=${encodeURIComponent(state.q)}` : `#/cinema/${route.segments[1]}`;
+    history.replaceState(null, "", url);
+    const q = state.q.toLowerCase();
+    const grid = view.querySelector("#directory-grid");
+    const shown = cards.filter((entry) => entry.name.toLowerCase().includes(q));
+    grid.innerHTML = shown.map((entry) => directoryCardHtml(world, entry)).join("");
+  });
+}
+
+function renderAllTitles(view, route) {
+  const nodes = all().filter((node) => node.type === "movie" || node.type === "series");
+  const state = readSubState(route.query);
+  view.innerHTML = `
+    <header class="cinema-head">
+      <a class="cinema-back" href="#/cinema"><span aria-hidden="true">←</span> Cinema</a>
+      <div class="section-head"><h2>All Titles</h2><span class="count" id="cinema-count">${titleCount(nodes.length)}</span></div>
+      <div class="cinema-head-actions">${addButton()}</div>
+    </header>
+    ${hubFilterHtml(nodes)}
+    ${searchField(state, "Search every film and series", "Search films and series")}
+    <div id="cinema-body"></div>`;
+  const body = view.querySelector("#cinema-body");
+  const input = view.querySelector("#cinema-q");
+  const draw = () => {
+    const shown = state.q ? hubSearch(nodes, state.q) : nodes;
+    body.innerHTML = shown.length
+      ? resultsHtml(shown, state)
+      : emptyHtml({
+          title: "Nothing matches that search",
+          body: `No film or series matches “${state.q}”. Try a director, a language or a year.`,
+        });
+  };
+  input.addEventListener("input", () => {
+    state.q = input.value.trim();
+    history.replaceState(null, "", state.q ? `#/cinema/all?q=${encodeURIComponent(state.q)}` : "#/cinema/all");
+    draw();
+  });
+  draw();
+}
+
 export function renderCinema(view, route) {
-  if (route.segments && route.segments.length > 2) renderSubPage(view, route);
+  const segments = route.segments ?? [];
+  if (segments.length <= 1) {
+    renderPortal(view);
+    return;
+  }
+  const head = segments[1];
+  if (head === "all") {
+    renderAllTitles(view, route);
+    return;
+  }
+  if (DIRECTORY_KINDS[head] && segments.length === 2) {
+    renderDirectory(view, route);
+    return;
+  }
+  if (segments.length > 2) renderSubPage(view, route);
   else renderHub(view, route);
 }

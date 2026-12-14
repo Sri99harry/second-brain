@@ -14,15 +14,14 @@ import {
 import { startGate } from "./auth-gate.js";
 import { closeMediaSheet, isMediaSheetOpen, openMediaSheet } from "./media-sheet.js";
 import { renderHome } from "./views/home.js";
-import { brainIsLive, leaveBrain, renderBrain } from "./views/brain.js";
-import { renderSearch } from "./views/search.js";
+import { brainIsLive, leaveBrain, renderBrain } from "./views/brain.js";import { renderSearch } from "./views/search.js";
 import { renderProjects } from "./views/projects.js";
 import { renderTags } from "./views/tags.js";
 import { renderNode } from "./views/node.js";
 import { renderTriage } from "./views/triage.js";
 import { renderShelves } from "./views/shelves.js";
 import { renderPlaylists } from "./views/playlists.js";
-import { renderCinema } from "./views/cinema.js";
+import { cinemaIsLive, leaveCinema, renderCinema } from "./views/cinema.js";
 import { renderBooks } from "./views/books.js";
 import { renderSettings } from "./views/settings.js";
 import { isFillRunning } from "./tmdb-bulk.js";
@@ -226,6 +225,10 @@ function render() {
   // stops as soon as any other route takes over.
   document.body.classList.toggle("on-brain", route.name === "home");
   if (route.name !== "home" && brainIsLive()) leaveBrain();
+  // The cinema portal gets the same treatment: its canvas stops when another
+  // route takes over, and the shell chrome stays but the FAB steps aside.
+  document.body.classList.toggle("on-cinema", route.name === "cinema");
+  if (route.name !== "cinema" && cinemaIsLive()) leaveCinema();
   // Cinema and Books are the two shelves that need the full width; every other
   // view keeps the reading column.
   view.classList.toggle(

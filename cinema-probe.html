@@ -142,6 +142,12 @@
           // The Type badge is absolutely placed on its own poster (media.css:846),
           // so its box always meets the artwork under it; that pair is not a clash.
           if (el.classList.contains("type-badge")) return false;
+          // The projector canvas is the portal's full-bleed background layer;
+          // everything sits on it by design, so it cannot clash with the nodes.
+          if (el.tagName === "CANVAS") return false;
+          // The portal hint floats over the canvas on purpose and never
+          // intercepts a pointer, so it is not a clash either.
+          if (el.classList.contains("portal-hint")) return false;
           const rect = el.getBoundingClientRect();
           return rect.width > 1 && rect.height > 1;
         });

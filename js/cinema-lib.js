@@ -69,6 +69,20 @@ export const CINEMA_HUB_SECTIONS = [
   { key: "status", path: "status", label: "Status", layout: "medium", cap: Infinity },
 ];
 
+// The eight worlds of the portal. `world` marks the entries that get an index
+// page of their own at `#/cinema/<path>`; the four data axes above keep their
+// existing singular card routes.
+export const CINEMA_WORLDS = [
+  { key: "all", path: "all", label: "All Titles", icon: "▦", blurb: "Every film and series on the shelf" },
+  { key: "actors", path: "actors", label: "Actors", icon: "★", blurb: "Browse the shelf by performance" },
+  { key: "directors", path: "directors", label: "Directors", icon: "◎", blurb: "Browse the shelf by filmmaker" },
+  { key: "collections", path: "collections", label: "Collections", icon: "❑", blurb: "Series, franchises and box sets" },
+  { key: "type", path: "types", label: "Types", icon: "◐", blurb: "Features, sitcoms, documentaries" },
+  { key: "genre", path: "genres", label: "Genres", icon: "◆", blurb: "Thrillers, comedies, romances" },
+  { key: "language", path: "languages", label: "Languages", icon: "✎", blurb: "What the shelf speaks" },
+  { key: "status", path: "status", label: "Status", icon: "◍", blurb: "Watching, queued, finished" },
+];
+
 export function cinemaSlug(value) {
   return String(value ?? "")
     .toLowerCase()
@@ -84,7 +98,17 @@ const valuesOf = {
   type: (node) => contentTypesOf(node),
   language: (node) => listOf(node.meta?.languages),
   genre: (node) => listOf(node.meta?.genres),
+  actor: (node) => peopleOf(node, "actor"),
+  director: (node) => listOf(node.meta?.directors),
+  collection: (node) => listOf(node.meta?.movieSeries),
 };
+
+// People of one craft, as stored. `meta.directors` may arrive under either
+// spelling; the singular kind is what routes and matching use.
+export function peopleOf(node, kind) {
+  const raw = kind === "director" ? node?.meta?.directors ?? node?.meta?.director : node?.meta?.actors;
+  return listOf(raw);
+}
 
 function counted(nodes, read) {
   const counts = new Map();
@@ -173,12 +197,27 @@ export function hubSections(nodes, { expanded = {} } = {}) {
 
 // A sub-page is the card the URL names, resolved back against the live shelf so
 // a renamed or emptied category lands on a plain not-found page, not a crash.
+// People and collections ride the same machinery: their kinds resolve against
+// their own value lists instead of a hub section.
+const KIND_PATHS = {
+  type: "type",
+  language: "language",
+  genre: "genre",
+  status: "status",
+  actor: "actor",
+  director: "director",
+  collection: "collections",
+};
+
+export function isCinemaSubKind(kind) {
+  return Boolean(KIND_PATHS[kind]);
+}
+
 export function subPage(nodes, kind, slug) {
-  if (!isCinemaHubSection(kind) || !slug) return null;
+  if (!isCinemaSubKind(kind) || !slug) return null;
   const card = hubCards(nodes, kind).find((entry) => entry.slug === slug);
   if (!card) return null;
-  const section = CINEMA_HUB_SECTIONS.find((entry) => entry.key === kind);
-  return { kind, path: section?.path ?? kind, slug, name: card.name, value: card.value, count: card.count };
+  return { kind, path: KIND_PATHS[kind], slug, name: card.name, value: card.value, count: card.count };
 }
 
 export function matchesCategory(node, kind, value) {
@@ -189,13 +228,13 @@ export function matchesCategory(node, kind, value) {
 }
 
 export function subHref(kind, slug, state = {}) {
-  const section = CINEMA_HUB_SECTIONS.find((entry) => entry.key === kind);
+  const path = KIND_PATHS[kind] ?? kind;
   const params = new URLSearchParams();
   if (state.q) params.set("q", state.q);
   if (state.sort && state.sort !== "added") params.set("sort", state.sort);
   if (state.view === "list") params.set("view", "list");
   const search = params.toString();
-  return `#/cinema/${section?.path ?? kind}/${slug}${search ? `?${search}` : ""}`;
+  return `#/cinema/${path}/${slug}${search ? `?${search}` : ""}`;
 }
 
 // The hub's format strip: one tab per content type with the count it holds, so

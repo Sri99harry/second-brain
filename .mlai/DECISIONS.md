@@ -16,3 +16,9 @@
 - `stripViewBlocks` recognises `[x](notion.so/…)`, `[Untitled](Untitled.md)` and `[[Untitled]]`, but only when view option lines (`filters:`/`sort:`…) follow; a lone view link is left alone. A dropped block also drops the lone `### Tasks`/`### Resources`/`### Notes` heading above it.
 - `notionViewCleanup(nodes)` is the maintenance pass behind Settings → “Clean Notion view blocks”: prose-carrying pages only get their blocks stripped, and an `Untitled` page is deleted only when it is empty, untagged and nothing still links to `[[Untitled]]`.
 - `remove(id, { silent: true })` lets that batch run as one write + one `flush()`.
+
+## Media hubs and the detail sheet (v53)
+- Books shelves are disjoint: `On Hold` (statuses “On hold”, “On Hold”, “Paused”) is its own card, so `Reading` excludes those spellings and every book sits on exactly one status card. The card is `onlyIfUsed`, so it stays hidden while nothing is paused. Imported statuses are never dropped from the filter — `Rewatch` stays a Cinema shelf.
+- `js/views/media-detail.js` reads a stored “8/10” `ratingLabel` when `meta.rating` is absent, because imported titles carry only the label; editing writes both.
+- `.hub-selects` wraps and its selects are `max-width: min(160px, 100%)`; at 390px two 160px selects in a 358px row pushed the document to 415px otherwise.
+- The probes' `overlaps()` compares rects intersected with every clipping ancestor, so tabs spilling inside the horizontal `.hub-tabs` strip are not reported as clashes with the filters beside it.
