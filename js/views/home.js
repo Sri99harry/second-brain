@@ -21,7 +21,7 @@ function typeChips(active, counts) {
   }
   return `<div class="chips" role="group" aria-label="Filter by type">${items
     .map((item) => {
-      const href = item.key === "all" ? "#/home" : `#/home?type=${item.key}`;
+      const href = item.key === "all" ? "#/dashboard" : `#/dashboard?type=${item.key}`;
       const isActive = active === item.key;
       return `<a class="chip${isActive ? " is-active" : ""}" href="${href}"${
         isActive ? ' aria-current="true"' : ""
@@ -265,7 +265,7 @@ export function renderHome(view) {
                 title: `No ${TYPE_LABEL[typeFilter] ?? "nodes"} yet`,
                 body: "Nothing of this type in the brain. Capture one, or switch the filter back to everything.",
                 actionLabel: "Show everything",
-                href: "#/home",
+                href: "#/dashboard",
               })
       }
     </section>

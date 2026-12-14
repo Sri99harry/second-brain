@@ -14,6 +14,7 @@ import {
 import { startGate } from "./auth-gate.js";
 import { closeMediaSheet, isMediaSheetOpen, openMediaSheet } from "./media-sheet.js";
 import { renderHome } from "./views/home.js";
+import { brainIsLive, leaveBrain, renderBrain } from "./views/brain.js";
 import { renderSearch } from "./views/search.js";
 import { renderProjects } from "./views/projects.js";
 import { renderTags } from "./views/tags.js";
@@ -145,7 +146,10 @@ function readCaptureMeta(type) {
 }
 
 const routes = {
-  home: renderHome,
+  // The landing is the interactive brain; the old dashboard keeps every link it
+  // had, now on its own route.
+  home: renderBrain,
+  dashboard: renderHome,
   search: renderSearch,
   projects: renderProjects,
   cinema: renderCinema,
@@ -161,7 +165,8 @@ const routes = {
 };
 
 const titles = {
-  home: "Second Brain — Night Index",
+  home: "Second Brain",
+  dashboard: "Index — Second Brain",
   search: "Search — Second Brain",
   projects: "Projects — Second Brain",
   cinema: "Cinema — Second Brain",
@@ -183,6 +188,10 @@ function render() {
     return;
   }
   setActive(route.name === "triage" ? "projects" : route.name);
+  // The brain owns the whole viewport: shell chrome steps aside and its canvas
+  // stops as soon as any other route takes over.
+  document.body.classList.toggle("on-brain", route.name === "home");
+  if (route.name !== "home" && brainIsLive()) leaveBrain();
   // Cinema and Books are the two shelves that need the full width; every other
   // view keeps the reading column.
   view.classList.toggle(
@@ -404,6 +413,8 @@ subscribe(() => {
   // would reset the scroll position and the progress card. It repaints once, when
   // the run ends.
   if (isFillRunning()) return;
+  // The brain repaints its own counts; a full render would reset the bloom.
+  if (parseRoute().name === "home") return;
   render();
 });
 

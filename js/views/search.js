@@ -21,7 +21,8 @@ export function renderSearch(view, route) {
   const counts = stats();
   const topTags = tagCounts(nodes).slice(0, 10);
 
-  let query = route.query.get("q") || "";
+  // `query` is the spelling the brain's My Book branch uses; `q` stays canonical.
+  let query = route.query.get("q") || route.query.get("query") || "";
   const type = route.query.get("type") || "all";
   const tag = route.query.get("tag") || "";
 

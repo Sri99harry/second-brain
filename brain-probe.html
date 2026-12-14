@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
+    <title>Brain test fixture — Second Brain</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,300;0,6..72,400;1,6..72,300&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="css/tokens.css" />
+    <link rel="stylesheet" href="css/app.css" />
+    <link rel="stylesheet" href="css/media.css" />
+    <style>
+      body { margin: 0; background: var(--brain-bg-1); }
+      .probe-banner {
+        position: absolute;
+        left: 0;
+        top: 0;
+        z-index: 90;
+        margin: 0;
+        padding: 0;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip: rect(0 0 0 0);
+        white-space: nowrap;
+        opacity: 0;
+        pointer-events: none;
+      }
+    </style>
+  </head>
+  <body class="on-brain">
+    <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+    <main class="app"><div class="view" id="view"></div></main>
+    <script type="module">
+      const NODES_KEY = "sb:v1:nodes";
+      const SETTINGS_KEY = "sb:v1:settings";
+      const SEEDED_KEY = "sb:v1:seeded";
+      const BACKUP_KEY = "sb:v1:probe-backup";
+
+      const restore = () => {
+        const backup = localStorage.getItem(BACKUP_KEY);
+        if (backup === null) return;
+        const parsed = JSON.parse(backup);
+        if (parsed.nodes === null) localStorage.removeItem(NODES_KEY);
+        else localStorage.setItem(NODES_KEY, parsed.nodes);
+        if (parsed.settings === null) localStorage.removeItem(SETTINGS_KEY);
+        else localStorage.setItem(SETTINGS_KEY, parsed.settings);
+        if (parsed.seeded === null) localStorage.removeItem(SEEDED_KEY);
+        else localStorage.setItem(SEEDED_KEY, parsed.seeded);
+        localStorage.removeItem(BACKUP_KEY);
+      };
+
+      restore();
+      localStorage.setItem(
+        BACKUP_KEY,
+        JSON.stringify({
+          nodes: localStorage.getItem(NODES_KEY),
+          settings: localStorage.getItem(SETTINGS_KEY),
+          seeded: localStorage.getItem(SEEDED_KEY),
+        }),
+      );
+
+      const at = (day) => `2026-12-${String(day).padStart(2, "0")}T10:00:00.000Z`;
+      const node = (id, title, type, content, meta = {}, day = 5) => ({
+        id, title, type, content, createdAt: at(day), updatedAt: at(day), tags: [], links: [], meta,
+      });
+
+      const nodes = [
+        node("m1", "Arrival", "movie", "", { status: "Watched" }, 2),
+        node("m2", "Blade Runner", "movie", "", { status: "Watched" }, 2),
+        node("s1", "The Bear", "series", "", { status: "Watching" }, 2),
+        node("b1", "Hamlet", "book", "", { status: "Read" }, 3),
+        node("b2", "King Lear", "book", "", { status: "Yet to Read" }, 3),
+        node("pl1", "Late night piano", "playlist", "", {}, 3),
+        node("a1", "Health & Fitness", "area", "", { status: "Ongoing" }, 1),
+        node("p1", "Build Garden", "project", "Beds by spring.\n\n[[Health & Fitness]]", { status: "In progress" }, 2),
+        node("nb1", "Garden Log", "notebook", "Weekly entries.", {}, 2),
+        node("tp1", "Soil", "topic", "Everything about the beds.", {}, 2),
+        node("n1", "Seed list", "note", "Tomatoes, beans.", {}, 5),
+        node("n2", "Othello and jealousy", "note", "Lecture four.", {}, 3),
+        node("r1", "Greenhouse design", "research", "Glazing and heat sinks.", {}, 4),
+        node("th1", "Friday idea", "thought", "Start a shelf of first editions.", {}, 4),
+        node("mb1", "My Book", "project", "The novel, chapter by chapter.", { status: "In progress" }, 2),
+        node("mb2", "Chapter one draft", "note", "[[My Book]]\n\nA cold morning in the shed.", {}, 4),
+      ];
+      localStorage.setItem(NODES_KEY, JSON.stringify(nodes));
+      localStorage.setItem(SEEDED_KEY, "1");
+      window.addEventListener("beforeunload", restore);
+
+      const { boot, subscribe } = await import("./js/store.js");
+      const { parseRoute } = await import("./js/router.js");
+      const { renderBrain } = await import("./js/views/brain.js");
+      const { renderSearch } = await import("./js/views/search.js");
+      const { renderHome } = await import("./js/views/home.js");
+      boot();
+      subscribe(() => window.dispatchEvent(new Event("sb:redraw")));
+
+      const view = document.getElementById("view");
+      const draw = () => {
+        const route = parseRoute();
+        if (route.name === "search") renderSearch(view, route);
+        else if (route.name === "dashboard") renderHome(view, route);
+        else renderBrain(view, route);
+      };
+      draw();
+      window.addEventListener("hashchange", draw);
+
+      const probeStatus = document.createElement("p");
+      probeStatus.id = "probe-brain";
+      probeStatus.className = "probe-banner";
+      document.body.append(probeStatus);
+
+      const reportProbe = () => {
+        const brain = document.querySelector("[data-brain]");
+        const cards = [...document.querySelectorAll(".brain-node")];
+        const rects = cards.map((el) => el.getBoundingClientRect());
+        let overlaps = 0;
+        for (let i = 0; i < rects.length; i += 1) {
+          for (let j = i + 1; j < rects.length; j += 1) {
+            const a = rects[i];
+            const b = rects[j];
+            const ox = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+            const oy = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+            if (ox > 1 && oy > 1) overlaps += 1;
+          }
+        }
+        const clipped = rects.filter(
+          (r) =>
+            r.left < -0.5 ||
+            r.right > window.innerWidth + 0.5 ||
+            r.top < -0.5 ||
+            r.bottom > window.innerHeight + 0.5,
+        ).length;
+        const overflow = document.documentElement.scrollWidth > window.innerWidth + 1 ? 1 : 0;
+        const canvas = document.querySelector("[data-brain-canvas]");
+        const w = canvas ? canvas.width : 0;
+        const input = document.getElementById("search-input");
+        const hint = document.querySelector(".brain-hint");
+        const hintBox = hint?.getBoundingClientRect();
+        const hintBits = hint
+          ? [...hint.childNodes]
+              .map((node) => {
+                if (node.nodeType !== 1) return null;
+                const r = node.getBoundingClientRect();
+                return `${node.className}:${Math.round(r.top)}-${Math.round(r.bottom)}`;
+              })
+              .filter(Boolean)
+              .join(",")
+          : "-";
+        probeStatus.textContent = `BRAIN state=${brain?.dataset.state ?? "-"} nodes=${cards.length} overlaps=${overlaps} clipped=${clipped} overflow=${overflow} canvas=${w > 0 ? "on" : "off"} first=${
+          cards[0]?.dataset.brainNode ?? "-"
+        } count0=${cards[0]?.querySelector(".brain-node-count")?.textContent ?? "-"} top=${
+          document.querySelector("[data-brain-search]")?.textContent.replace(/\s+/g, " ").trim() ?? "-"
+        } search=${input ? input.value || "-" : "-"} chip=${
+          document.querySelector(".chip.is-active")?.textContent.replace(/\s+/g, "").trim() ?? "-"
+        } results=${document.getElementById("result-count")?.textContent ?? "-"} hint=${
+          hintBox ? `${Math.round(hintBox.top)}-${Math.round(hintBox.bottom)}h${Math.round(hintBox.height)}` : "-"
+        } bits=${hintBits}`;
+      };
+
+      let scheduled = 0;
+      const schedule = () => {
+        cancelAnimationFrame(scheduled);
+        scheduled = requestAnimationFrame(reportProbe);
+      };
+      reportProbe();
+      window.addEventListener("resize", schedule);
+      document.addEventListener("click", schedule, true);
+      document.addEventListener("pointerover", schedule, true);
+      new MutationObserver(schedule).observe(document.body, {
+        attributes: true,
+        childList: true,
+        subtree: true,
+      });
+      setInterval(reportProbe, 500);
+    </script>
+  </body>
+</html>
