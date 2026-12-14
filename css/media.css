@@ -3422,6 +3422,8 @@ a.pl-credit:hover {
 }
 
 .portal-center {
+  position: relative;
+  z-index: 2;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -3429,61 +3431,65 @@ a.pl-credit:hover {
   width: 100%;
 }
 
-/* No box around the machine: the flame and the beam must run past the lens. */
+/* No box around the machine: the flame and the beam must run past the lens.
+   The hero is a transparent hit target — the machine is painted on the canvas
+   underneath it, and the hero is what a click, a key press and a drag land on. */
 .portal-hero {
-  width: min(460px, 78vw);
-  cursor: pointer;
+  position: relative;
+  z-index: 2;
+  width: min(600px, 84vw);
+  aspect-ratio: 4 / 3;
+  cursor: grab;
+  touch-action: pan-y;
   border-radius: 18px;
   outline-offset: 10px;
   -webkit-tap-highlight-color: transparent;
+}
+
+.portal-hero.is-dragging {
+  cursor: grabbing;
 }
 
 .portal-hero:focus-visible {
   outline: 2px solid var(--portal-gold);
 }
 
-.portal-figure {
-  position: relative;
-  display: block;
+/* The drag affordance: one quiet line under the machine, gone once it lights. */
+.portal-grip {
+  position: absolute;
+  left: 50%;
+  bottom: 2px;
+  transform: translateX(-50%);
+  font-family: var(--font-body, system-ui, sans-serif);
+  font-size: 0.62rem;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  color: color-mix(in srgb, var(--portal-gold) 58%, transparent);
+  pointer-events: none;
+  transition: opacity 0.3s ease-out;
 }
 
-/* The machine is one canvas: the point cloud paints the whole of it — body,
-   reels, film, beam and motes — sized to its box and DPR-fitted. */
+.portal-stage.is-lit .portal-grip {
+  opacity: 0;
+}
+
+/* The machine is one WebGL canvas spanning the WHOLE stage: the machine is
+   framed inside the hero, the beam and its motes run freely past the cards.
+   It paints light only and never takes a click. */
 .projector-canvas {
   display: block;
-  width: 100%;
-  aspect-ratio: 4 / 3;
-}
-
-/* v60 Option 2: the keyed PNG is the machine. It floats on the stage — no box,
-   no seam — and answers the pointer with a spring-damped perspective tilt the
-   overlay engine reads back through getBoundingClientRect each frame. */
-.projector-img {
-  display: block;
-  width: 100%;
-  height: auto;
-  transform-style: preserve-3d;
-  will-change: transform;
-  user-select: none;
-}
-
-.portal-figure {
-  overflow: visible;
-}
-
-/* The beam, dust and reel sheens live on a canvas spanning the WHOLE stage, so
-   the light cone runs freely past the 460px projector image. It paints light
-   only (screen blending in the draw code) and never takes a click. */
-.portal-overlay {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
   pointer-events: none;
-  z-index: 3;
+  z-index: 0;
 }
 
 .portal-hint {
+  position: relative;
+  z-index: 2;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -3534,6 +3540,8 @@ a.pl-credit:hover {
 /* The eight worlds. State A keeps the whole ring out of the layout, so the
    dormant screen is the machine and nothing else. */
 .portal-ring {
+  position: relative;
+  z-index: 2;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   /* The badges straddle each card's inner edge; the gap covers their overhang. */
@@ -3696,9 +3704,14 @@ a.pl-credit:hover {
   }
 }
 
-.portal-node,
+/* Layering: filaments above the canvas, cards above the filaments, and the
+   beam stays on the canvas underneath all of it. */
 .portal-filaments {
   z-index: 1;
+}
+
+.portal-node {
+  z-index: 2;
 }
 
 @media (min-width: 900px) {
@@ -3725,7 +3738,7 @@ a.pl-credit:hover {
 
   .portal-hero {
     width: 100%;
-    max-width: 460px;
+    max-width: 600px;
   }
 
   .portal-filaments {
@@ -3782,6 +3795,7 @@ a.pl-credit:hover {
 
 @media (prefers-reduced-motion: reduce) {
   .portal-node,
+  .portal-grip,
   .portal-caret {
     transition: none;
   }

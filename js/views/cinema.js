@@ -18,7 +18,7 @@ import {
   subTitles,
 } from "../cinema-lib.js";
 import { emptyState } from "../rows.js";
-import { projectorPalette, buildProjectorCloud, createProjectorRenderer, createOverlayRenderer, wantsWebglEngine } from "../projector-renderer.js";
+import { projectorPalette, buildProjectorCloud, createProjectorRenderer } from "../projector-renderer.js";
 import { projectorSound } from "../audio.js";
 import { esc, go, hueOf, posterPair, watchPosters } from "../util.js";
 
@@ -420,7 +420,18 @@ function renderSubPage(view, route) {
 // (State B): the beam blooms, the reels spin up and the worlds bloom outward
 // along filament lines. Escape or a second click folds everything back.
 
-let portal = { live: false, lit: false, onKey: null, observer: null, renderer: null, onMove: null, onResize: null, anchorRaf: 0 };
+let portal = {
+  live: false,
+  lit: false,
+  onKey: null,
+  observer: null,
+  renderer: null,
+  onMove: null,
+  onResize: null,
+  anchorRaf: 0,
+  onDragMove: null,
+  onDragEnd: null,
+};
 
 export function cinemaIsLive() {
   return portal.live;
@@ -431,10 +442,26 @@ export function leaveCinema() {
   if (portal.onKey) window.removeEventListener("keydown", portal.onKey);
   if (portal.onMove) window.removeEventListener("pointermove", portal.onMove);
   if (portal.onResize) window.removeEventListener("resize", portal.onResize);
+  if (portal.onDragMove) window.removeEventListener("pointermove", portal.onDragMove);
+  if (portal.onDragEnd) {
+    window.removeEventListener("pointerup", portal.onDragEnd);
+    window.removeEventListener("pointercancel", portal.onDragEnd);
+  }
   if (portal.observer) portal.observer.disconnect();
   if (portal.anchorRaf) cancelAnimationFrame(portal.anchorRaf);
   portal.renderer?.destroy();
-  portal = { live: false, lit: false, onKey: null, observer: null, renderer: null, onMove: null, onResize: null, anchorRaf: 0 };
+  portal = {
+    live: false,
+    lit: false,
+    onKey: null,
+    observer: null,
+    renderer: null,
+    onMove: null,
+    onResize: null,
+    anchorRaf: 0,
+    onDragMove: null,
+    onDragEnd: null,
+  };
 }
 
 // One world's counts, measured from the shelf — never typed in.
@@ -517,36 +544,33 @@ function followAnchors(stage, svg, renderer, canvasEl) {
   portal.anchorRaf = requestAnimationFrame(() => followAnchors(stage, svg, renderer, canvasEl));
 }
 
-// The renderer sizes itself to the canvas box and fills it with a fit that
-// keeps the whole machine in frame.
-function fitRenderer(renderer, canvasEl) {
+// The canvas spans the whole stage so the beam can reach past the cards; the
+// machine itself is framed inside the hero's box, which stays the hit target.
+function fitRenderer(renderer, canvasEl, heroEl) {
   const box = canvasEl.getBoundingClientRect();
   const w = Math.max(1, box.width);
   const h = Math.max(1, box.height);
-  renderer.resize(w, h);
-  renderer.setViewport(w / 2, h / 2, renderer.fitScale(w, h));
+  let frame = null;
+  const hero = heroEl?.getBoundingClientRect();
+  if (hero && hero.width > 1 && hero.height > 1) {
+    frame = { x: hero.left - box.left, y: hero.top - box.top, w: hero.width, h: hero.height };
+  }
+  renderer.resize(w, h, frame);
 }
 
 function renderPortal(view) {
   const nodes = all().filter((node) => node.type === "movie" || node.type === "series");
-  // One machine, one markup copy: `.portal-center` holds the only projector in
-  // the DOM and the ring holds the only eight cards. On desktop the ring's cards
-  // are placed into the stage grid by `data-side`/`--row`, so the machine sits
-  // between them; on mobile they stack beneath it.
-  // Option 2 (default): the keyed PNG is the machine and a full-stage overlay
-  // canvas paints beam + dust; `?engine=webgl` runs the Three renderer instead.
-  const webgl = wantsWebglEngine();
+  // One machine, one markup copy: the stage holds the only canvas, `.portal-hero`
+  // is the transparent drag/click target over it, and the ring holds the only
+  // eight cards. On desktop the ring's cards are placed into the stage grid by
+  // `data-side`/`--row`, so the machine sits between them; on mobile they stack
+  // beneath it.
   view.innerHTML = `
     <div class="portal-stage">
+      <canvas class="projector-canvas" aria-hidden="true"></canvas>
       <div class="portal-center">
-        <div class="portal-hero" role="button" tabindex="0" aria-pressed="false" aria-label="A 35mm film projector with ${esc(titleCount(nodes.length))} on its reels. Activate to enter the Cinema World.">
-          <span class="portal-figure">
-            ${
-              webgl
-                ? `<canvas class="projector-canvas" aria-hidden="true"></canvas>`
-                : `<img class="projector-img" src="./assets/projector.png" alt="" width="700" height="918" decoding="async" draggable="false">`
-            }
-          </span>
+        <div class="portal-hero" role="button" tabindex="0" aria-pressed="false" aria-label="A 35mm film projector with ${esc(titleCount(nodes.length))} on its reels. Activate to enter the Cinema World. Drag to turn the machine.">
+          <span class="portal-grip" aria-hidden="true">Drag to turn</span>
         </div>
         <p class="portal-hint" id="portal-hint">
           <span id="portal-hint-text">Click the projector to enter the Cinema World <span class="portal-bullet" aria-hidden="true">•</span> ${esc(titleCount(nodes.length))}</span>
@@ -557,7 +581,6 @@ function renderPortal(view) {
       <nav class="portal-ring" id="portal-ring" aria-label="Cinema worlds" aria-hidden="true" hidden>
         ${CINEMA_WORLDS.map((world) => portalCardHtml(world, nodes)).join("")}
       </nav>
-      ${webgl ? "" : `<canvas class="portal-overlay" aria-hidden="true"></canvas>`}
     </div>`;
 
   const stage = view.querySelector(".portal-stage");
@@ -566,25 +589,30 @@ function renderPortal(view) {
   const hintText = view.querySelector("#portal-hint-text");
   const filaments = view.querySelector(".portal-filaments");
   const canvasEl = view.querySelector(".projector-canvas");
-  const overlayEl = view.querySelector(".portal-overlay");
-  const imgEl = view.querySelector(".projector-img");
   const idleHint = `Click the projector to enter the Cinema World <span class="portal-bullet" aria-hidden="true">•</span> ${esc(titleCount(nodes.length))}`;
   const litHint = `Second click returns to State A <span class="portal-bullet" aria-hidden="true">•</span> Press Escape to return`;
-  portal = { live: true, lit: false, onKey: null, observer: null, renderer: null, onMove: null, onResize: null, anchorRaf: 0 };
+  portal = {
+    live: true,
+    lit: false,
+    onKey: null,
+    observer: null,
+    renderer: null,
+    onMove: null,
+    onResize: null,
+    anchorRaf: 0,
+    onDragMove: null,
+    onDragEnd: null,
+  };
 
-  const renderer = webgl
-    ? createProjectorRenderer(canvasEl, {
-        palette: projectorPalette(),
-        cloud: buildProjectorCloud(),
-      })
-    : createOverlayRenderer(overlayEl, {
-        palette: projectorPalette(),
-        reference: imgEl,
-      });
+  const renderer = createProjectorRenderer(canvasEl, {
+    palette: projectorPalette(),
+    cloud: buildProjectorCloud(),
+  });
   portal.renderer = renderer;
-  (canvasEl ?? overlayEl).__cinemaRenderer = renderer;
-  fitRenderer(renderer, canvasEl ?? overlayEl);
+  canvasEl.__cinemaRenderer = renderer;
+  fitRenderer(renderer, canvasEl, heroEl);
   renderer.start();
+
 
   const redraw = () => {
     if (!portal.lit) return;
@@ -619,23 +647,64 @@ function renderPortal(view) {
     }
   };
 
-  // Pointer tilt: the cloud answers the hand, and the filaments follow through
-  // the renderer's own projection.
+  // Pointer tilt: the machine answers the hand, and the filaments follow it
+  // through the renderer's own projection. Aim is measured inside the hero so
+  // the resting pose sits under the pointer wherever the hero lands in the grid.
   portal.onMove = (event) => {
-    const box = (canvasEl ?? overlayEl).getBoundingClientRect();
+    const box = heroEl.getBoundingClientRect();
     if (!box.width) return;
     const nx = ((event.clientX - box.left) / box.width) * 2 - 1;
     const ny = ((event.clientY - box.top) / box.height) * 2 - 1;
     renderer.aim(Math.max(-1.4, Math.min(1.4, nx)), Math.max(-1.4, Math.min(1.4, ny)));
-    // The overlay's dust wakes when the pointer crosses the cone; the cone
-    // lives in stage space, so feed stage coordinates straight through.
-    renderer.setPointer?.(event.clientX - box.left, event.clientY - box.top);
   };
-  portal.onResize = () => fitRenderer(renderer, canvasEl ?? overlayEl);
+  portal.onResize = () => fitRenderer(renderer, canvasEl, heroEl);
   stage.addEventListener("pointermove", portal.onMove);
   window.addEventListener("resize", portal.onResize);
 
+  // Drag to orbit: the drag starts on the hero, move and release are tracked on
+  // the window so the machine keeps following a quick flick, and the click that
+  // follows a real drag is swallowed so it does not toggle the state.
+  let dragging = false;
+  let dragFrom = null;
+  let dragTravel = 0;
+  let suppressClick = false;
+
+  portal.onDragMove = (event) => {
+    if (!dragging || !dragFrom) return;
+    const dx = event.clientX - dragFrom.x;
+    const dy = event.clientY - dragFrom.y;
+    dragTravel += Math.abs(dx) + Math.abs(dy);
+    dragFrom = { x: event.clientX, y: event.clientY };
+    renderer.drag(dx, dy);
+  };
+  portal.onDragEnd = () => {
+    if (!dragging) return;
+    dragging = false;
+    dragFrom = null;
+    suppressClick = dragTravel > 6;
+    heroEl.classList.remove("is-dragging");
+    window.removeEventListener("pointermove", portal.onDragMove);
+    window.removeEventListener("pointerup", portal.onDragEnd);
+    window.removeEventListener("pointercancel", portal.onDragEnd);
+  };
+  heroEl.addEventListener("pointerdown", (event) => {
+    if (event.button !== undefined && event.button !== 0) return;
+    if (portal.lit) return;
+    dragging = true;
+    dragTravel = 0;
+    suppressClick = false;
+    dragFrom = { x: event.clientX, y: event.clientY };
+    heroEl.classList.add("is-dragging");
+    window.addEventListener("pointermove", portal.onDragMove);
+    window.addEventListener("pointerup", portal.onDragEnd);
+    window.addEventListener("pointercancel", portal.onDragEnd);
+  });
+
   heroEl.addEventListener("click", () => {
+    if (suppressClick) {
+      suppressClick = false;
+      return;
+    }
     const lit = !portal.lit;
     setLit(lit);
     if (lit) projectorSound();

@@ -169,6 +169,46 @@
       const detail = document.createElement("p");
       detail.id = "geom-detail";
       document.body.append(report, detail);
+      // v61: the hero is also the drag surface. An 84px drag must turn the
+      // machine AND must not toggle the state — the click that follows a real
+      // drag is swallowed. Synthesised here because the browser check can only
+      // click; both outcomes print into the portal token.
+      let portalSample = null;
+      let portalSampleAt = 0;
+      let dragNote = "drag=pending";
+      const dragTest = () => {
+        const heroEl = document.querySelector(".portal-hero");
+        const stageEl = document.querySelector(".portal-stage");
+        const canvasEl = document.querySelector("canvas.projector-canvas");
+        const renderer = canvasEl?.__cinemaRenderer;
+        if (!heroEl || !stageEl || !renderer) {
+          dragNote = "drag=no-hero";
+          return;
+        }
+        const before = renderer.lensPoint().x;
+        const b = heroEl.getBoundingClientRect();
+        const x = b.left + b.width / 2;
+        const y = b.top + b.height / 2;
+        const ev = (type, tx, ty) =>
+          new PointerEvent(type, { bubbles: true, clientX: tx, clientY: ty, pointerId: 1, pointerType: "mouse", button: 0, buttons: 1 });
+        window.__heroClicks = 0;
+        window.__heroDowns = 0;
+        heroEl.addEventListener("click", () => { window.__heroClicks += 1; }, true);
+        heroEl.addEventListener("pointerdown", () => { window.__heroDowns += 1; }, true);
+        const wasLit = stageEl.classList.contains("is-lit");
+        window.__dragLog = `start=${wasLit} clicks=${window.__heroClicks} downs=${window.__heroDowns} t=${Math.round(performance.now())}`;
+        heroEl.dispatchEvent(ev("pointerdown", x, y));
+        window.dispatchEvent(ev("pointermove", x + 40, y + 3));
+        window.dispatchEvent(ev("pointermove", x + 84, y + 6));
+        window.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, clientX: x + 84, clientY: y + 6, pointerId: 1 }));
+        heroEl.click();
+        setTimeout(() => {
+          const turned = Math.abs(renderer.lensPoint().x - before);
+          const nowLit = stageEl.classList.contains("is-lit");
+          dragNote = !wasLit && !nowLit ? `drag=no-toggle turn=${turned > 0.5 ? "yes" : "no"}` : `drag=TOGGLED ${wasLit}->${nowLit} ${window.__dragLog}`;
+        }, 220);
+      };
+
       // v57: State A is one machine and nothing else; ignition reveals exactly
       // eight worlds. The check prints a stable token the browser run asserts.
       const portalCheck = () => {
@@ -179,10 +219,10 @@
         // keyed PNG + a full-stage `.portal-overlay` canvas; `?engine=webgl`
         // keeps the Three canvas. Whichever is live owns `__cinemaRenderer`.
         const canvasEl = document.querySelector("canvas.projector-canvas");
-        const overlayEl = document.querySelector("canvas.portal-overlay");
-        const activeCanvas = canvasEl ?? overlayEl;
-        const engineSel = canvasEl ? "webgl" : "overlay";
-        const img = document.querySelector("img.projector-img");
+        const activeCanvas = canvasEl;
+        const engineSel = "webgl";
+        const hero = document.querySelector(".portal-hero");
+        const stageBox = stage?.getBoundingClientRect();
         const lit = Boolean(stage && stage.classList.contains("is-lit"));
         const ringDisplay = ring ? getComputedStyle(ring).display : "missing";
         const ringHidden = ring ? ring.hasAttribute("hidden") : true;
@@ -195,59 +235,77 @@
         const filaments = document.querySelectorAll("path.portal-filament").length;
         const heroCopies = document.querySelectorAll(".portal-hero").length;
         // The active canvas must be laid out and actually painting: sample the
-        // renderer's own counter (same-origin; no pixel readback needed).
+        // renderer's own counter. The canvas spans the whole stage now, so the
+        // readback is cached and refreshed at most every 800ms.
         const box = activeCanvas?.getBoundingClientRect();
         const sized = Boolean(box && box.width > 40 && box.height > 30);
         let painted = false;
         let engine = "none";
         let pixelNote = "nocanvas";
+        let sample = null;
+        const now = performance.now();
         if (sized && activeCanvas.__cinemaRenderer?.sample) {
-          try {
-            const s = activeCanvas.__cinemaRenderer.sample();
-            engine = s.engine;
-            painted = s.lit > 400;
-            pixelNote = `lit=${s.lit} engine=${engine}${s.box ? ` box=${s.box.x0},${s.box.y0}-${s.box.x1},${s.box.y1}` : ""}`;
-          } catch {
-            pixelNote = "sample-failed";
+          if (!portalSample || now - portalSampleAt > 800) {
+            try {
+              portalSample = activeCanvas.__cinemaRenderer.sample();
+            } catch {
+              portalSample = { engine: "sample-failed", lit: 0 };
+            }
+            portalSampleAt = now;
           }
+          sample = portalSample;
+          engine = sample.engine;
+          painted = sample.lit > 400;
+          pixelNote = `lit=${sample.lit} engine=${engine}${sample.box ? ` box=${sample.box.x0},${sample.box.y0}-${sample.box.x1},${sample.box.y1}` : ""}`;
         }
+        // Full-stage canvas: the light must be free to run past the cards, so the
+        // canvas box must match the stage box to the pixel.
+        const fullStage = Boolean(
+          stageBox && box && Math.abs(box.width - stageBox.width) <= 2 && Math.abs(box.height - stageBox.height) <= 2,
+        );
+        const canvasNote = fullStage ? "canvas=full-stage" : `canvas=${Math.round(box?.width ?? 0)}x${Math.round(box?.height ?? 0)}/${Math.round(stageBox?.width ?? 0)}x${Math.round(stageBox?.height ?? 0)}`;
+        // The machine is framed inside the hero's box: with the lamp off, every
+        // lit pixel must sit inside the hero (a hair of tolerance for the glow).
+        let frameNote = "frame=n/a";
+        let framedRight = false;
+        if (hero && box && sample?.box) {
+          const k = box.width / sample.width;
+          const m = sample.box;
+          const mx0 = m.x0 * k;
+          const mx1 = m.x1 * k;
+          // readPixels measures from the bottom-left; the hero is CSS, top-left.
+          const my0 = box.height - m.y1 * k;
+          const my1 = box.height - m.y0 * k;
+          const hb = hero.getBoundingClientRect();
+          const hx0 = hb.left - box.left;
+          const hy0 = hb.top - box.top;
+          const tol = hb.width * 0.03;
+          const inside =
+            mx0 >= hx0 - tol && mx1 <= hx0 + hb.width + tol && my0 >= hy0 - tol && my1 <= hy0 + hb.height + tol;
+          const dx = Math.abs((mx0 + mx1) / 2 - (hx0 + hb.width / 2));
+          const dy = Math.abs((my0 + my1) / 2 - (hy0 + hb.height / 2));
+          frameNote = `frame=${inside ? "in-hero" : "OUT"} d=${Math.round(dx)},${Math.round(dy)} span=${Math.round(((mx1 - mx0) / hb.width) * 100)}%x${Math.round(((my1 - my0) / hb.height) * 100)}%`;
+          framedRight = inside && dx <= hb.width * 0.12 && dy <= hb.height * 0.12 && mx1 - mx0 <= hb.width * 1.02;
+        }
+        // Ignited, the beam must reach the right edge of the stage, not stop at
+        // the machine: that is the whole point of the full-stage canvas.
+        let reach = 0;
+        if (sample?.box) reach = sample.box.x1 / sample.width;
+        const reachNote = `reach=${reach.toFixed(2)}`;
         // Option 2 asserts: the PNG really loaded and decoded, and the overlay
         // spans the full stage (beam must not be clipped to the image box).
-        let imgNote = "noimg";
-        let fullStage = false;
-        if (img) {
-          const ok = img.complete && img.naturalWidth === 700 && img.naturalHeight === 918;
-          imgNote = ok ? "img=700x918" : `img=bad ${img.complete ? `${img.naturalWidth}x${img.naturalHeight}` : "loading"}`;
-          if (stage && overlayEl) {
-            const s = stage.getBoundingClientRect();
-            const o = overlayEl.getBoundingClientRect();
-            fullStage = o.width >= s.width - 2 && o.height >= s.height - 2;
-            imgNote += fullStage ? " overlay=full-stage" : " overlay=clipped";
-          }
-        } else if (stage && canvasEl) {
-          fullStage = true; // webgl path: no overlay to size
-        }
-        // Dormant centring: the machine's centre should sit on the stage's centre.
-        let centerNote = "n/a";
-        if (!lit && stage && img && engineSel === "overlay") {
-          const s = stage.getBoundingClientRect();
-          const h = img.getBoundingClientRect();
-          const dx = Math.abs(h.left + h.width / 2 - (s.left + s.width / 2));
-          const dy = Math.abs(h.top + h.height / 2 - (s.top + s.height / 2));
-          centerNote = `dx=${dx.toFixed(0)} dy=${dy.toFixed(0)}`;
-        }
         const engineOk = engine === engineSel;
         let token;
         if (!lit) {
           token =
-            ringDisplay === "none" && ringHidden && visibleNodes === 0 && sized && painted && engineOk && heroCopies === 1 && (!img || (img.complete && img.naturalWidth > 0)) && fullStage
-              ? `PORTAL A OK nodes=0 engine=${engineSel} ${imgNote} canvas=${activeCanvas.width}x${activeCanvas.height} ${pixelNote} center ${centerNote}`
-              : `PORTAL A BAD nodes=${visibleNodes} ring=${ringDisplay} engine=${engine}/${engineSel} sized=${sized} ${pixelNote} ${imgNote} heroes=${heroCopies} fullStage=${fullStage}`;
+            ringDisplay === "none" && ringHidden && visibleNodes === 0 && sized && painted && engineOk && heroCopies === 1 && fullStage && framedRight && dragNote === "drag=no-toggle turn=yes"
+              ? `PORTAL A OK nodes=0 engine=${engineSel} ${canvasNote} ${pixelNote} ${frameNote} ${dragNote}`
+              : `PORTAL A BAD nodes=${visibleNodes} ring=${ringDisplay} engine=${engine}/${engineSel} sized=${sized} ${pixelNote} ${canvasNote} ${frameNote} ${dragNote} heroes=${heroCopies} fullStage=${fullStage} framed=${framedRight}`;
         } else {
           token =
-            visibleNodes === 8 && nodes.length === 8 && sized && painted && engineOk && heroCopies === 1
-              ? `PORTAL B OK nodes=${visibleNodes} engine=${engineSel} filaments=${filaments} ${pixelNote}`
-              : `PORTAL B BAD nodes=${visibleNodes}/${nodes.length} ring=${ringDisplay} filaments=${filaments} engine=${engine}/${engineSel} sized=${sized} ${pixelNote} heroes=${heroCopies}`;
+            visibleNodes === 8 && nodes.length === 8 && sized && painted && engineOk && heroCopies === 1 && fullStage && reach >= 0.9
+              ? `PORTAL B OK nodes=${visibleNodes} engine=${engineSel} filaments=${filaments} ${canvasNote} ${pixelNote} ${reachNote}`
+              : `PORTAL B BAD nodes=${visibleNodes}/${nodes.length} ring=${ringDisplay} filaments=${filaments} engine=${engine}/${engineSel} sized=${sized} ${pixelNote} ${canvasNote} ${reachNote} heroes=${heroCopies}`;
         }
         let note = document.getElementById("portal-check");
         if (!note) {
@@ -257,6 +315,24 @@
         }
         note.textContent = token;
       };
+      // Run the drag once on the first tick where Three has loaded and the
+      // machine is framed: the measure loop is the tick that certainly runs.
+      let dragDone = false;
+      const maybeDrag = () => {
+        if (dragDone) return;
+        const canvasEl = document.querySelector("canvas.projector-canvas");
+        const ready = canvasEl?.__cinemaRenderer && canvasEl.__cinemaRenderer.engine() !== "pending";
+        // Only from State A: a lit stage answers a click by returning, which is
+        // a different gesture than the drag this test measures.
+        if (!ready || document.querySelector(".portal-stage.is-lit")) return;
+        dragDone = true;
+        dragNote = "drag=starting";
+        try {
+          dragTest();
+        } catch (error) {
+          dragNote = `drag=ERR ${String(error?.message || error).slice(0, 80)}`;
+        }
+      };
       const measure = () => {
         const list = overlaps();
         const width = document.documentElement.scrollWidth;
@@ -264,9 +340,11 @@
         report.textContent = list.length || width > window.innerWidth + 1 ? "GEOM BAD" : "GEOM OK";
         detail.textContent = `GEOM detail n=${list.length} width=${width}/${window.innerWidth} stage=${box(".portal-stage")} hero=${box(".portal-hero")} node=${box(".portal-node")} ring=${box(".portal-ring")} ${list.slice(0, 3).join(" | ")}`;
         portalCheck();
+        maybeDrag();
       };
       measure();
       setInterval(measure, 250);
+
     </script>
   </body>
 </html>
