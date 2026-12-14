@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
+    <title>Media detail sheet check — Second Brain</title>
+    <link rel="stylesheet" href="css/tokens.css" />
+    <link rel="stylesheet" href="css/app.css" />
+    <link rel="stylesheet" href="css/media.css" />
+  </head>
+  <body>
+    <main class="app"><div class="view view-wide" id="view"></div></main>
+    <script type="module">
+      const NODES_KEY = "sb:v1:nodes";
+      const SEEDED_KEY = "sb:v1:seeded";
+      const at = "2026-12-01T10:00:00.000Z";
+      localStorage.setItem(
+        NODES_KEY,
+        JSON.stringify([
+          {
+            id: "m1",
+            title: "Office Hours",
+            type: "movie",
+            content: "A sitcom about an office.",
+            createdAt: at,
+            updatedAt: at,
+            tags: [],
+            links: [],
+            meta: {
+              status: "Watching",
+              contentType: "Sitcom",
+              actors: "Ada Park, Ben Alvarez, Cy Osei",
+              overview: "A workplace comedy about the people who keep a small studio running.",
+              year: 2023,
+              ratingLabel: "8/10",
+            },
+          },
+        ]),
+      );
+      localStorage.setItem(SEEDED_KEY, "1");
+
+      const { boot } = await import("./js/store.js");
+      const { renderCinema } = await import("./js/views/cinema.js");
+      const { parseRoute } = await import("./js/router.js");
+      const { installMediaDetail, openDetail } = await import("./js/views/media-detail.js");
+      boot();
+      renderCinema(document.getElementById("view"), parseRoute());
+      installMediaDetail();
+
+      const card = document.querySelector("[data-media-open]");
+      card?.addEventListener("click", (event) => event.preventDefault());
+      card?.click();
+      openDetail("m1", card);
+
+      const layer = document.querySelector(".detail-layer");
+      const sheet = layer?.querySelector(".detail-sheet");
+      const focusOk = document.activeElement?.getAttribute("aria-label") === "Close details";
+      const rect = sheet?.getBoundingClientRect();
+      const width = document.documentElement.scrollWidth;
+      const report = document.createElement("p");
+      report.id = "geom";
+      const overflow = rect ? rect.right > window.innerWidth + 1 || rect.left < -1 : true;
+      const chosen = sheet?.querySelector("#detail-rating option:checked")?.textContent ?? "";
+      report.textContent =
+        layer && focusOk && !overflow && width <= window.innerWidth + 1
+          ? `SHEET OK rating=${chosen}`
+          : `SHEET BAD layer=${Boolean(layer)} focus=${focusOk} overflow=${overflow} width=${width}/${window.innerWidth} rect=${rect ? Math.round(rect.left) + ".." + Math.round(rect.right) : "none"} rating=${chosen}`;
+      document.body.append(report);
+
+      document.addEventListener("keydown", (event) => {
+        if (event.key !== "Escape") return;
+        setTimeout(() => {
+          const stuck = document.querySelector(".detail-layer, .detail-sheet");
+          report.textContent += stuck ? " escape=stuck" : " escape=closed";
+        }, 0);
+      });
+    </script>
+  </body>
+</html>
