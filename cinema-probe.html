@@ -175,6 +175,7 @@
         const stage = document.querySelector(".portal-stage");
         const ring = document.querySelector("#portal-ring");
         const nodes = [...document.querySelectorAll(".portal-node")];
+        const canvasEl = document.querySelector("canvas.projector-canvas");
         const img = document.querySelector("img.projector-img");
         const lit = Boolean(stage && stage.classList.contains("is-lit"));
         const ringDisplay = ring ? getComputedStyle(ring).display : "missing";
@@ -187,19 +188,48 @@
         // A grid of badges without a drawn filament would be a silent half-state.
         const filaments = document.querySelectorAll("path.portal-filament").length;
         const heroCopies = document.querySelectorAll(".portal-hero").length;
-        const iw = img?.naturalWidth ?? 0;
-        const ih = img?.naturalHeight ?? 0;
+        // The canvas must be laid out at its 5:4 box and actually painting:
+        // sample the backing store and count lit pixels (same-origin, no image).
+        const box = canvasEl?.getBoundingClientRect();
+        const sized = Boolean(box && box.width > 40 && box.height > 30);
+        let painted = false;
+        let pixelNote = "nocanvas";
+        if (sized) {
+          const dpr = canvasEl.width / Math.max(1, box.width);
+          const sw = Math.max(1, Math.round(canvasEl.width / dpr));
+          const sh = Math.max(1, Math.round(canvasEl.height / dpr));
+          const sx = Math.max(0, Math.round(box.width / 2 - sw / 2));
+          const sy = Math.max(0, Math.round(box.height / 2 - sh / 2));
+          try {
+            const data = canvasEl.getContext("2d").getImageData(sx, sy, Math.min(sw, box.width), Math.min(sh, box.height)).data;
+            let litPx = 0;
+            for (let i = 3; i < data.length; i += 4) if (data[i] > 8) litPx += 1;
+            painted = litPx > 400;
+            pixelNote = `lit=${litPx}`;
+          } catch {
+            pixelNote = "tainted";
+          }
+        }
+        // Dormant centring: the hero's centre should sit on the stage's centre.
+        let centerNote = "n/a";
+        if (!lit && stage && canvasEl) {
+          const s = stage.getBoundingClientRect();
+          const h = canvasEl.getBoundingClientRect();
+          const dx = Math.abs(h.left + h.width / 2 - (s.left + s.width / 2));
+          const dy = Math.abs(h.top + h.height / 2 - (s.top + s.height / 2));
+          centerNote = `dx=${dx.toFixed(0)} dy=${dy.toFixed(0)}`;
+        }
         let token;
         if (!lit) {
           token =
-            ringDisplay === "none" && ringHidden && visibleNodes === 0 && iw > 0 && canvases === 0 && heroCopies === 1
-              ? `PORTAL A OK nodes=0 ring=${ringDisplay} img=${iw}x${ih} canvases=${canvases}`
-              : `PORTAL A BAD nodes=${visibleNodes} ring=${ringDisplay} hidden=${ringHidden} img=${iw}x${ih} canvases=${canvases} heroes=${heroCopies}`;
+            ringDisplay === "none" && ringHidden && visibleNodes === 0 && canvases === 1 && sized && painted && !img && heroCopies === 1
+              ? `PORTAL A OK nodes=0 ring=${ringDisplay} canvas=${canvasEl.width}x${canvasEl.height} ${pixelNote} center ${centerNote}`
+              : `PORTAL A BAD nodes=${visibleNodes} ring=${ringDisplay} canvases=${canvases} sized=${sized} ${pixelNote} heroes=${heroCopies} img=${Boolean(img)}`;
         } else {
           token =
-            visibleNodes === 8 && nodes.length === 8 && iw > 0 && canvases === 0 && heroCopies === 1
-              ? `PORTAL B OK nodes=${visibleNodes} ring=${ringDisplay} filaments=${filaments} img=${iw}x${ih}`
-              : `PORTAL B BAD nodes=${visibleNodes}/${nodes.length} ring=${ringDisplay} filaments=${filaments} img=${iw}x${ih} canvases=${canvases} heroes=${heroCopies}`;
+            visibleNodes === 8 && nodes.length === 8 && canvases === 1 && sized && painted && heroCopies === 1
+              ? `PORTAL B OK nodes=${visibleNodes} ring=${ringDisplay} filaments=${filaments} ${pixelNote}`
+              : `PORTAL B BAD nodes=${visibleNodes}/${nodes.length} ring=${ringDisplay} filaments=${filaments} canvases=${canvases} sized=${sized} ${pixelNote} heroes=${heroCopies}`;
         }
         let note = document.getElementById("portal-check");
         if (!note) {

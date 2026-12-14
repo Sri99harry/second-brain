@@ -3413,6 +3413,7 @@ a.pl-credit:hover {
   display: flex;
   flex-direction: column;
   align-items: center;
+  justify-content: safe center;
   gap: var(--s6);
   padding: clamp(28px, 8vh, 88px) 20px var(--s7);
   background:
@@ -3446,131 +3447,12 @@ a.pl-credit:hover {
   display: block;
 }
 
-/* The render's dark floor is keyed out and its edges feathered inside the PNG
-   itself (alpha), so the machine composites onto the stage with no rectangle
-   and without depending on a blend mode. */
-.projector-img {
+/* The machine is one canvas: the point cloud paints the whole of it — body,
+   reels, film, beam and motes — sized to its box and DPR-fitted. */
+.projector-canvas {
   display: block;
-  width: 100%;
-  height: auto;
-}
-
-/* Reel sheen: a warm rim light that turns with the reel. Masked to the outer
-   rim so it reads as metal catching the lamp, not a halo around the reel. */
-.reel-sheen {
-  position: absolute;
-  left: var(--x);
-  top: var(--y);
-  width: var(--d);
-  aspect-ratio: 1;
-  transform: translate(-50%, -50%);
-  border-radius: 50%;
-  opacity: 0;
-  pointer-events: none;
-  mix-blend-mode: screen;
-  background: conic-gradient(
-    from 0deg,
-    rgba(255, 231, 184, 0) 0deg,
-    rgba(255, 231, 184, 0.5) 26deg,
-    rgba(255, 231, 184, 0) 66deg,
-    rgba(255, 231, 184, 0) 176deg,
-    rgba(255, 231, 184, 0.2) 200deg,
-    rgba(255, 231, 184, 0) 236deg
-  );
-  -webkit-mask-image: radial-gradient(circle, transparent 44%, #000 52%, #000 88%, transparent 100%);
-  mask-image: radial-gradient(circle, transparent 44%, #000 52%, #000 88%, transparent 100%);
-  transition: opacity 0.5s ease-out;
-}
-
-.portal-hero.is-lit .reel-sheen {
-  opacity: 0.85;
-  animation: reel-sheen-turn 2.6s linear infinite;
-}
-
-/* Aura: the lamp's warmth spilling onto the machine body. */
-.portal-aura {
-  position: absolute;
-  left: 50%;
-  top: 54%;
-  width: 118%;
-  aspect-ratio: 1;
-  transform: translate(-50%, -50%) scale(0.86);
-  border-radius: 50%;
-  pointer-events: none;
-  opacity: 0;
-  mix-blend-mode: screen;
-  background: radial-gradient(circle, rgba(255, 206, 132, 0.24), rgba(255, 206, 132, 0.06) 42%, transparent 66%);
-  transition: opacity 0.7s ease-out, transform 0.7s ease-out;
-}
-
-.portal-hero.is-lit .portal-aura {
-  opacity: 1;
-  transform: translate(-50%, -50%) scale(1);
-}
-
-/* Volumetric cone, fired from the lens anchor past the right edge of the
-   machine. A separate element: the image box cannot hold the light. */
-.portal-beam {
-  position: absolute;
-  left: 82%;
-  top: 57%;
-  width: clamp(120px, 34vw, 520px);
-  height: 42%;
-  transform: translateY(-50%) scaleX(0.05);
-  transform-origin: 0 50%;
-  background: linear-gradient(
-    90deg,
-    rgba(255, 228, 174, 0.62),
-    rgba(255, 206, 130, 0.2) 46%,
-    rgba(255, 206, 130, 0) 88%
-  );
-  clip-path: polygon(0 45%, 100% 0, 100% 100%, 0 55%);
-  filter: blur(3px);
-  mix-blend-mode: screen;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.5s ease-out, transform 0.65s cubic-bezier(0.2, 0.7, 0.3, 1);
-}
-
-.portal-hero.is-lit .portal-beam {
-  opacity: 0.92;
-  transform: translateY(-50%) scaleX(1);
-}
-
-.portal-motes {
-  position: absolute;
-  inset: 0;
-}
-
-.portal-mote {
-  position: absolute;
-  left: var(--x);
-  top: var(--y);
-  width: var(--s);
-  height: var(--s);
-  border-radius: 50%;
-  background: rgba(255, 240, 214, 0.95);
-  box-shadow: 0 0 6px rgba(255, 226, 168, 0.8);
-  opacity: 0;
-}
-
-.portal-hero.is-lit .portal-mote {
-  animation: mote-drift 7s linear infinite;
-  animation-delay: var(--d);
-}
-
-@keyframes mote-drift {
-  0% {
-    transform: translate3d(0, 0, 0);
-    opacity: 0;
-  }
-  18% {
-    opacity: 0.9;
-  }
-  100% {
-    transform: translate3d(var(--drift), -6px, 0);
-    opacity: 0;
-  }
+  width: min(340px, 64vw);
+  aspect-ratio: 5 / 4;
 }
 
 .portal-hint {
@@ -3813,7 +3695,11 @@ a.pl-credit:hover {
   }
 
   .portal-hero {
-    width: min(330px, 24vw);
+    width: auto;
+  }
+
+  .projector-canvas {
+    width: min(340px, 24vw);
   }
 
   .portal-filaments {
@@ -3869,19 +3755,9 @@ a.pl-credit:hover {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .portal-beam,
-  .portal-aura,
-  .reel-sheen,
   .portal-node,
   .portal-caret {
     transition: none;
-  }
-  .portal-hero.is-lit .reel-sheen {
-    animation: none;
-  }
-  .portal-hero.is-lit .portal-mote {
-    animation: none;
-    opacity: 0.7;
   }
   .portal-caret {
     animation: none;

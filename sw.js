@@ -1,4 +1,4 @@
-const CACHE = "second-brain-v57";
+const CACHE = "second-brain-v58";
 
 const PRECACHE = [
   "./",
@@ -53,7 +53,6 @@ const PRECACHE = [
   "./js/views/notion-card.js",
   "./js/views/tmdb-fill.js",
   "./manifest.webmanifest",
-  "./assets/projector.png",
   "./icons/app.svg",
   "./icons/app-192.png",
   "./icons/app-512.png",

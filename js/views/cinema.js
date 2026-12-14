@@ -18,7 +18,7 @@ import {
   subTitles,
 } from "../cinema-lib.js";
 import { emptyState } from "../rows.js";
-import { beamFigure, projectorFigure, PROJECTOR_ANCHORS } from "../projector-renderer.js";
+import { projectorPalette, buildProjectorCloud, createProjectorRenderer } from "../projector-renderer.js";
 import { projectorSound } from "../audio.js";
 import { esc, go, hueOf, posterPair, watchPosters } from "../util.js";
 
@@ -420,7 +420,7 @@ function renderSubPage(view, route) {
 // (State B): the beam blooms, the reels spin up and the worlds bloom outward
 // along filament lines. Escape or a second click folds everything back.
 
-let portal = { live: false, lit: false, onKey: null, observer: null };
+let portal = { live: false, lit: false, onKey: null, observer: null, renderer: null, onMove: null, onResize: null, anchorRaf: 0 };
 
 export function cinemaIsLive() {
   return portal.live;
@@ -429,8 +429,12 @@ export function cinemaIsLive() {
 export function leaveCinema() {
   if (!portal.live) return;
   if (portal.onKey) window.removeEventListener("keydown", portal.onKey);
+  if (portal.onMove) window.removeEventListener("pointermove", portal.onMove);
+  if (portal.onResize) window.removeEventListener("resize", portal.onResize);
   if (portal.observer) portal.observer.disconnect();
-  portal = { live: false, lit: false, onKey: null, observer: null };
+  if (portal.anchorRaf) cancelAnimationFrame(portal.anchorRaf);
+  portal.renderer?.destroy();
+  portal = { live: false, lit: false, onKey: null, observer: null, renderer: null, onMove: null, onResize: null, anchorRaf: 0 };
 }
 
 // One world's counts, measured from the shelf — never typed in.
@@ -460,15 +464,19 @@ function portalCardHtml(world, nodes) {
 }
 
 // Filaments are measured, not designed: each badge's projector-facing edge is
-// joined to the lens point by a quadratic curve, so the lines hold at any width.
-function drawFilaments(stage, svg, heroEl) {
-  const img = heroEl.querySelector(".projector-img");
-  if (!img || !img.naturalWidth) return;
+// joined to the lens point by a quadratic curve. The lens point comes from the
+// renderer's own 3D projection, so the lines stay glued to the machine while
+// it sways and tilts.
+function lensStagePoint(stage, renderer, canvasEl) {
+  const lp = renderer.lensPoint();
   const stageBox = stage.getBoundingClientRect();
+  const canvasBox = canvasEl.getBoundingClientRect();
+  return { x: canvasBox.left - stageBox.left + lp.x, y: canvasBox.top - stageBox.top + lp.y, stageBox };
+}
+
+function drawFilaments(stage, svg, renderer, canvasEl) {
+  const { x: lensX, y: lensY, stageBox } = lensStagePoint(stage, renderer, canvasEl);
   if (!stageBox.width) return;
-  const box = img.getBoundingClientRect();
-  const lensX = box.left - stageBox.left + (box.width * PROJECTOR_ANCHORS.lens.x) / 100;
-  const lensY = box.top - stageBox.top + (box.height * PROJECTOR_ANCHORS.lens.y) / 100;
   const parts = [];
   let i = 0;
   for (const card of stage.querySelectorAll(".portal-node")) {
@@ -479,7 +487,7 @@ function drawFilaments(stage, svg, heroEl) {
     const cx = sx + (lensX - sx) * 0.58;
     const cy = sy + (lensY - sy) * 0.14;
     parts.push(
-      `<path class="portal-filament" style="--i:${i}" d="M${sx.toFixed(1)} ${sy.toFixed(1)} Q${cx.toFixed(1)} ${cy.toFixed(1)} ${lensX.toFixed(1)} ${lensY.toFixed(1)}" />`,
+      `<path class="portal-filament" style="--i:${i}" data-sx="${sx.toFixed(1)}" data-sy="${sy.toFixed(1)}" data-cx="${cx.toFixed(1)}" data-cy="${cy.toFixed(1)}" d="M${sx.toFixed(1)} ${sy.toFixed(1)} Q${cx.toFixed(1)} ${cy.toFixed(1)} ${lensX.toFixed(1)} ${lensY.toFixed(1)}" />`,
     );
     i += 1;
   }
@@ -489,6 +497,31 @@ function drawFilaments(stage, svg, heroEl) {
     path.style.setProperty("--len", `${path.getTotalLength()}`);
     path.classList.add("is-drawn");
   }
+}
+
+// Cheap per-frame pass: keeps each filament's far end on the lens as the cloud
+// breathes, sways and answers the pointer, without rebuilding the paths.
+function followLens(stage, svg, renderer, canvasEl) {
+  if (!portal.live || !portal.lit) {
+    portal.anchorRaf = 0;
+    return;
+  }
+  const { x: lensX, y: lensY } = lensStagePoint(stage, renderer, canvasEl);
+  for (const path of svg.querySelectorAll("path")) {
+    const { sx, sy, cx, cy } = path.dataset;
+    path.setAttribute("d", `M${sx} ${sy} Q${cx} ${cy} ${lensX.toFixed(1)} ${lensY.toFixed(1)}`);
+  }
+  portal.anchorRaf = requestAnimationFrame(() => followLens(stage, svg, renderer, canvasEl));
+}
+
+// The renderer sizes itself to the canvas box and fills it with a fit that
+// keeps the whole machine in frame.
+function fitRenderer(renderer, canvasEl) {
+  const box = canvasEl.getBoundingClientRect();
+  const w = Math.max(1, box.width);
+  const h = Math.max(1, box.height);
+  renderer.resize(w, h);
+  renderer.setViewport(w / 2, h / 2, renderer.fitScale(w, h));
 }
 
 function renderPortal(view) {
@@ -502,8 +535,7 @@ function renderPortal(view) {
       <div class="portal-center">
         <div class="portal-hero" role="button" tabindex="0" aria-pressed="false" aria-label="A 35mm film projector with ${esc(titleCount(nodes.length))} on its reels. Activate to enter the Cinema World.">
           <span class="portal-figure">
-            ${projectorFigure()}
-            ${beamFigure()}
+            <canvas class="projector-canvas" aria-hidden="true"></canvas>
           </span>
         </div>
         <p class="portal-hint" id="portal-hint">
@@ -522,23 +554,28 @@ function renderPortal(view) {
   const ring = view.querySelector("#portal-ring");
   const hintText = view.querySelector("#portal-hint-text");
   const filaments = view.querySelector(".portal-filaments");
+  const canvasEl = view.querySelector(".projector-canvas");
   const idleHint = `Click the projector to enter the Cinema World <span class="portal-bullet" aria-hidden="true">•</span> ${esc(titleCount(nodes.length))}`;
   const litHint = `Click the projector to pause <span class="portal-bullet" aria-hidden="true">•</span> Press Escape to return`;
-  portal = { live: true, lit: false, onKey: null, observer: null };
+  portal = { live: true, lit: false, onKey: null, observer: null, renderer: null, onMove: null, onResize: null, anchorRaf: 0 };
 
-  // The image is the machine's whole mass: filaments measured before it lands
-  // would start from the wrong box, so redraw once it paints.
-  heroEl.querySelector(".projector-img")?.addEventListener("load", () => {
-    if (portal.lit) requestAnimationFrame(() => drawFilaments(stage, filaments, heroEl));
+  const renderer = createProjectorRenderer(canvasEl, {
+    palette: projectorPalette(),
+    cloud: buildProjectorCloud(),
   });
+  portal.renderer = renderer;
+  fitRenderer(renderer, canvasEl);
+  renderer.start();
 
   const redraw = () => {
     if (!portal.lit) return;
-    drawFilaments(stage, filaments, heroEl);
+    drawFilaments(stage, filaments, renderer, canvasEl);
   };
 
   const setLit = (lit) => {
     portal.lit = lit;
+    renderer.setLit(lit);
+    if (!lit) renderer.burst();
     heroEl.classList.toggle("is-lit", lit);
     heroEl.setAttribute("aria-pressed", lit ? "true" : "false");
     hintText.innerHTML = lit ? litHint : idleHint;
@@ -550,6 +587,7 @@ function renderPortal(view) {
       requestAnimationFrame(() => {
         stage.classList.add("is-lit");
         requestAnimationFrame(redraw);
+        if (!portal.anchorRaf) portal.anchorRaf = requestAnimationFrame(() => followLens(stage, filaments, renderer, canvasEl));
       });
       portal.observer?.disconnect();
       portal.observer = new ResizeObserver(() => requestAnimationFrame(redraw));
@@ -561,6 +599,19 @@ function renderPortal(view) {
       portal.observer = null;
     }
   };
+
+  // Pointer tilt: the cloud answers the hand, and the filaments follow through
+  // the renderer's own projection.
+  portal.onMove = (event) => {
+    const box = canvasEl.getBoundingClientRect();
+    if (!box.width) return;
+    const nx = ((event.clientX - box.left) / box.width) * 2 - 1;
+    const ny = ((event.clientY - box.top) / box.height) * 2 - 1;
+    renderer.aim(Math.max(-1.4, Math.min(1.4, nx)), Math.max(-1.4, Math.min(1.4, ny)));
+  };
+  portal.onResize = () => fitRenderer(renderer, canvasEl);
+  stage.addEventListener("pointermove", portal.onMove);
+  window.addEventListener("resize", portal.onResize);
 
   heroEl.addEventListener("click", () => {
     const lit = !portal.lit;
