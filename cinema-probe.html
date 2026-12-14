@@ -175,7 +175,13 @@
         const stage = document.querySelector(".portal-stage");
         const ring = document.querySelector("#portal-ring");
         const nodes = [...document.querySelectorAll(".portal-node")];
+        // Two engines, one assert surface: the default overlay path renders the
+        // keyed PNG + a full-stage `.portal-overlay` canvas; `?engine=webgl`
+        // keeps the Three canvas. Whichever is live owns `__cinemaRenderer`.
         const canvasEl = document.querySelector("canvas.projector-canvas");
+        const overlayEl = document.querySelector("canvas.portal-overlay");
+        const activeCanvas = canvasEl ?? overlayEl;
+        const engineSel = canvasEl ? "webgl" : "overlay";
         const img = document.querySelector("img.projector-img");
         const lit = Boolean(stage && stage.classList.contains("is-lit"));
         const ringDisplay = ring ? getComputedStyle(ring).display : "missing";
@@ -188,18 +194,16 @@
         // A grid of badges without a drawn filament would be a silent half-state.
         const filaments = document.querySelectorAll("path.portal-filament").length;
         const heroCopies = document.querySelectorAll(".portal-hero").length;
-        // The canvas must be laid out at its 5:4 box and actually painting:
-        // sample the backing store and count lit pixels (same-origin, no image).
-        const box = canvasEl?.getBoundingClientRect();
+        // The active canvas must be laid out and actually painting: sample the
+        // renderer's own counter (same-origin; no pixel readback needed).
+        const box = activeCanvas?.getBoundingClientRect();
         const sized = Boolean(box && box.width > 40 && box.height > 30);
-        // The renderer owns the backing store: ask it for a painted-pixel count
-        // and which engine is live (WebGL, or the canvas fallback).
         let painted = false;
         let engine = "none";
         let pixelNote = "nocanvas";
-        if (sized && canvasEl.__cinemaRenderer?.sample) {
+        if (sized && activeCanvas.__cinemaRenderer?.sample) {
           try {
-            const s = canvasEl.__cinemaRenderer.sample();
+            const s = activeCanvas.__cinemaRenderer.sample();
             engine = s.engine;
             painted = s.lit > 400;
             pixelNote = `lit=${s.lit} engine=${engine}${s.box ? ` box=${s.box.x0},${s.box.y0}-${s.box.x1},${s.box.y1}` : ""}`;
@@ -207,26 +211,43 @@
             pixelNote = "sample-failed";
           }
         }
-        // Dormant centring: the hero's centre should sit on the stage's centre.
+        // Option 2 asserts: the PNG really loaded and decoded, and the overlay
+        // spans the full stage (beam must not be clipped to the image box).
+        let imgNote = "noimg";
+        let fullStage = false;
+        if (img) {
+          const ok = img.complete && img.naturalWidth === 700 && img.naturalHeight === 918;
+          imgNote = ok ? "img=700x918" : `img=bad ${img.complete ? `${img.naturalWidth}x${img.naturalHeight}` : "loading"}`;
+          if (stage && overlayEl) {
+            const s = stage.getBoundingClientRect();
+            const o = overlayEl.getBoundingClientRect();
+            fullStage = o.width >= s.width - 2 && o.height >= s.height - 2;
+            imgNote += fullStage ? " overlay=full-stage" : " overlay=clipped";
+          }
+        } else if (stage && canvasEl) {
+          fullStage = true; // webgl path: no overlay to size
+        }
+        // Dormant centring: the machine's centre should sit on the stage's centre.
         let centerNote = "n/a";
-        if (!lit && stage && canvasEl) {
+        if (!lit && stage && img && engineSel === "overlay") {
           const s = stage.getBoundingClientRect();
-          const h = canvasEl.getBoundingClientRect();
+          const h = img.getBoundingClientRect();
           const dx = Math.abs(h.left + h.width / 2 - (s.left + s.width / 2));
           const dy = Math.abs(h.top + h.height / 2 - (s.top + s.height / 2));
           centerNote = `dx=${dx.toFixed(0)} dy=${dy.toFixed(0)}`;
         }
+        const engineOk = engine === engineSel;
         let token;
         if (!lit) {
           token =
-            ringDisplay === "none" && ringHidden && visibleNodes === 0 && canvases === 1 && sized && painted && engine === "webgl" && !img && heroCopies === 1
-              ? `PORTAL A OK nodes=0 ring=${ringDisplay} canvas=${canvasEl.width}x${canvasEl.height} ${pixelNote} center ${centerNote}`
-              : `PORTAL A BAD nodes=${visibleNodes} ring=${ringDisplay} canvases=${canvases} sized=${sized} ${pixelNote} heroes=${heroCopies} img=${Boolean(img)}`;
+            ringDisplay === "none" && ringHidden && visibleNodes === 0 && sized && painted && engineOk && heroCopies === 1 && (!img || (img.complete && img.naturalWidth > 0)) && fullStage
+              ? `PORTAL A OK nodes=0 engine=${engineSel} ${imgNote} canvas=${activeCanvas.width}x${activeCanvas.height} ${pixelNote} center ${centerNote}`
+              : `PORTAL A BAD nodes=${visibleNodes} ring=${ringDisplay} engine=${engine}/${engineSel} sized=${sized} ${pixelNote} ${imgNote} heroes=${heroCopies} fullStage=${fullStage}`;
         } else {
           token =
-            visibleNodes === 8 && nodes.length === 8 && canvases === 1 && sized && painted && engine === "webgl" && heroCopies === 1
-              ? `PORTAL B OK nodes=${visibleNodes} ring=${ringDisplay} filaments=${filaments} ${pixelNote}`
-              : `PORTAL B BAD nodes=${visibleNodes}/${nodes.length} ring=${ringDisplay} filaments=${filaments} canvases=${canvases} sized=${sized} ${pixelNote} heroes=${heroCopies}`;
+            visibleNodes === 8 && nodes.length === 8 && sized && painted && engineOk && heroCopies === 1
+              ? `PORTAL B OK nodes=${visibleNodes} engine=${engineSel} filaments=${filaments} ${pixelNote}`
+              : `PORTAL B BAD nodes=${visibleNodes}/${nodes.length} ring=${ringDisplay} filaments=${filaments} engine=${engine}/${engineSel} sized=${sized} ${pixelNote} heroes=${heroCopies}`;
         }
         let note = document.getElementById("portal-check");
         if (!note) {

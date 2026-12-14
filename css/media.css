@@ -3455,6 +3455,34 @@ a.pl-credit:hover {
   aspect-ratio: 4 / 3;
 }
 
+/* v60 Option 2: the keyed PNG is the machine. It floats on the stage — no box,
+   no seam — and answers the pointer with a spring-damped perspective tilt the
+   overlay engine reads back through getBoundingClientRect each frame. */
+.projector-img {
+  display: block;
+  width: 100%;
+  height: auto;
+  transform-style: preserve-3d;
+  will-change: transform;
+  user-select: none;
+}
+
+.portal-figure {
+  overflow: visible;
+}
+
+/* The beam, dust and reel sheens live on a canvas spanning the WHOLE stage, so
+   the light cone runs freely past the 460px projector image. It paints light
+   only (screen blending in the draw code) and never takes a click. */
+.portal-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 3;
+}
+
 .portal-hint {
   display: flex;
   flex-direction: column;

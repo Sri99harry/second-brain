@@ -1,8 +1,9 @@
-const CACHE = "second-brain-v59";
+const CACHE = "second-brain-v60";
 
 const PRECACHE = [
   "./",
   "./index.html",
+  "./assets/projector.png",
   "./css/tokens.css",
   "./css/app.css",
   "./css/media.css",

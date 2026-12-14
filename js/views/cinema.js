@@ -18,7 +18,7 @@ import {
   subTitles,
 } from "../cinema-lib.js";
 import { emptyState } from "../rows.js";
-import { projectorPalette, buildProjectorCloud, createProjectorRenderer } from "../projector-renderer.js";
+import { projectorPalette, buildProjectorCloud, createProjectorRenderer, createOverlayRenderer, wantsWebglEngine } from "../projector-renderer.js";
 import { projectorSound } from "../audio.js";
 import { esc, go, hueOf, posterPair, watchPosters } from "../util.js";
 
@@ -533,12 +533,19 @@ function renderPortal(view) {
   // the DOM and the ring holds the only eight cards. On desktop the ring's cards
   // are placed into the stage grid by `data-side`/`--row`, so the machine sits
   // between them; on mobile they stack beneath it.
+  // Option 2 (default): the keyed PNG is the machine and a full-stage overlay
+  // canvas paints beam + dust; `?engine=webgl` runs the Three renderer instead.
+  const webgl = wantsWebglEngine();
   view.innerHTML = `
     <div class="portal-stage">
       <div class="portal-center">
         <div class="portal-hero" role="button" tabindex="0" aria-pressed="false" aria-label="A 35mm film projector with ${esc(titleCount(nodes.length))} on its reels. Activate to enter the Cinema World.">
           <span class="portal-figure">
-            <canvas class="projector-canvas" aria-hidden="true"></canvas>
+            ${
+              webgl
+                ? `<canvas class="projector-canvas" aria-hidden="true"></canvas>`
+                : `<img class="projector-img" src="./assets/projector.png" alt="" width="700" height="918" decoding="async" draggable="false">`
+            }
           </span>
         </div>
         <p class="portal-hint" id="portal-hint">
@@ -550,6 +557,7 @@ function renderPortal(view) {
       <nav class="portal-ring" id="portal-ring" aria-label="Cinema worlds" aria-hidden="true" hidden>
         ${CINEMA_WORLDS.map((world) => portalCardHtml(world, nodes)).join("")}
       </nav>
+      ${webgl ? "" : `<canvas class="portal-overlay" aria-hidden="true"></canvas>`}
     </div>`;
 
   const stage = view.querySelector(".portal-stage");
@@ -558,17 +566,24 @@ function renderPortal(view) {
   const hintText = view.querySelector("#portal-hint-text");
   const filaments = view.querySelector(".portal-filaments");
   const canvasEl = view.querySelector(".projector-canvas");
+  const overlayEl = view.querySelector(".portal-overlay");
+  const imgEl = view.querySelector(".projector-img");
   const idleHint = `Click the projector to enter the Cinema World <span class="portal-bullet" aria-hidden="true">•</span> ${esc(titleCount(nodes.length))}`;
-  const litHint = `Click the projector to pause <span class="portal-bullet" aria-hidden="true">•</span> Press Escape to return`;
+  const litHint = `Second click returns to State A <span class="portal-bullet" aria-hidden="true">•</span> Press Escape to return`;
   portal = { live: true, lit: false, onKey: null, observer: null, renderer: null, onMove: null, onResize: null, anchorRaf: 0 };
 
-  const renderer = createProjectorRenderer(canvasEl, {
-    palette: projectorPalette(),
-    cloud: buildProjectorCloud(),
-  });
+  const renderer = webgl
+    ? createProjectorRenderer(canvasEl, {
+        palette: projectorPalette(),
+        cloud: buildProjectorCloud(),
+      })
+    : createOverlayRenderer(overlayEl, {
+        palette: projectorPalette(),
+        reference: imgEl,
+      });
   portal.renderer = renderer;
-  canvasEl.__cinemaRenderer = renderer;
-  fitRenderer(renderer, canvasEl);
+  (canvasEl ?? overlayEl).__cinemaRenderer = renderer;
+  fitRenderer(renderer, canvasEl ?? overlayEl);
   renderer.start();
 
   const redraw = () => {
@@ -607,13 +622,16 @@ function renderPortal(view) {
   // Pointer tilt: the cloud answers the hand, and the filaments follow through
   // the renderer's own projection.
   portal.onMove = (event) => {
-    const box = canvasEl.getBoundingClientRect();
+    const box = (canvasEl ?? overlayEl).getBoundingClientRect();
     if (!box.width) return;
     const nx = ((event.clientX - box.left) / box.width) * 2 - 1;
     const ny = ((event.clientY - box.top) / box.height) * 2 - 1;
     renderer.aim(Math.max(-1.4, Math.min(1.4, nx)), Math.max(-1.4, Math.min(1.4, ny)));
+    // The overlay's dust wakes when the pointer crosses the cone; the cone
+    // lives in stage space, so feed stage coordinates straight through.
+    renderer.setPointer?.(event.clientX - box.left, event.clientY - box.top);
   };
-  portal.onResize = () => fitRenderer(renderer, canvasEl);
+  portal.onResize = () => fitRenderer(renderer, canvasEl ?? overlayEl);
   stage.addEventListener("pointermove", portal.onMove);
   window.addEventListener("resize", portal.onResize);
 

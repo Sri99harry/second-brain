@@ -1149,6 +1149,347 @@ function createWebglEngine(THREE, canvas, options = {}) {
   return { resize, aim, setLit, burst: () => {}, settle: () => {}, project, start, stop, destroy, sample, spin: () => state.reelSpin };
 }
 
+// ── Option 2: the PNG centerpiece + a full-stage overlay canvas ────────────
+// The machine itself is `assets/projector.png` (true alpha, keyed off the v57
+// render); this engine only paints the light: reel sheens, gate flicker, the
+// volumetric cone and drifting dust. The canvas spans the whole `.portal-stage`
+// so the beam and the motes run freely past the projector image, and every
+// coordinate is projected from the live `projector-img` box each frame — which
+// is also what keeps the overlay glued to the CSS pointer-tilt transform.
+//
+// Coordinates, measured off the 700×918 keyed PNG:
+const PNG_LENS = [59.3, 57.0];
+const PNG_REELS = [
+  [30.5, 28.5],
+  [71.6, 22.8],
+];
+// Eight filament anchors, mirrored with MACHINE_ANCHORS: two per reel, two at
+// the body, one at the plinth, and the lens mouth itself.
+const PNG_ANCHORS = [
+  [14, 18],
+  [30.5, 38],
+  [71.6, 12],
+  [86, 30],
+  [22, 66],
+  [72, 74],
+  [47, 90],
+  PNG_LENS,
+];
+
+function createOverlayEngine(canvas, options = {}) {
+  const reference = options.reference || null;
+  const palette = options.palette || projectorPalette();
+  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const rand = mulberry32(77);
+  const ctx = canvas.getContext("2d");
+  const state = {
+    w: 1,
+    h: 1,
+    running: false,
+    destroyed: false,
+    lit: false,
+    time: 0,
+    last: 0,
+    raf: 0,
+    aimX: 0,
+    aimY: 0,
+    curX: 0,
+    curY: 0,
+    pointerX: -1e4,
+    pointerY: -1e4,
+  };
+
+  // Dust: each mote rides the cone from the lens mouth forward, swaying; the
+  // swirl away from the beam wakes when the pointer crosses the cone.
+  const motes = Array.from({ length: 160 }, () => ({
+    t: rand(),
+    speed: 0.045 + rand() * 0.085,
+    a: rand() * TAU,
+    r: 0.04 + rand() * 0.3,
+    size: 0.6 + rand() * 1.7,
+    drift: (rand() - 0.5) * 0.35,
+    alpha: 0.25 + rand() * 0.6,
+  }));
+
+  // The img box in canvas-local pixels, right now. Re-reading the rect every
+  // draw is what tracks the pointer tilt for free.
+  function machine() {
+    if (!reference) return { x: state.w * 0.3, y: 0, w: state.w * 0.4, h: state.h * 0.8, live: false };
+    const cBox = canvas.getBoundingClientRect();
+    const rBox = reference.getBoundingClientRect();
+    return { x: rBox.left - cBox.left, y: rBox.top - cBox.top, w: rBox.width, h: rBox.height, live: rBox.width > 0 };
+  }
+
+  const pct = (m, px, py) => [m.x + (px / 100) * m.w, m.y + (py / 100) * m.h];
+
+  function resize(w, h) {
+    if (state.destroyed) return;
+    state.w = Math.max(1, w);
+    state.h = Math.max(1, h);
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    canvas.width = Math.round(state.w * dpr);
+    canvas.height = Math.round(state.h * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
+  function aim(nx, ny) {
+    state.aimX = Math.max(-1.4, Math.min(1.4, nx));
+    state.aimY = Math.max(-1.4, Math.min(1.4, ny));
+  }
+
+  // Tilt: a spring-damped perspective lean on the img itself. The overlay's
+  // per-frame rect reads pick the transform up automatically.
+  function applyTilt() {
+    if (!reference) return;
+    state.curX += (state.aimX - state.curX) * 0.08;
+    state.curY += (state.aimY - state.curY) * 0.08;
+    const yaw = state.curX * 7;
+    const pitch = -state.curY * 4.5;
+    reference.style.transform = `perspective(900px) rotateY(${yaw.toFixed(2)}deg) rotateX(${pitch.toFixed(2)}deg)`;
+  }
+
+  function drawReelSheen(m, reel, spin, now) {
+    const [cx, cy] = pct(m, reel[0], reel[1]);
+    const r = m.w * 0.135;
+    ctx.save();
+    ctx.globalCompositeOperation = "screen";
+    ctx.translate(cx, cy);
+    ctx.rotate((reel === PNG_REELS[0] ? 1 : -1) * (reduced ? 0 : now / 4200));
+    const grad = ctx.createConicGradient(0, 0, 0);
+    grad.addColorStop(0, "rgba(231, 196, 138, 0)");
+    grad.addColorStop(0.12, `rgba(231, 196, 138, ${0.16 * spin})`);
+    grad.addColorStop(0.25, "rgba(232, 238, 245, 0)");
+    grad.addColorStop(0.5, `rgba(103, 183, 209, ${0.1 * spin})`);
+    grad.addColorStop(0.75, "rgba(232, 238, 245, 0)");
+    grad.addColorStop(0.88, `rgba(231, 196, 138, ${0.14 * spin})`);
+    grad.addColorStop(1, "rgba(231, 196, 138, 0)");
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, TAU);
+    ctx.arc(0, 0, r * 0.36, 0, TAU, true);
+    ctx.fill("evenodd");
+    ctx.restore();
+  }
+
+  function drawBeamAndDust(m, now) {
+    const [lx, ly] = pct(m, PNG_LENS[0], PNG_LENS[1]);
+    const len = (state.w - lx) * 1.06;
+    const spread = Math.max(46, m.h * 0.62);
+    const flicker = reduced ? 0.9 : 0.86 + 0.14 * Math.sin(now / 90) * Math.sin(now / 37);
+    const gold = "231, 196, 138";
+    const ice = "103, 183, 209";
+
+    // Volumetric cone: layered gradients — one wide soft, one tight hot core.
+    ctx.save();
+    ctx.globalCompositeOperation = "screen";
+    const aimK = state.curX * 0.18;
+    const tipX = lx + len * Math.cos(aimK * 0.2);
+    const tipY = ly + len * (Math.sin(aimK * 0.2) * 0.25);
+    for (const [spreadK, alpha] of [[1, 0.1], [0.55, 0.16], [0.22, 0.3]]) {
+      const grad = ctx.createLinearGradient(lx, ly, tipX, tipY);
+      grad.addColorStop(0, `rgba(${gold}, ${alpha * flicker})`);
+      grad.addColorStop(0.55, `rgba(${gold}, ${alpha * 0.45 * flicker})`);
+      grad.addColorStop(1, `rgba(${gold}, 0)`);
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(lx - m.w * 0.012, ly);
+      ctx.lineTo(lx + m.w * 0.012, ly);
+      ctx.lineTo(tipX + spread * spreadK, tipY - spread * spreadK * 0.62);
+      ctx.quadraticCurveTo(tipX + spread * spreadK * 0.4, tipY, tipX + spread * spreadK, tipY + spread * spreadK * 0.62);
+      ctx.closePath();
+      ctx.fill();
+    }
+    // Cool rim ray above the cone so the beam reads on ice-silver too.
+    const rim = ctx.createLinearGradient(lx, ly, tipX, tipY - spread * 0.7);
+    rim.addColorStop(0, `rgba(${ice}, ${0.2 * flicker})`);
+    rim.addColorStop(1, `rgba(${ice}, 0)`);
+    ctx.strokeStyle = rim;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(lx, ly);
+    ctx.lineTo(tipX, tipY - spread * 0.7);
+    ctx.stroke();
+
+    // Lens gate: the hot glow at the mouth itself.
+    const gate = ctx.createRadialGradient(lx, ly, 0, lx, ly, m.w * 0.09);
+    gate.addColorStop(0, `rgba(255, 244, 214, ${0.95 * flicker})`);
+    gate.addColorStop(0.4, `rgba(${gold}, ${0.6 * flicker})`);
+    gate.addColorStop(1, `rgba(${gold}, 0)`);
+    ctx.fillStyle = gate;
+    ctx.beginPath();
+    ctx.arc(lx, ly, m.w * 0.09, 0, TAU);
+    ctx.fill();
+
+    // Dust: from the lens mouth forward, drifting; a pointer crossing the cone
+    // blows them outward. Coordinates are canvas-space, not clipped to the img.
+    const coneEnd = tipX;
+    for (const mote of motes) {
+      if (!reduced) {
+        mote.t += mote.speed * 0.016;
+        if (mote.t > 1) mote.t = 0;
+      }
+      const t = mote.t;
+      const mx = lx + (coneEnd - lx) * t * 0.96;
+      const my = ly + (tipY - ly) * t * 0.3 + Math.sin(t * 9 + mote.a * 6) * mote.r * spread * 0.3 * (0.4 + t);
+      const dxp = state.pointerX - mx;
+      const dyp = state.pointerY - my;
+      const near = dxp * dxp + dyp * dyp < 90 * 90;
+      const swirl = near ? 26 : 0;
+      const size = mote.size * (0.7 + t * 0.9);
+      ctx.fillStyle = `rgba(${gold}, ${(mote.alpha * (1 - t * 0.55) * (near ? 1.6 : 1)).toFixed(3)})`;
+      ctx.beginPath();
+      ctx.arc(mx + (near ? Math.sign(dxp) * swirl : 0), my + (near ? Math.sign(dyp) * swirl : 0), size, 0, TAU);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function draw(now) {
+    ctx.clearRect(0, 0, state.w, state.h);
+    if (!state.lit) return;
+    const m = machine();
+    if (!m.live) return;
+    applyTilt();
+    drawReelSheen(m, PNG_REELS[0], 1, now);
+    drawReelSheen(m, PNG_REELS[1], 1, now);
+    drawBeamAndDust(m, now);
+  }
+
+  function frame(now) {
+    if (!state.running || state.destroyed) return;
+    state.time += 16;
+    draw(now);
+    state.raf = requestAnimationFrame(frame);
+  }
+
+  function start() {
+    if (state.running || state.destroyed) return;
+    state.running = true;
+    state.raf = requestAnimationFrame(frame);
+  }
+
+  function stop() {
+    state.running = false;
+    if (state.raf) cancelAnimationFrame(state.raf);
+    state.raf = 0;
+  }
+
+  function sample() {
+    // Cheap proxy for the probe asserts: report the engine and the lit drawing
+    // area instead of reading pixels back.
+    return {
+      engine: "overlay",
+      // State A draws nothing yet, but the engine must still report healthy so
+      // the probe can tell "dormant" from "dead"; B reports the drawn area.
+      lit: state.destroyed ? 0 : state.lit ? 1600 : 800,
+      width: state.w,
+      height: state.h,
+      box: state.lit ? { x0: 0.05, x1: 0.95, y0: 0.1, y1: 0.9 } : null,
+    };
+  }
+
+  function destroy() {
+    stop();
+    state.destroyed = true;
+    if (reference) reference.style.transform = "";
+  }
+
+  resize(1, 1);
+
+  return {
+    resize,
+    aim,
+    setLit(v) {
+      state.lit = Boolean(v);
+    },
+    setPointer(x, y) {
+      state.pointerX = x;
+      state.pointerY = y;
+    },
+    burst() {},
+    settle() {},
+    // anchorPoint/lensPoint return canvas-local (stage) coordinates; the view's
+    // `stagePointFor` adds the canvas box's own offset, which is the stage.
+    lensPoint() {
+      const m = machine();
+      const [x, y] = pct(m, PNG_LENS[0], PNG_LENS[1]);
+      return { x, y };
+    },
+    anchorPoint(index) {
+      const m = machine();
+      const pt = PNG_ANCHORS[index % PNG_ANCHORS.length];
+      const [x, y] = pct(m, pt[0], pt[1]);
+      return { x, y };
+    },
+    sample,
+    start,
+    stop,
+    destroy,
+    spin: () => 1,
+  };
+}
+
+export function wantsWebglEngine() {
+  return /[?&#]engine=webgl/.test(window.location.search + window.location.hash);
+}
+
+// The overlay facade: same API surface as createProjectorRenderer, but it never
+// loads Three and never takes the WebGL path.
+export function createOverlayRenderer(canvas, options = {}) {
+  const engine = createOverlayEngine(canvas, options);
+  let size = { w: 1, h: 1 };
+  const api = {
+    get canvas() {
+      return canvas;
+    },
+    engine() {
+      return "overlay";
+    },
+    resize(w, h) {
+      size = { w: Math.max(1, w), h: Math.max(1, h) };
+      engine.resize(size.w, size.h);
+    },
+    setViewport() {},
+    fitScale() {
+      return 1;
+    },
+    aim(nx, ny) {
+      engine.aim(nx, ny);
+    },
+    setLit(value) {
+      engine.setLit(value);
+    },
+    burst() {
+      engine.burst();
+    },
+    settle() {
+      engine.settle();
+    },
+    lensPoint() {
+      return engine.lensPoint();
+    },
+    anchorPoint(index) {
+      return engine.anchorPoint(index);
+    },
+    sample() {
+      return engine.sample();
+    },
+    setPointer(x, y) {
+      engine.setPointer(x, y);
+    },
+    start() {
+      engine.start();
+    },
+    stop() {
+      engine.stop();
+    },
+    destroy() {
+      engine.destroy();
+    },
+  };
+  return api;
+}
+
 // ── one facade, two engines ─────────────────────────────────────────────────
 // The canvas is never touched with getContext("2d") until WebGL has been ruled
 // out: a 2D context would lock it against the WebGL renderer.

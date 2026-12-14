@@ -11,3 +11,4 @@
 ## Narrow widths (≤640px)
 - Chip rows (`.cinema-pills`, `.cinema-typebar`) and header buttons (`.cinema-head .btn`) must be `white-space: nowrap` with `flex: 0 0 auto`. Without it, labels like "Library tools" and "All 10" wrap to two lines and the browser layout check reports a dozen overlaps.
 - Verify Cinema in a temporary probe page that seeds `localStorage` and calls `renderCinema` directly (the real `#/cinema` route sits behind the Firebase sign-in lock, and `www.gstatic.com` is blocked in the sandbox). Add a small geometry self-check that prints "GEOM OK" so overlaps become assertable text; delete the probe before committing.
+- Before finishing, stop the servers and background commands you started; long-lived work goes in a job or the preview.

@@ -22,3 +22,18 @@
 - `js/views/media-detail.js` reads a stored “8/10” `ratingLabel` when `meta.rating` is absent, because imported titles carry only the label; editing writes both.
 - `.hub-selects` wraps and its selects are `max-width: min(160px, 100%)`; at 390px two 160px selects in a 358px row pushed the document to 415px otherwise.
 - The probes' `overlaps()` compares rects intersected with every clipping ancestor, so tabs spilling inside the horizontal `.hub-tabs` strip are not reported as clashes with the filters beside it.
+
+## Cinema portal: rendered machine, two states (v57, portal scene rebuilt in v59)
+- `#/cinema` renders one `.projector-canvas` inside `.portal-hero`. State A: `#portal-ring` has the `hidden` attribute and `display:none`; State B: `renderPortal` clears `hidden`, then adds `.is-lit` on the next frame so the cards' opacity/transform transitions actually run.
+- Desktop (≥900px) turns `.portal-ring` into `display: contents` so its eight cards are placed into the stage grid by `data-side` + `--row` (01/08/07/06 left, 02/03/04/05 right); below 900px the same markup is a 2-column grid and the badges are hidden, because two badges would share each 16px gutter.
+- `cinema-probe.html` prints `PORTAL A OK` / `PORTAL B OK` (ring display, visible node count, filament count, lit-pixel count, engine, machine bounding box) so both states are assertable text in the browser check.
+- v57's pre-keyed PNG and its `PROJECTOR_ANCHORS` are gone; `js/projector-renderer.js` owns the machine instead (see v59).
+
+## Cinema projector: WebGL engine with a canvas fallback (v59)
+- `three@0.187.0` is vendored at `js/vendor/three.module.min.js` (esbuild-minified from `build/three.module.js`, MIT header kept) and precached in `sw.js`. A CDN `import()` was rejected earlier: `cdn.jsdelivr.net` is not on the sandbox allowlist and a CDN URL can never be precached, so offline users would always get the fallback.
+- `createProjectorRenderer(canvas)` is a facade. It `import()`s Three, tries a detached probe canvas for WebGL support, then builds `createWebglEngine`; on no support, import failure or a thrown renderer it falls back to the old 2D point cloud (`createCanvasEngine`). The real canvas is never given a `2d` context before WebGL is ruled out — a canvas locked to 2D can never host WebGL.
+- Both engines expose the same API (`resize, aim, setLit, project, lensPoint, anchorPoint, sample, start, stop, destroy`), so `js/views/cinema.js` is engine-agnostic. The view reads boxes and points from `renderer.canvas` because a fallback may swap the element.
+- Framing: the machine pivots about its own bounding-box centre (`pivot` group), then `autoframe()` solves camera distance and offset from the projected corners of the box. The earlier sphere fit and a lit-pixel measurement both misframed (the dark plinth falls below the pixel threshold and biases the centre upward), so corners, not pixels, drive the fit.
+- Eight filaments end on `MACHINE_ANCHORS[i]` projected through the live matrix (`followAnchors`), not all on the lens point; `lensPoint()` is kept for the beam origin.
+- Lighting: `HemisphereLight` + cool rim + warm gold key, plus a procedural equirect `PMREMGenerator` environment — `MeshStandardMaterial` at `metalness 0.75 / roughness 0.32` reads black without something to reflect.
+- `sample()` renders once and returns `{engine, lit, box}`; the probe uses it because `getContext("2d")` returns null on a WebGL canvas.
