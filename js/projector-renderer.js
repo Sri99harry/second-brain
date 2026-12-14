@@ -2,6 +2,8 @@
 // Brain: the geometry is generated from maths, every colour comes from the CSS
 // custom properties, and the module owns no DOM beyond the canvas it is given.
 
+import { createHolo, HOLO } from "./holo-lib.js";
+
 const TAU = Math.PI * 2;
 
 function mulberry32(seed) {
@@ -44,10 +46,10 @@ export function projectorPalette(root = document.documentElement) {
   };
   return {
     silver: read("--brain-silver", 0xe8eef5),
-    cyan: read("--brain-cyan", 0x67b7d1),
-    violet: read("--brain-violet", 0x9b8fd6),
-    ivory: read("--brain-ivory", 0xf6f2e9),
-    gold: read("--portal-gold", 0xe6c47a),
+    cyan: read("--brain-cyan", 0x38bdf8),
+    violet: read("--brain-violet", 0x1e3a8a),
+    ivory: read("--brain-ivory", 0xe0f2fe),
+    gold: read("--portal-rim", 0x7dd3fc),
   };
 }
 
@@ -617,17 +619,6 @@ const MACHINE_ANCHORS = [
   [0.02, 0.06, 0.4],
 ];
 
-// Slate-titanium chassis, pewter bevels, ice-silver reels and lens, tungsten
-// brass knobs. Metallic enough to catch the rim light on a near-black stage.
-const MACHINE_PALETTE = {
-  chassis: 0x2c374b,
-  chassisDark: 0x1b2331,
-  pewter: 0x465670,
-  ice: 0xdce6f2,
-  brass: 0xe5bc6a,
-  celluloid: 0x0f151f,
-};
-
 function spriteTexture(THREE) {
   const size = 32;
   const canvas = document.createElement("canvas");
@@ -641,34 +632,6 @@ function spriteTexture(THREE) {
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, size, size);
   const tex = new THREE.CanvasTexture(canvas);
-  tex.needsUpdate = true;
-  return tex;
-}
-
-// A tiny procedural room so the metal has something to reflect: a bright strip
-// overhead, a cool box on the left, a warm lamp on the right.
-function environmentTexture(THREE) {
-  const w = 128;
-  const h = 64;
-  const canvas = document.createElement("canvas");
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext("2d");
-  const sky = ctx.createLinearGradient(0, 0, 0, h);
-  sky.addColorStop(0, "#24303f");
-  sky.addColorStop(0.55, "#0d131b");
-  sky.addColorStop(1, "#05070b");
-  ctx.fillStyle = sky;
-  ctx.fillRect(0, 0, w, h);
-  ctx.fillStyle = "rgba(150,190,220,0.5)";
-  ctx.fillRect(0, 8, w, 5);
-  ctx.fillStyle = "rgba(240,200,130,0.35)";
-  ctx.fillRect(w * 0.72, 14, 26, 22);
-  ctx.fillStyle = "rgba(110,180,210,0.3)";
-  ctx.fillRect(w * 0.12, 18, 20, 20);
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.mapping = THREE.EquirectangularReflectionMapping;
-  tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
   return tex;
 }
@@ -709,7 +672,6 @@ const BEAM_FRAG = `
 `;
 
 function createWebglEngine(THREE, canvas, options = {}) {
-  const palette = { ...MACHINE_PALETTE, ...(options.palette ?? {}) };
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: "high-performance" });
   renderer.setClearColor(0x000000, 0);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -740,28 +702,17 @@ function createWebglEngine(THREE, canvas, options = {}) {
     box: null,
   };
 
-  // MeshStandardMaterial needs a PMREM-filtered environment: a raw equirect
-  // texture leaves the metal flat and dark, which is what made v61 read muddy.
-  const envSource = environmentTexture(THREE);
-  const pmrem = new THREE.PMREMGenerator(renderer);
-  const env = pmrem.fromEquirectangular(envSource).texture;
-  envSource.dispose();
-  pmrem.dispose();
-  scene.environment = env;
-  scene.environmentIntensity = 1.15;
-
-  const hemi = new THREE.HemisphereLight(0x8fa8c8, 0x141b26, 1.35);
-  scene.add(hemi);
-  const rimLight = new THREE.DirectionalLight(0x67b7d1, 2.2);
-  rimLight.position.set(-4.5, 3.4, -3.2);
-  scene.add(rimLight);
-  const fillLight = new THREE.DirectionalLight(0x9fb8d4, 0.85);
-  fillLight.position.set(-3.6, 0.4, 3.4);
-  scene.add(fillLight);
-  const keyLight = new THREE.SpotLight(0xf2c97d, 26, 18, 0.8, 0.62, 1.2);
-  keyLight.position.set(3.6, 3.0, 4.2);
-  keyLight.target.position.set(0.1, -0.25, 0.1);
-  scene.add(keyLight, keyLight.target);
+  // ── the machine: filaments, not panels ────────────────────────────────────
+  // Every solid the projector used to be made of is gone. What is left is the
+  // object drawn in light: Fresnel glass cages for the plinth and lamp house,
+  // concentric reel rings with spinning energy arcs, a stepped lens of glowing
+  // hoops, and the film ribbon as one hot fibre. The edges are dense and bright
+  // on purpose — a dormant projector still has to read as a projector.
+  const holo = createHolo(THREE);
+  const ICE = HOLO.ice;
+  const CYAN = HOLO.cyan;
+  const COBALT = HOLO.cobalt;
+  const INDIGO = HOLO.indigo;
 
   const machine = new THREE.Group();
   scene.add(machine);
@@ -774,80 +725,109 @@ function createWebglEngine(THREE, canvas, options = {}) {
     disposables.push(item);
     return item;
   };
-  const makeMat = (color, metalness, roughness, extra = {}) =>
-    keep(new THREE.MeshStandardMaterial({ color, metalness, roughness, ...extra }));
 
-  const chassisMat = makeMat(palette.chassis, 0.68, 0.34);
-  const gunMat = makeMat(palette.chassisDark, 0.72, 0.4);
-  const pewterMat = makeMat(palette.pewter, 0.66, 0.36);
-  const iceMat = makeMat(palette.ice, 0.82, 0.24);
-  const brassMat = makeMat(palette.brass, 0.85, 0.26);
-  const celluloidMat = makeMat(palette.celluloid, 0.3, 0.62);
-  const glassMat = makeMat(0xffe6b4, 0.1, 0.18, { emissive: 0xffcb7a, emissiveIntensity: 0.25 });
-
-  function add(geometry, material, x = 0, y = 0, z = 0, parent = body) {
-    const mesh = new THREE.Mesh(keep(geometry), material);
-    mesh.position.set(x, y, z);
+  function edge(a, b, parent, options = {}) {
+    const mesh = holo.tube([a, b], { radius: 0.008, color: COBALT, opacity: 0.6, segments: 12, radial: 4, ...options });
     parent.add(mesh);
     return mesh;
   }
 
-  // Plinth, lamp house and cooling fins.
-  add(new THREE.BoxGeometry(2.02, 0.16, 1.0), chassisMat, 0, -0.86, 0);
-  add(new THREE.BoxGeometry(2.06, 0.03, 1.04), pewterMat, 0, -0.775, 0);
-  add(new THREE.BoxGeometry(1.52, 0.88, 0.8), chassisMat, 0, -0.28, 0);
-  add(new THREE.BoxGeometry(1.56, 0.06, 0.84), pewterMat, 0, 0.17, 0);
+  // A cage: near-invisible glass faces, hard filament edges. The matrix of
+  // edges is what carries the silhouette when nothing is lit.
+  function cage(w, h, d, at, options = {}) {
+    const group = new THREE.Group();
+    group.position.set(at[0], at[1], at[2]);
+    body.add(group);
+    group.add(new THREE.Mesh(holo.track(new THREE.BoxGeometry(w, h, d)), holo.fresnel(INDIGO, { opacity: 0.5, power: 1.9, core: 0.04 })));
+    const w2 = w / 2;
+    const h2 = h / 2;
+    const d2 = d / 2;
+    for (const x of [-w2, w2]) for (const z of [-d2, d2]) edge([x, -h2, z], [x, h2, z], group, options);
+    for (const y of [-h2, h2]) for (const z of [-d2, d2]) edge([-w2, y, z], [w2, y, z], group, options);
+    for (const x of [-w2, w2]) for (const y of [-h2, h2]) edge([x, y, -d2], [x, y, d2], group, options);
+    return group;
+  }
+
+  // Plinth: a low cage with one hot rim where the machine meets the table.
+  cage(2.02, 0.16, 1.0, [0, -0.86, 0], { color: COBALT, opacity: 0.45, radius: 0.007 });
+  edge([-1.01, -0.775, 0.5], [1.01, -0.775, 0.5], body, { color: ICE, opacity: 0.75 });
+  edge([-1.01, -0.775, -0.5], [1.01, -0.775, -0.5], body, { color: CYAN, opacity: 0.4 });
+
+  // Lamp house: the brightest cage, so the chassis keeps its mass.
+  cage(1.52, 0.88, 0.8, [0, -0.28, 0], { color: CYAN, opacity: 0.9, radius: 0.011 });
+  edge([-0.78, 0.17, 0.42], [0.78, 0.17, 0.42], body, { color: ICE, opacity: 0.95, radius: 0.013 });
+  edge([-0.78, 0.17, -0.42], [0.78, 0.17, -0.42], body, { color: CYAN, opacity: 0.7 });
+
+  // Cooling fins: six vertical fibres down the lamp-house flank.
   for (let i = 0; i < 6; i += 1) {
-    add(new THREE.BoxGeometry(0.05, 0.56, 0.6), gunMat, -0.79, -0.3, -0.42 + i * 0.17);
+    const z = -0.42 + i * 0.17;
+    edge([-0.79, -0.58, z], [-0.79, -0.02, z], body, { color: COBALT, opacity: 0.55, radius: 0.006 });
   }
-  // Front detailing: a recessed door seam, a nameplate line and vent slits.
-  add(new THREE.BoxGeometry(0.98, 0.52, 0.02), gunMat, -0.2, -0.34, 0.405);
-  add(new THREE.BoxGeometry(0.86, 0.02, 0.014), iceMat, -0.2, -0.1, 0.416);
-  add(new THREE.BoxGeometry(0.34, 0.014, 0.014), brassMat, -0.44, 0.08, 0.416);
+
+  // Front detailing: a door seam, a nameplate and three vent slits, in light.
+  edge([-0.7, -0.6, 0.405], [0.3, -0.6, 0.405], body, { color: COBALT, opacity: 0.6, radius: 0.006 });
+  edge([-0.7, -0.08, 0.405], [0.3, -0.08, 0.405], body, { color: CYAN, opacity: 0.7, radius: 0.007 });
+  edge([-0.7, -0.6, 0.405], [-0.7, -0.08, 0.405], body, { color: COBALT, opacity: 0.5, radius: 0.006 });
+  edge([-0.61, 0.08, 0.416], [-0.27, 0.08, 0.416], body, { color: ICE, opacity: 0.8, radius: 0.007 });
   for (let i = 0; i < 3; i += 1) {
-    add(new THREE.BoxGeometry(0.16, 0.022, 0.016), pewterMat, 0.56, -0.44 + i * 0.07, 0.414);
+    const y = -0.44 + i * 0.07;
+    edge([0.48, y, 0.414], [0.64, y, 0.414], body, { color: CYAN, opacity: 0.55, radius: 0.006 });
   }
-  const handle = add(new THREE.TorusGeometry(0.32, 0.032, 8, 24, Math.PI), iceMat, 0, 0.24, 0);
-  handle.rotation.z = 0;
-  add(new THREE.BoxGeometry(0.05, 0.16, 0.05), brassMat, -0.32, 0.2, 0);
-  add(new THREE.BoxGeometry(0.05, 0.16, 0.05), brassMat, 0.32, 0.2, 0);
 
-  // Twin perforated reels, side-mounted and facing the viewer.
-  const reelGeometry = (radius) => {
-    const shape = new THREE.Shape();
-    shape.absarc(0, 0, radius, 0, Math.PI * 2, false);
-    for (let i = 0; i < 6; i += 1) {
-      const a = (i * Math.PI) / 3;
-      const hole = new THREE.Path();
-      hole.absarc(Math.cos(a) * radius * 0.62, Math.sin(a) * radius * 0.62, radius * 0.17, 0, Math.PI * 2, true);
-      shape.holes.push(hole);
-    }
-    const geo = new THREE.ExtrudeGeometry(shape, { depth: 0.05, bevelEnabled: false, curveSegments: 22 });
-    geo.translate(0, 0, -0.025);
-    return geo;
-  };
+  // Carry handle: one ice arc over the lamp house.
+  const handle = holo.ring(0.32, { thickness: 0.014, color: ICE, opacity: 0.8, arc: Math.PI, segments: 36 });
+  handle.position.set(0, 0.24, 0);
+  body.add(handle);
+  for (const x of [-0.32, 0.32]) edge([x, 0.12, 0], [x, 0.24, 0], body, { color: CYAN, opacity: 0.7, radius: 0.007 });
 
+  // ── twin reels: concentric hoops, contour splines, spinning arcs ──────────
   const makeReel = (cx, cy, radius, z) => {
     const group = new THREE.Group();
     group.position.set(cx, cy, z);
     body.add(group);
-    add(reelGeometry(radius), chassisMat, 0, 0, 0, group);
-    add(new THREE.TorusGeometry(radius, 0.028, 8, 44), iceMat, 0, 0, 0, group);
-    const core = add(new THREE.CylinderGeometry(radius * 0.34, radius * 0.34, 0.12, 26), celluloidMat, 0, 0, 0.01, group);
-    core.rotation.x = Math.PI / 2;
-    const hub = add(new THREE.CylinderGeometry(radius * 0.11, radius * 0.11, 0.16, 16), brassMat, 0, 0, 0.02, group);
-    hub.rotation.x = Math.PI / 2;
+    // Rim, inner hoop and hub: three weights of light, brightest outside.
+    group.add(holo.ring(radius, { thickness: 0.016, color: ICE, opacity: 0.95, segments: 72 }));
+    group.add(holo.ring(radius * 0.985, { thickness: 0.007, color: CYAN, opacity: 0.6, segments: 72 }));
+    group.add(holo.ring(radius * 0.6, { thickness: 0.009, color: COBALT, opacity: 0.6, segments: 56 }));
+    group.add(holo.ring(radius * 0.32, { thickness: 0.012, color: CYAN, opacity: 0.75, segments: 48 }));
+    // Radial contour splines bowing between hub and rim.
+    for (let i = 0; i < 6; i += 1) {
+      const a = (i * Math.PI) / 3;
+      const bow = 0.6;
+      group.add(
+        holo.tube(
+          [
+            [Math.cos(a) * radius * 0.32, Math.sin(a) * radius * 0.32, 0],
+            [Math.cos(a + 0.12) * radius * bow, Math.sin(a + 0.12) * radius * bow, 0.01],
+            [Math.cos(a) * radius * 0.97, Math.sin(a) * radius * 0.97, 0],
+          ],
+          { radius: 0.006, color: CYAN, opacity: 0.55, segments: 18, radial: 4 },
+        ),
+      );
+    }
+    const hub = holo.glow(ICE, 0.4, radius * 0.9);
+    group.add(hub);
     return group;
   };
 
   const leftReel = makeReel(-0.5, 0.52, 0.36, 0.24);
   const rightReel = makeReel(0.46, 0.62, 0.46, 0.2);
-  add(new THREE.BoxGeometry(0.08, 0.62, 0.1), chassisMat, -0.5, 0.16, 0.2);
-  add(new THREE.BoxGeometry(0.08, 0.5, 0.1), chassisMat, 0.46, 0.24, 0.16);
 
-  // The celluloid ribbon: right reel → guide roller → film gate → left reel.
-  // The lamp house front face is z = 0.4: the ribbon has to ride in front of it
-  // or it disappears inside the body.
+  // Energy sweeps: short arcs that ride the reels as they turn.
+  const sweeps = [];
+  for (const reel of [leftReel, rightReel]) {
+    const r = reel === leftReel ? 0.36 : 0.46;
+    const arc = holo.ring(r * 1.06, { thickness: 0.02, color: ICE, opacity: 0.9, arc: 1.5, segments: 28 });
+    arc.position.z = 0.03;
+    reel.add(arc);
+    sweeps.push(arc);
+  }
+
+  for (const [x, h] of [[-0.5, 0.16], [0.46, 0.24]]) {
+    edge([x, h - 0.24, 0.2], [x, h, 0.2], body, { color: COBALT, opacity: 0.5, radius: 0.006 });
+  }
+
+  // ── the celluloid ribbon: one hot fibre from reel to gate to reel ─────────
   const filmCurve = new THREE.CatmullRomCurve3([
     new THREE.Vector3(0.46, 0.16, 0.44),
     new THREE.Vector3(0.24, -0.02, 0.5),
@@ -855,31 +835,47 @@ function createWebglEngine(THREE, canvas, options = {}) {
     new THREE.Vector3(-0.14, -0.06, 0.5),
     new THREE.Vector3(-0.5, 0.18, 0.44),
   ]);
-  add(new THREE.TubeGeometry(filmCurve, 72, 0.03, 8, false), celluloidMat, 0, 0, 0);
-  const roller = add(new THREE.CylinderGeometry(0.048, 0.048, 0.16, 14), brassMat, 0.06, -0.4, 0.52);
-  roller.rotation.x = Math.PI / 2;
-  const idler = add(new THREE.CylinderGeometry(0.038, 0.038, 0.13, 12), pewterMat, -0.32, -0.44, 0.48);
-  idler.rotation.x = Math.PI / 2;
-  const gateWheel = add(new THREE.CylinderGeometry(0.055, 0.055, 0.11, 14), brassMat, 0.16, -0.56, 0.46);
-  gateWheel.rotation.x = Math.PI / 2;
-  // The gate plate the ribbon crosses, so the path reads as threaded film.
-  add(new THREE.BoxGeometry(0.26, 0.42, 0.04), gunMat, 0.06, -0.34, 0.46);
+  body.add(holo.tube([...Array(9)].map((_, i) => filmCurve.getPoint(i / 8)), { radius: 0.014, color: ICE, opacity: 0.9, core: 0.6, segments: 96, radial: 6 }));
 
-  // The lens barrel: three steps into the lamp house, the glass at the front.
+  // Roller and gate: small hoops the ribbon threads around.
+  for (const [x, y, z, r] of [[0.06, -0.4, 0.52, 0.05], [-0.32, -0.44, 0.48, 0.04], [0.16, -0.56, 0.46, 0.055]]) {
+    const hoop = holo.ring(r, { thickness: 0.008, color: CYAN, opacity: 0.75, segments: 28 });
+    hoop.position.set(x, y, z);
+    hoop.rotation.y = Math.PI / 2;
+    body.add(hoop);
+  }
+  edge([-0.07, -0.55, 0.46], [0.19, -0.55, 0.46], body, { color: COBALT, opacity: 0.6, radius: 0.006 });
+  edge([-0.07, -0.13, 0.46], [0.19, -0.13, 0.46], body, { color: COBALT, opacity: 0.6, radius: 0.006 });
+
+  // ── the lens barrel: stepped hoops, a glass mouth, a bright throat ────────
   const lensGroup = new THREE.Group();
   // The mouth sits proud of the lamp house (its edge is x = 0.76), so the lens
   // reads as a barrel and the beam starts at a visible glass, not in mid-air.
   lensGroup.position.set(MACHINE_LENS[0] - 0.24, MACHINE_LENS[1], MACHINE_LENS[2]);
   body.add(lensGroup);
-  add(new THREE.CylinderGeometry(0.2, 0.25, 0.2, 28), gunMat, 0, 0, 0, lensGroup).rotation.z = Math.PI / 2;
-  add(new THREE.CylinderGeometry(0.16, 0.2, 0.12, 28), iceMat, 0.14, 0, 0, lensGroup).rotation.z = Math.PI / 2;
-  add(new THREE.CylinderGeometry(0.21, 0.17, 0.06, 28), brassMat, 0.21, 0, 0, lensGroup).rotation.z = Math.PI / 2;
-  const glass = add(new THREE.CylinderGeometry(0.155, 0.155, 0.02, 28), glassMat, 0.23, 0, 0, lensGroup);
-  glass.rotation.z = Math.PI / 2;
-  add(new THREE.TorusGeometry(0.205, 0.022, 8, 32), pewterMat, 0.225, 0, 0, lensGroup).rotation.y = Math.PI / 2;
-
-  // A small brass knob beside the reels, catching the rim light.
-  add(new THREE.TorusGeometry(0.09, 0.022, 8, 18), brassMat, -0.66, 0.02, 0.3).rotation.y = Math.PI / 2;
+  const barrel = new THREE.Mesh(holo.track(new THREE.CylinderGeometry(0.22, 0.25, 0.42, 28, 1, true)), holo.fresnel(COBALT, { opacity: 0.55, power: 1.6, core: 0.05 }));
+  barrel.rotation.z = Math.PI / 2;
+  lensGroup.add(barrel);
+  for (const [x, r, w] of [[-0.2, 0.25, 0.014], [0.06, 0.215, 0.011], [0.16, 0.19, 0.01], [0.22, 0.175, 0.012]]) {
+    const hoop = holo.ring(r, { thickness: w, color: x === 0.22 ? ICE : CYAN, opacity: 0.9, segments: 44 });
+    hoop.position.x = x;
+    hoop.rotation.y = Math.PI / 2;
+    lensGroup.add(hoop);
+  }
+  for (let i = 0; i < 8; i += 1) {
+    const a = (i * Math.PI) / 4;
+    edge(
+      [0.22, Math.sin(a) * 0.175, Math.cos(a) * 0.175],
+      [0.06, Math.sin(a) * 0.215, Math.cos(a) * 0.215],
+      lensGroup,
+      { color: COBALT, opacity: 0.5, radius: 0.005 },
+    );
+  }
+  // A small knob beside the reels, catching the rim light.
+  const knob = holo.ring(0.09, { thickness: 0.012, color: CYAN, opacity: 0.7, segments: 24 });
+  knob.position.set(-0.66, 0.02, 0.3);
+  knob.rotation.y = Math.PI / 2;
+  body.add(knob);
 
   // ── the beam: two additive fans in machine space ─────────────────────────
   const beamState = { uLit: { value: 0 } };
@@ -915,23 +911,42 @@ function createWebglEngine(THREE, canvas, options = {}) {
   }
 
   const beamHalo = makeBeam({
-    spread: 0.42,
+    spread: 0.44,
     tight: 2.4,
-    alpha: 0.2,
+    alpha: 0.22,
     heightRatio: 0.62,
-    warm: 0xfff2d6,
-    gold: 0xe6c47a,
-    ice: 0x9ec5e0,
+    warm: 0xe0f2fe,
+    gold: 0x38bdf8,
+    ice: 0x0b63f6,
   });
   const beamCore = makeBeam({
     spread: 0.22,
     tight: 1.7,
     alpha: 0.5,
     heightRatio: 0.36,
-    warm: 0xfff6e2,
-    gold: 0xf0d29a,
-    ice: 0xbcd8ea,
+    warm: 0xffffff,
+    gold: 0x7dd3fc,
+    ice: 0x1d4ed8,
   });
+
+  // Diverging fibres inside the beam: the light has strands, not just a haze.
+  const beamFibres = new THREE.Group();
+  machine.add(beamFibres);
+  for (let i = 0; i < 9; i += 1) {
+    const a = (i / 9) * TAU;
+    const run = 1.5 + (i % 4) * 0.28;
+    beamFibres.add(
+      holo.tube(
+        [
+          [MACHINE_LENS[0] + 0.1, MACHINE_LENS[1] + Math.sin(a) * 0.03, MACHINE_LENS[2] + Math.cos(a) * 0.03],
+          [MACHINE_LENS[0] + run * 0.45, MACHINE_LENS[1] + Math.sin(a) * 0.12, MACHINE_LENS[2] + Math.cos(a) * 0.1],
+          [MACHINE_LENS[0] + run, MACHINE_LENS[1] + Math.sin(a) * 0.3, MACHINE_LENS[2] + Math.cos(a) * 0.16],
+        ],
+        { radius: 0.005, color: i % 3 === 0 ? ICE : CYAN, opacity: 0, core: 0.7, segments: 22, radial: 4 },
+      ),
+    );
+  }
+  beamFibres.renderOrder = 7;
 
   // A soft glow on the lens mouth, brightest on ignition.
   const lensGlow = new THREE.Sprite(
@@ -1214,20 +1229,17 @@ function createWebglEngine(THREE, canvas, options = {}) {
 
     state.lit += (state.litTarget - state.lit) * Math.min(1, dt * 0.006);
     beamState.uLit.value = state.lit;
-    lensGlow.material.opacity = 0.1 + state.lit * 0.9;
+    lensGlow.material.opacity = 0.08 + state.lit * 0.9;
     lensGlow.scale.setScalar(0.7 + state.lit * 0.5 + Math.sin(t * 0.004) * 0.04 * state.lit);
-    glassMat.emissiveIntensity = 0.25 + state.lit * 1.5;
-    keyLight.intensity = 26 + state.lit * 12;
-    hemi.intensity = 1.35 + state.lit * 0.2;
-    rimLight.intensity = 2.2;
+    for (const fibre of beamFibres.children) {
+      fibre.material.uniforms.uOpacity.value = state.lit * (0.34 + 0.22 * Math.sin(t * 0.0016 + fibre.id));
+    }
 
     const spin = reduced ? 0 : dt * 0.0012 * state.lit;
     state.spin += spin;
     leftReel.rotation.z = state.spin;
     rightReel.rotation.z = -state.spin * 0.78;
-    roller.rotation.y = state.spin * 2.4;
-    idler.rotation.y = -state.spin * 1.8;
-    gateWheel.rotation.y = state.spin * 3.1;
+    for (let i = 0; i < sweeps.length; i += 1) sweeps[i].rotation.z = state.spin * (2 + i) * 1.6;
 
     updateMotes(dt, beamHalo.material.uniforms.uSpread.value);
     updatePulses(dt);
@@ -1296,7 +1308,7 @@ function createWebglEngine(THREE, canvas, options = {}) {
       item.dispose?.();
       if (item.isTexture) item.dispose();
     }
-    env.dispose?.();
+    holo.dispose();
     renderer.dispose();
   }
 

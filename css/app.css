@@ -3166,13 +3166,13 @@ a.node-title {
 /* One palette shared with the canvas: js/brain-renderer.js reads these values
    through getComputedStyle, so re-theming happens here only. */
 :root {
-  --brain-bg-1: #05070b;
-  --brain-bg-2: #0a0f16;
+  --brain-bg-1: #03050a;
+  --brain-bg-2: #060b16;
   --brain-silver: #e8eef5;
-  --brain-cyan: #67b7d1;
-  --brain-violet: #8b7ec8;
-  --brain-ivory: #eef4fa;
-  --brain-glow: #b9d7e8;
+  --brain-cyan: #38bdf8;
+  --brain-violet: #1e3a8a;
+  --brain-ivory: #e0f2fe;
+  --brain-glow: #bfe9ff;
   --brain-surface: rgba(16, 21, 29, 0.78);
   --brain-line: rgba(232, 238, 245, 0.18);
   --brain-serif: "Newsreader", Georgia, "Times New Roman", serif;

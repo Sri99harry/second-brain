@@ -1,7 +1,7 @@
-// ── the open book: one WebGL tome behind the Books portal ──────────────────
+// ── the tome: one WebGL volume of light behind the Books portal ────────────
 // The Cinema room renders a 35mm projector; this room renders the object the
-// library is actually made of — a hardcover book lying open, its gutter warm
-// with reading light, dust lifting off the pages. The facade below mirrors
+// library is actually made of — a folio of glowing fibres, its spine bright
+// with ignition, bokeh lifting out of the leaves. The facade below mirrors
 // createProjectorRenderer's (canvas, engine, resize, aim, drag, setLit, burst,
 // settle, anchorPoint, sample, start, stop, destroy) so js/portal-stage.js can
 // drive either room without knowing which object it is turning.
@@ -9,6 +9,8 @@
 // Two engines, one API: WebGL when the machine has it, a 2D open-book cast when
 // it does not, so the portal still renders something honest and the browser
 // checks still have a picture to measure.
+
+import { createHolo, HOLO } from "./holo-lib.js";
 
 const TAU = Math.PI * 2;
 const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
@@ -35,16 +37,16 @@ function prefersReducedMotion() {
 }
 
 // ── palette ────────────────────────────────────────────────────────────────
-// Read from the tokens so the book cannot drift from the obsidian/ice system.
-// `ember` is the one warm value in the app: reading light on paper.
+// Read from the tokens so the book cannot drift from the cobalt/cyan system.
+// v63: the tome is light, so even the 2D fallback stays in the hologram palette.
 const BOOK_DEFAULTS = {
-  paper: "#efe3cb",
-  paperEdge: "#d8c8a6",
-  cover: "#251a2b",
-  coverEdge: "#3a2b42",
-  ember: "#e9b884",
-  ice: "#c9dced",
-  ink: "#151118",
+  paper: "#dff0fb",
+  paperEdge: "#9cc9ea",
+  cover: "#0d1830",
+  coverEdge: "#1e3a8a",
+  ember: "#7dd3fc",
+  ice: "#e0f2fe",
+  ink: "#03050a",
 };
 
 export function bookPalette(root = document.documentElement) {
@@ -61,7 +63,7 @@ export function bookPalette(root = document.documentElement) {
     paperEdge: read("--book-paper-edge", BOOK_DEFAULTS.paperEdge),
     cover: read("--book-cover", BOOK_DEFAULTS.cover),
     coverEdge: read("--book-cover-edge", BOOK_DEFAULTS.coverEdge),
-    ember: read("--portal-gold", BOOK_DEFAULTS.ember),
+    ember: read("--portal-rim", BOOK_DEFAULTS.ember),
     ice: read("--ice", BOOK_DEFAULTS.ice),
     ink: read("--ink", BOOK_DEFAULTS.ink),
   };
@@ -86,7 +88,6 @@ const BOOK_RISE = 1.4; // page lift + gutter arch above the boards
 
 // ── WebGL engine ───────────────────────────────────────────────────────────
 function createWebglEngine(THREE, canvas, options = {}) {
-  const palette = { ...BOOK_DEFAULTS, ...(options.palette ?? {}) };
   const reduced = prefersReducedMotion();
   const random = mulberry32(options.seed ?? 6102);
 
@@ -120,233 +121,148 @@ function createWebglEngine(THREE, canvas, options = {}) {
     height: 1,
   };
 
-  // ── paper texture: warm cream, faint ruled lines, a shadow near the gutter ──
-  function paperTexture(warm) {
-    const c = document.createElement("canvas");
-    c.width = 256;
-    c.height = 384;
-    const ctx = c.getContext("2d");
-    const base = ctx.createLinearGradient(0, 0, c.width, 0);
-    base.addColorStop(0, warm ? "#f4e8cf" : "#e9dcc3");
-    base.addColorStop(0.72, "#eee1c8");
-    base.addColorStop(1, "#d9c9a9");
-    ctx.fillStyle = base;
-    ctx.fillRect(0, 0, c.width, c.height);
-    // Ruled lines of type: quiet, uneven, never a comb.
-    for (let y = 26; y < c.height - 18; y += 9) {
-      const w = 0.62 + random() * 0.3;
-      ctx.fillStyle = rgba("#3a2f24", 0.1 + random() * 0.08);
-      ctx.fillRect(20 + random() * 6, y, (c.width - 52) * w, 1);
-    }
-    // Gutter shadow, bottom of the page.
-    const shade = ctx.createLinearGradient(0, 0, 0, c.height);
-    shade.addColorStop(0, "rgba(53, 39, 24, 0)");
-    shade.addColorStop(1, "rgba(53, 39, 24, 0.16)");
-    ctx.fillStyle = shade;
-    ctx.fillRect(0, 0, c.width, c.height);
-    const texture = new THREE.CanvasTexture(c);
-    texture.colorSpace = THREE.SRGBColorSpace;
-    texture.anisotropy = 4;
-    return texture;
-  }
+  const holo = createHolo(THREE);
 
-  function glowTexture() {
-    const c = document.createElement("canvas");
-    c.width = 128;
-    c.height = 128;
-    const ctx = c.getContext("2d");
-    const g = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
-    g.addColorStop(0, "rgba(255, 233, 199, 1)");
-    g.addColorStop(0.35, "rgba(233, 184, 132, 0.55)");
-    g.addColorStop(1, "rgba(233, 184, 132, 0)");
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, 128, 128);
-    const texture = new THREE.CanvasTexture(c);
-    texture.colorSpace = THREE.SRGBColorSpace;
-    return texture;
-  }
-
-  // ── the book ──────────────────────────────────────────────────────────────
+  // ── the tome ──────────────────────────────────────────────────────────────
+  // Not printed matter on a table any more: a volume of light. Two Fresnel
+  // cover shells, a doubled ice rim, a fibre per leaf and ribs across the
+  // spine. Shut, it is one hard outline; lit, it unfolds and the pages fan.
   const book = new THREE.Group();
   book.rotation.order = "YXZ";
   scene.add(book);
 
-  const coverMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color(palette.cover),
-    metalness: 0.18,
-    roughness: 0.66,
-  });
-  const coverEdgeMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color(palette.coverEdge),
-    metalness: 0.3,
-    roughness: 0.48,
-  });
+  const HALF_LEN = 2.9; // spine to fore-edge
+  const HALF_DEPTH = 1.66; // head to tail
+  const PAGE_COUNT = 11;
+  const halves = [];
 
-  for (const side of [-1, 1]) {
-    // Board: the hard cover the pages sit on.
-    const board = new THREE.Mesh(new THREE.BoxGeometry(2.94, 0.1, 3.32), coverMat);
-    board.position.set(side * 1.52, 0, 0);
-    book.add(board);
-
-    const edge = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.12, 3.34), coverEdgeMat);
-    edge.position.set(side * 2.96, 0.01, 0);
-    book.add(edge);
-
-    // Page block: the stacked leaves behind the open sheet.
-    const blockMat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color(palette.paperEdge),
-      metalness: 0.05,
-      roughness: 0.92,
-    });
-    const block = new THREE.Mesh(new THREE.BoxGeometry(2.9, 0.3, 3.24), blockMat);
-    block.position.set(side * 1.5, 0.16, 0);
-    book.add(block);
-  }
-
-  // Open sheets. Each sheet is a plane lifted into a shallow arch toward the
-  // gutter, so the light has a curve to catch instead of a flat page.
-  function sheetGeometry(side) {
-    const geo = new THREE.PlaneGeometry(2.86, 3.18, 28, 14);
+  function coverShell() {
+    const geo = holo.track(new THREE.PlaneGeometry(HALF_LEN, HALF_DEPTH * 2, 14, 10));
     geo.rotateX(-Math.PI / 2);
+    geo.translate(HALF_LEN / 2, 0, 0);
     const pos = geo.attributes.position;
     for (let i = 0; i < pos.count; i += 1) {
       const x = pos.getX(i);
       const z = pos.getZ(i);
-      const toSpine = Math.max(0, 1 - Math.abs(x + side * 1.44) / 1.5);
-      const arch = 0.16 * toSpine * toSpine;
-      const swoop = 0.05 * (1 - Math.abs(z) / 1.62);
-      pos.setY(i, 0.32 + arch + swoop);
-      // Vertical curl at the outer edge of the page.
-      pos.setX(i, x + side * 0.02 * Math.max(0, 1 - Math.abs(z) / 1.4));
+      const dome = 0.07 * Math.sin(Math.PI * Math.min(1, x / HALF_LEN)) * (1 - Math.min(1, Math.abs(z) / HALF_DEPTH) * 0.7);
+      pos.setY(i, -0.07 + dome);
     }
     geo.computeVertexNormals();
     return geo;
   }
 
-  const paperMaps = [paperTexture(false), paperTexture(true)];
-  const sheetMats = [];
-  for (const side of [0, 1]) {
-    const mat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color(palette.paper),
-      map: paperMaps[side],
-      metalness: 0.02,
-      roughness: 0.88,
-      emissive: new THREE.Color(palette.ember),
-      emissiveIntensity: 0.04,
-    });
-    sheetMats.push(mat);
-    const sheet = new THREE.Mesh(sheetGeometry(side === 0 ? -1 : 1), mat);
-    sheet.position.set(side === 0 ? -1.44 : 1.44, 0, 0);
-    book.add(sheet);
+  for (const side of [-1, 1]) {
+    const pivot = new THREE.Group();
+    pivot.position.y = side * 0.19;
+    book.add(pivot);
+    const half = { side, pivot, pages: [] };
+    halves.push(half);
+
+    const shell = new THREE.Mesh(coverShell(), holo.fresnel(HOLO.indigo, { opacity: 0.7, power: 1.6, core: 0.06 }));
+    pivot.add(shell);
+
+    // The rim: a hot ice fore-edge with a second cobalt filament tucked just
+    // inside it. That doubled contour is what keeps a shut book legible.
+    for (const inset of [0, 0.045]) {
+      pivot.add(
+        holo.tube(
+          [
+            [HALF_LEN - inset, -0.06, -(HALF_DEPTH - inset * 0.8)],
+            [HALF_LEN - inset + 0.03, -0.02, 0],
+            [HALF_LEN - inset, -0.06, HALF_DEPTH - inset * 0.8],
+          ],
+          {
+            radius: inset ? 0.008 : 0.016,
+            color: inset ? HOLO.cobalt : HOLO.ice,
+            opacity: inset ? 0.75 : 1,
+            core: 0.7,
+            segments: 34,
+          },
+        ),
+      );
+    }
+
+    // Head and tail edges of the board.
+    for (const z of [-1, 1]) {
+      pivot.add(
+        holo.tube(
+          [
+            [0.05, -0.055, z * (HALF_DEPTH - 0.02)],
+            [HALF_LEN * 0.5, -0.005, z * (HALF_DEPTH - 0.07)],
+            [HALF_LEN - 0.04, -0.055, z * (HALF_DEPTH - 0.02)],
+          ],
+          { radius: 0.011, color: HOLO.cyan, opacity: 0.8, segments: 28 },
+        ),
+      );
+    }
+
+    // One fibre per leaf, arched spine to fore-edge and stacked a hair apart,
+    // so the block reads as paper rather than as a slab.
+    for (let i = 0; i < PAGE_COUNT; i += 1) {
+      const group = new THREE.Group();
+      pivot.add(group);
+      half.pages.push(group);
+      const y = 0.01 + i * 0.013;
+      const zc = (i / (PAGE_COUNT - 1) - 0.5) * HALF_DEPTH * 1.42;
+      const lift = 0.04 + i * 0.012;
+      group.add(
+        holo.tube(
+          [
+            [0.06, y, zc * 0.92],
+            [HALF_LEN * 0.34, y + lift * 0.7, zc * 0.98],
+            [HALF_LEN * 0.7, y + lift, zc],
+            [HALF_LEN - 0.07, y + lift * 0.5, zc * 0.95],
+          ],
+          { radius: 0.0075, color: i % 3 === 0 ? HOLO.ice : HOLO.cyan, opacity: 0.8, core: 0.62, segments: 30, radial: 4 },
+        ),
+      );
+    }
   }
 
-  // Gutter: the dark seam where the two halves meet.
-  const gutterMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color("#2b2118"),
-    metalness: 0.1,
-    roughness: 0.95,
-  });
-  const gutter = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.06, 3.2), gutterMat);
-  gutter.position.set(0, 0.36, 0);
-  book.add(gutter);
-
-  // A ribbon marker falling out of the gutter: the one flourish that says book.
-  const ribbonMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color(palette.ember),
-    metalness: 0.1,
-    roughness: 0.72,
-    emissive: new THREE.Color(palette.ember),
-    emissiveIntensity: 0.18,
-  });
-  const ribbonGeo = new THREE.PlaneGeometry(0.16, 1.5, 1, 10);
-  ribbonGeo.rotateX(-Math.PI / 2);
-  const ribbon = new THREE.Mesh(ribbonGeo, ribbonMat);
-  ribbon.position.set(0.12, 0.34, 1.2);
-  ribbon.rotation.z = 0.06;
-  book.add(ribbon);
-
-  // ── light ─────────────────────────────────────────────────────────────────
-  const hemi = new THREE.HemisphereLight(new THREE.Color(palette.ice), new THREE.Color("#0a0d12"), 0.7);
-  scene.add(hemi);
-
-  const rim = new THREE.DirectionalLight(new THREE.Color(palette.ice), 1.5);
-  rim.position.set(-4.2, 3.6, -4.6);
-  scene.add(rim);
-
-  const key = new THREE.DirectionalLight(new THREE.Color("#fff3df"), 0.55);
-  key.position.set(2.6, 5.2, 3.4);
-  scene.add(key);
-
-  const lamp = new THREE.PointLight(new THREE.Color(palette.ember), 4.2, 9, 2);
-  lamp.position.set(0, 1.85, 0.25);
-  scene.add(lamp);
-
-  const halo = new THREE.Sprite(
-    new THREE.SpriteMaterial({
-      map: glowTexture(),
-      color: new THREE.Color(palette.ember),
-      transparent: true,
-      opacity: 0.22,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    }),
-  );
-  halo.scale.set(2.4, 2.4, 1);
-  halo.position.set(0, 0.72, 0);
-  book.add(halo);
-
-  // Reading light: a soft additive cone standing on the spread, so the glow has
-  // volume instead of being a flat sprite.
-  const coneGeo = new THREE.ConeGeometry(1.55, 2.0, 32, 1, true);
-  const conePos = coneGeo.attributes.position;
-  const coneColors = [];
-  for (let i = 0; i < conePos.count; i += 1) {
-    const y = conePos.getY(i);
-    // Bright at the base where the light lands on the pages, fading to black
-    // at the top: additive blending turns black into transparency.
-    const t = Math.max(0, Math.min(1, (y + 1) / 2));
-    const c = new THREE.Color(palette.ember);
-    coneColors.push(c.r * (0.25 + 0.75 * t), c.g * (0.25 + 0.75 * t), c.b * (0.25 + 0.75 * t));
+  // ── the spine: ribs across the fold, the line that says bound ─────────────
+  const spine = new THREE.Group();
+  book.add(spine);
+  for (let i = 0; i < 5; i += 1) {
+    const y = -0.26 + i * 0.13;
+    spine.add(
+      holo.tube(
+        [
+          [-0.07, y, -HALF_DEPTH * 0.92],
+          [0, y + 0.02, 0],
+          [-0.07, y, HALF_DEPTH * 0.92],
+        ],
+        { radius: 0.0085, color: HOLO.ice, opacity: 0.72, segments: 24, radial: 4 },
+      ),
+    );
   }
-  coneGeo.setAttribute("color", new THREE.Float32BufferAttribute(coneColors, 3));
-  const coneMat = new THREE.MeshBasicMaterial({
-    color: new THREE.Color(palette.ember),
-    vertexColors: true,
-    transparent: true,
-    opacity: 0.5,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-  });
-  const cone = new THREE.Mesh(coneGeo, coneMat);
-  cone.position.set(0, 1.42, 0.2);
-  book.add(cone);
+  for (const z of [-0.72, 0, 0.72]) {
+    spine.add(
+      holo.tube(
+        [
+          [-0.02, -0.34, z * HALF_DEPTH],
+          [0.02, 0, z * HALF_DEPTH * 1.02],
+          [-0.02, 0.12, z * HALF_DEPTH],
+        ],
+        { radius: 0.008, color: HOLO.cobalt, opacity: 0.7, segments: 18, radial: 4 },
+      ),
+    );
+  }
+  const spineGlow = holo.glow(HOLO.ice, 0.16, 1.5);
+  spineGlow.position.set(0, 0.1, 0);
+  spine.add(spineGlow);
 
-  // ── dust motes: ~180 points rising off the open pages ─────────────────────
-  const MOTE_COUNT = 180;
-  const moteGeo = new THREE.BufferGeometry();
-  const motePos = new Float32Array(MOTE_COUNT * 3);
+  // ── bokeh held inside the leaves ──────────────────────────────────────────
+  const MOTE_COUNT = 170;
   state.motePhase = new Float32Array(MOTE_COUNT);
   state.moteSpeed = new Float32Array(MOTE_COUNT);
+  const motes = holo.bokeh({ count: MOTE_COUNT, color: HOLO.cyan, size: 0.045, opacity: 0.22, seed: random });
+  const motePos = motes.geometry.attributes.position;
   for (let i = 0; i < MOTE_COUNT; i += 1) {
-    motePos[i * 3] = (random() - 0.5) * 5.8;
-    motePos[i * 3 + 1] = random() * 3.1;
-    motePos[i * 3 + 2] = (random() - 0.5) * 3.4;
+    motePos.setXYZ(i, (random() - 0.5) * 5.6, random() * 3.0, (random() - 0.5) * 3.2);
     state.motePhase[i] = random() * TAU;
     state.moteSpeed[i] = 0.22 + random() * 0.5;
   }
-  moteGeo.setAttribute("position", new THREE.BufferAttribute(motePos, 3));
-  const moteMat = new THREE.PointsMaterial({
-    color: new THREE.Color(palette.ember),
-    size: 0.036,
-    sizeAttenuation: true,
-    transparent: true,
-    opacity: 0.6,
-    map: glowTexture(),
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-  });
-  const motes = new THREE.Points(moteGeo, moteMat);
+  motePos.needsUpdate = true;
   book.add(motes);
   state.motes = motes;
 
@@ -413,16 +329,20 @@ function createWebglEngine(THREE, canvas, options = {}) {
     }
     book.rotation.z = Math.sin(t * 0.21) * 0.008;
 
-    // Glow arrives with ignition and settles back on Escape; both the lamp and
-    // the paper follow it so the pages are never bright without light on them.
+    // Ignition is the book opening: the two halves swing flat, the leaves fan,
+    // the spine brightens. Escape folds it shut again.
     state.glow += ((state.lit ? 1 : 0) - state.glow) * 0.06;
     const glow = state.glow;
-    lamp.intensity = 3.4 + glow * 5.2;
-    halo.material.opacity = 0.16 + glow * 0.32;
-    halo.scale.setScalar(2.2 + glow * 0.9);
-    coneMat.opacity = 0.24 + glow * 0.42;
-    cone.scale.set(0.94 + glow * 0.1, 0.94 + glow * 0.12, 0.94 + glow * 0.1);
-    for (const mat of sheetMats) mat.emissiveIntensity = 0.04 + glow * 0.1;
+    for (const half of halves) {
+      half.pivot.rotation.z = half.side < 0 ? -Math.PI * glow : 0;
+      half.pivot.position.y = half.side * 0.19 * (1 - glow);
+      for (let i = 0; i < half.pages.length; i += 1) {
+        half.pages[i].rotation.z = -glow * (0.02 + i * 0.008);
+        half.pages[i].rotation.y = glow * (i - (PAGE_COUNT - 1) / 2) * 0.004;
+      }
+    }
+    spineGlow.material.opacity = 0.14 + glow * 0.5;
+    spineGlow.scale.setScalar(1.2 + glow * 1.0);
 
     // Dust rises continuously; ignition gives it somewhere to go.
     if (state.motes) {
@@ -523,7 +443,7 @@ function createWebglEngine(THREE, canvas, options = {}) {
         mat.dispose?.();
       }
     });
-    paperMaps.forEach((map) => map.dispose());
+    holo.dispose();
     renderer.dispose();
   }
 
