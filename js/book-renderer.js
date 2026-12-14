@@ -370,22 +370,45 @@ function createWebglEngine(THREE, canvas, options = {}) {
     const dt = Math.min(0.05, (now - (state.last || now)) / 1000);
     state.last = now;
     step(dt);
+    holo.tick(state.time, { frozen: reduced });
     draw();
     state.raf = requestAnimationFrame(loop);
   }
 
   function sample() {
     try {
+      // SwiftShader (headless) can starve requestAnimationFrame while the
+      // probe's own readPixels stall the GPU, so the eased glow would never
+      // advance and a lit frame would read back dark. Advance the sim on
+      // wall-clock time before painting; sample() runs at most twice a second.
+      if (!reduced) {
+        const nowMs = performance.now();
+        // Cap at the probe interval (500ms), not at one frame: with rAF
+        // starved each measure tick must carry the full elapsed time, or the
+        // eased glow advances ten times slower than the wall clock.
+        const dt = Math.min(0.5, (nowMs - (state.last || nowMs)) / 1000);
+        state.last = nowMs;
+        if (dt > 0) step(dt);
+      }
       // Paint first: without preserveDrawingBuffer the last frame is already
       // presented, so a readPixels outside the draw call comes back empty.
       draw();
       const gl = renderer.getContext();
+      const bw = gl.drawingBufferWidth || state.width;
+      const bh = gl.drawingBufferHeight || state.height;
       const w = 96;
       const h = 96;
+      // Read around the book itself, not the buffer centre: the book sits in
+      // the hero's upper half, so a centred box can land on empty stage and
+      // read zero lit pixels off a frame the eye sees as white-hot.
+      const c = project(0, 0, 0);
+      const dpr = state.w ? bw / state.w : 1;
+      const left = Math.max(0, Math.min(bw - w, Math.round(c.x * dpr) - w / 2));
+      const bottom = Math.max(0, Math.min(bh - h, Math.round(bh - c.y * dpr) - h / 2));
       const px = new Uint8Array(w * h * 4);
       gl.readPixels(
-        Math.max(0, Math.floor((state.width - w) / 2)),
-        Math.max(0, Math.floor((state.height - h) / 2)),
+        left,
+        bottom,
         w,
         h,
         gl.RGBA,
@@ -395,7 +418,10 @@ function createWebglEngine(THREE, canvas, options = {}) {
       let painted = 0;
       let warm = 0;
       for (let i = 0; i < px.length; i += 4) {
-        if (px[i + 3] > 8) {
+        // Additive glow on a transparent clear leaves almost no alpha behind,
+        // so the lit read is luminance (the projector's sample does the same);
+        // alpha alone reads zero on a frame the eye sees as white-hot.
+        if (px[i + 3] > 8 || px[i] + px[i + 1] + px[i + 2] > 26) {
           painted += 1;
           if (px[i] > px[i + 2] + 8) warm += 1;
         }

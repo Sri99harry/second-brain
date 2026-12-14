@@ -3166,15 +3166,15 @@ a.node-title {
 /* One palette shared with the canvas: js/brain-renderer.js reads these values
    through getComputedStyle, so re-theming happens here only. */
 :root {
-  --brain-bg-1: #03050a;
-  --brain-bg-2: #060b16;
-  --brain-silver: #e8eef5;
-  --brain-cyan: #38bdf8;
-  --brain-violet: #1e3a8a;
-  --brain-ivory: #e0f2fe;
-  --brain-glow: #bfe9ff;
-  --brain-surface: rgba(16, 21, 29, 0.78);
-  --brain-line: rgba(232, 238, 245, 0.18);
+  --brain-bg-1: #02040a;
+  --brain-bg-2: #061435;
+  --brain-silver: #9fd8ff;
+  --brain-cyan: #00c8ff;
+  --brain-violet: #0057ff;
+  --brain-ivory: #e6f7ff;
+  --brain-glow: #4fd4ff;
+  --brain-surface: rgba(6, 20, 53, 0.72);
+  --brain-line: rgba(0, 200, 255, 0.22);
   --brain-serif: "Newsreader", Georgia, "Times New Roman", serif;
 }
 
@@ -3208,20 +3208,30 @@ body.on-brain .view {
 .brain-stage {
   position: absolute;
   inset: 0;
-  touch-action: manipulation;
+  touch-action: none;
 }
 
+.brain-stage.is-dragging {
+  cursor: grabbing;
+}
+
+/* The canvas is scenery: it sits under the cards and the bar, and it never
+   takes a pointer event, so Search, Index and + Add to Brain are clickable
+   straight through the glow. Volumetric reaches still paint past the machine. */
 .brain-canvas {
   position: absolute;
   inset: 0;
+  z-index: 0;
   display: block;
   width: 100%;
   height: 100%;
+  pointer-events: none;
 }
 
 .brain-nodes {
   position: absolute;
   inset: 0;
+  z-index: 2;
   pointer-events: none;
 }
 
@@ -3354,7 +3364,7 @@ body.on-brain .view {
   top: 0;
   left: 0;
   right: 0;
-  z-index: 3;
+  z-index: 5;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -3596,6 +3606,42 @@ body.on-brain .view {
 
   .brain-add {
     padding: 0 var(--s2);
+    font-size: 10.5px;
+  }
+}
+
+/* Phone cards are the compact kind: three lines (numeral, title, count) in
+   ~67px, which is what frees the height the brain needs at 390px. */
+@media (max-width: 767.98px) {
+  .brain-node {
+    grid-template-columns: 24px minmax(0, 1fr);
+    gap: 6px;
+    padding: 6px 8px;
+    overflow: hidden;
+  }
+
+  .brain-node-icon {
+    width: 24px;
+    height: 24px;
+  }
+
+  .brain-node-icon svg {
+    width: 13px;
+    height: 13px;
+  }
+
+  .brain-node-title {
+    font-size: 14px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .brain-node-kicker {
+    display: none;
+  }
+
+  .brain-node-count {
     font-size: 10.5px;
   }
 }

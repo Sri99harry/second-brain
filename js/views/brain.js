@@ -140,15 +140,19 @@ let active = null;
 
 export function leaveBrain() {
   if (!active) return;
-  const { renderer, onResize, onMove, onKey, unsub } = active;
+  const { renderer, onResize, onMove, onKey, onUp, unsub } = active;
   active = null;
   window.removeEventListener("resize", onResize);
   window.removeEventListener("pointermove", onMove);
   window.removeEventListener("keydown", onKey);
+  if (onUp) {
+    window.removeEventListener("pointerup", onUp);
+    window.removeEventListener("pointercancel", onUp);
+  }
   if (typeof unsub === "function") unsub();
   if (renderer) {
     renderer.stop();
-    renderer.state.destroyed = true;
+    renderer.destroy();
   }
 }
 
@@ -156,21 +160,33 @@ export function brainIsLive() {
   return Boolean(active);
 }
 
+// The browser check reads the live canvas through this: paint, then read back.
+export function brainSample() {
+  return active?.renderer?.sample?.() || null;
+}
+
 function computeLayout(w, h) {
-  const narrow = w < 768;
+  // Matches the CSS breakpoint for the compact card: below 900 the eight cards
+  // go two columns wide under the brain, so the brain keeps the width it needs.
+  const narrow = w < 900;
   if (narrow) {
     const pad = 12;
     const gap = 10;
     const barH = 64;
     const brainTop = barH + 6;
-    const brainBottom = Math.max(brainTop + 140, h * 0.4);
-    const cy = (brainTop + brainBottom) / 2 + 8;
-    const scale = Math.min(w * 0.36, (brainBottom - brainTop) * 0.56);
+    // The brain owns the upper 62% of a phone screen: the PHOTON scale needs
+    // the height, and the compact cards work at ~67px.
+    const brainBottom = Math.max(brainTop + 140, h * 0.62);
+    const cy = (brainTop + brainBottom) / 2 + 6;
+    // The orbiting knot's widest measured projection is ~1.7 x scale, so
+    // `scale` is bounded by the phone's width first (1.8 keeps a margin at any
+    // attitude) and the brain band's height second.
+    const scale = Math.min((w - 24) / 1.8, (brainBottom - brainTop) * 0.55);
     const areaTop = brainBottom + 12;
     const areaBottom = h - pad;
     const rows = 4;
     const cardW = (w - pad * 2 - gap) / 2;
-    const cardH = Math.max(50, Math.min(84, (areaBottom - areaTop - gap * (rows - 1)) / rows));
+    const cardH = Math.max(44, Math.min(80, (areaBottom - areaTop - gap * (rows - 1)) / rows));
     const targets = DESTINATIONS.map((_, i) => {
       const col = i % 2;
       const row = Math.floor(i / 2);
@@ -185,12 +201,12 @@ function computeLayout(w, h) {
   const barH = 72;
   const cx = w / 2;
   const cy = h * 0.53;
-  const gap = 24;
-  const cardW = Math.max(150, Math.min(218, w / 2 - pad - gap - 20));
-  // The brain's projected radius: the cloud is normalised to 1, plus perspective.
-  const scale = Math.min(h * 0.3, (w / 2 - pad - gap - cardW) / 1.12);
-  const brainR = scale * 1.12;
-  const inner = cx - brainR - gap;
+  const gap = 20;
+  // Cards shrink to 196 and pin to the outer edge, which is what buys the
+  // brain its height. `scale` is the brain's radius in CSS pixels; a 3/4 view
+  // of these ribbons measures ~1.42 x scale wide and ~1.08 x scale tall.
+  const cardW = Math.max(150, Math.min(196, w / 2 - pad - gap - 20));
+  const scale = Math.max(90, Math.min(h * 0.49, w / 2 - pad - cardW - gap));
   const targets = DESTINATIONS.map((_, i) => {
     const left = i < 4;
     const row = i % 4;
@@ -198,9 +214,7 @@ function computeLayout(w, h) {
     const bandBottom = h - 44;
     const y = bandTop + ((row + 0.5) * (bandBottom - bandTop)) / 4;
     return {
-      x: left
-        ? Math.max(pad + cardW / 2, inner - cardW / 2)
-        : Math.min(w - pad - cardW / 2, cx * 2 - inner + cardW / 2),
+      x: left ? pad + cardW / 2 : w - pad - cardW / 2,
       y: Math.max(barH + 28, Math.min(h - 32, y)),
     };
   });
@@ -263,6 +277,8 @@ export function renderBrain(view, route) {
 
   let layout = computeLayout(window.innerWidth, window.innerHeight);
   let entered = false;
+  let drag = null;
+  let dragged = false;
 
   function applyLayout() {
     const { w, h } = { w: window.innerWidth, h: window.innerHeight };
@@ -318,10 +334,18 @@ export function renderBrain(view, route) {
   hint.addEventListener("click", enter);
   stage.addEventListener("click", (event) => {
     if (event.target.closest("[data-brain-node]")) return;
+    // A drag ends in a click: only a tap that never moved enters.
+    if (dragged) {
+      dragged = false;
+      return;
+    }
     if (!entered) enter();
   });
-  stage.addEventListener("pointerdown", () => {
-    if (!entered) enter();
+  stage.addEventListener("pointerdown", (event) => {
+    if (event.target.closest("[data-brain-node]")) return;
+    if (event.button != null && event.button !== 0) return;
+    drag = { id: event.pointerId, x: event.clientX, y: event.clientY, moved: 0 };
+    dragged = false;
   });
 
   nodeEls.forEach((el, i) => {
@@ -370,6 +394,23 @@ export function renderBrain(view, route) {
     const w = window.innerWidth || 1;
     const h = window.innerHeight || 1;
     renderer.aim((event.clientX / w) * 2 - 1, (event.clientY / h) * 2 - 1);
+    if (!drag || event.pointerId !== drag.id) return;
+    const dx = event.clientX - drag.x;
+    const dy = event.clientY - drag.y;
+    drag.x = event.clientX;
+    drag.y = event.clientY;
+    drag.moved += Math.hypot(dx, dy);
+    if (drag.moved > 6) {
+      dragged = true;
+      stage.classList.add("is-dragging");
+      renderer.drag(dx, dy);
+    }
+  };
+  const onUp = (event) => {
+    if (!drag) return;
+    if (event && event.pointerId != null && event.pointerId !== drag.id) return;
+    drag = null;
+    stage.classList.remove("is-dragging");
   };
   const onKey = (event) => {
     if (event.key === "Escape" && entered) settle();
@@ -377,6 +418,8 @@ export function renderBrain(view, route) {
 
   window.addEventListener("resize", onResize);
   window.addEventListener("pointermove", onMove, { passive: true });
+  window.addEventListener("pointerup", onUp);
+  window.addEventListener("pointercancel", onUp);
   window.addEventListener("keydown", onKey);
   const unsub = subscribe(updateCounts);
 
@@ -384,7 +427,7 @@ export function renderBrain(view, route) {
   applyLayout();
   renderer.start();
 
-  active = { renderer, onResize, onMove, onKey, unsub, settle };
+  active = { renderer, onResize, onMove, onKey, onUp, unsub, settle };
 
   if (route && route.query.get("open") === "1") enter();
 }

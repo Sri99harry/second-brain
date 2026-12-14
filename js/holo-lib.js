@@ -9,11 +9,11 @@
 // can hand the GPU back when the route is left.
 
 export const HOLO = {
-  void: "#03050A",
-  cobalt: "#0B63F6",
-  cyan: "#38BDF8",
-  indigo: "#1E3A8A",
-  ice: "#E0F2FE",
+  void: "#02040A",
+  cobalt: "#0057FF",
+  cyan: "#00C8FF",
+  indigo: "#0B2A6B",
+  ice: "#E6F7FF",
 };
 
 const TAU = Math.PI * 2;
@@ -48,17 +48,46 @@ const FRESNEL_FRAGMENT = `
 `;
 
 // Fibres glow brightest where they turn away from the eye, the way a real
-// light pipe does: a hot core plus a soft falloff at the tube's edge.
+// light pipe does: a hot core plus a soft falloff at the tube's edge. A band of
+// white heat runs along the pipe (vUv.x is distance along the tube), so the
+// same mesh carries light that travels instead of a static rim.
+const FIBRE_VERTEX = `
+  varying vec3 vNormal;
+  varying vec3 vView;
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    vec4 mv = modelViewMatrix * vec4(position, 1.0);
+    vNormal = normalize(normalMatrix * normal);
+    vView = normalize(-mv.xyz);
+    gl_Position = projectionMatrix * mv;
+  }
+`;
+
 const FIBRE_FRAGMENT = `
   uniform vec3 uColor;
   uniform float uOpacity;
   uniform float uCore;
+  uniform float uTime;
+  uniform float uSpeed;
+  uniform float uPhase;
+  uniform float uGlow;
   varying vec3 vNormal;
   varying vec3 vView;
+  varying vec2 vUv;
   void main() {
     float f = 1.0 - abs(dot(normalize(vNormal), normalize(vView)));
     float rim = pow(clamp(f, 0.0, 1.0), 1.35);
-    gl_FragColor = vec4(uColor * (uCore + rim * 1.2), uOpacity * (0.5 + 0.5 * rim));
+    vec3 col = uColor * (uCore + rim * 1.2);
+    float a = uOpacity * (0.5 + 0.5 * rim);
+    if (uGlow > 0.001 && uOpacity > 0.001) {
+      float head = fract(uTime * uSpeed + uPhase);
+      float d = abs(fract(vUv.x - head + 0.5) - 0.5);
+      float band = exp(-pow(d / 0.055, 2.0)) * uGlow * uOpacity;
+      col += vec3(0.85, 0.96, 1.0) * band * 1.5;
+      a = min(1.0, a + band * 0.55);
+    }
+    gl_FragColor = vec4(col, a);
   }
 `;
 
@@ -89,21 +118,38 @@ export function createHolo(THREE) {
     );
   }
 
-  function fibre(hex, { opacity = 0.9, core = 0.5 } = {}) {
-    return track(
+  // Every fibre shares one shader program but its own uniforms, so the kit can
+  // drive the travelling pulse from a single clock.
+  const pulses = new Set();
+  let fibreSeq = 0;
+  function fibre(hex, { opacity = 0.9, core = 0.5, glow = 0.35, speed = 0.16, phase = null } = {}) {
+    const material = track(
       new THREE.ShaderMaterial({
         uniforms: {
           uColor: { value: new THREE.Color(hex) },
           uOpacity: { value: opacity },
           uCore: { value: core },
+          uTime: { value: 0 },
+          uSpeed: { value: speed },
+          uPhase: { value: phase ?? (fibreSeq++ * 0.618033) % 1 },
+          uGlow: { value: glow },
         },
-        vertexShader: FRESNEL_VERTEX,
+        vertexShader: FIBRE_VERTEX,
         fragmentShader: FIBRE_FRAGMENT,
         transparent: true,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       }),
     );
+    pulses.add(material);
+    return material;
+  }
+
+  // One clock for the whole room: seconds since the engine started painting.
+  // Frozen under reduced motion, which parks every band where it is.
+  function tick(seconds, { frozen = false } = {}) {
+    const t = frozen ? 0 : seconds;
+    for (const material of pulses) material.uniforms.uTime.value = t;
   }
 
   // A curved light pipe through the given points.
@@ -113,6 +159,9 @@ export function createHolo(THREE) {
       color = HOLO.cyan,
       opacity = 0.9,
       core = 0.5,
+      glow = 0.35,
+      speed = 0.16,
+      phase = null,
       closed = false,
       segments = 42,
       radial = 5,
@@ -120,7 +169,7 @@ export function createHolo(THREE) {
     } = options;
     const curve = new curveType(points.map(vec), closed);
     const geometry = track(new THREE.TubeGeometry(curve, segments, radius, radial, closed));
-    return new THREE.Mesh(geometry, fibre(color, { opacity, core }));
+    return new THREE.Mesh(geometry, fibre(color, { opacity, core, glow, speed, phase }));
   }
 
   // A glowing ring, optionally an arc (an energy sweep rather than a disc).
@@ -212,8 +261,22 @@ export function createHolo(THREE) {
       else item.dispose?.();
     }
     tracked.clear();
+    pulses.clear();
     dot = null;
   }
 
-  return { palette: HOLO, track, vec, fresnel, fibre, tube, ring, bokeh, glow, softSprite, dispose };
+  return {
+    palette: HOLO,
+    track,
+    vec,
+    fresnel,
+    fibre,
+    tube,
+    ring,
+    bokeh,
+    glow,
+    softSprite,
+    tick,
+    dispose,
+  };
 }

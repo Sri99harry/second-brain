@@ -1284,6 +1284,7 @@ function createWebglEngine(THREE, canvas, options = {}) {
     state.last = now;
     state.time += reduced ? 0 : dt;
     step(dt);
+    holo.tick(state.time / 1000, { frozen: reduced });
     renderer.render(scene, camera);
     state.raf = requestAnimationFrame(frame);
   }

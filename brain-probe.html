@@ -94,19 +94,37 @@
 
       const { boot, subscribe } = await import("./js/store.js");
       const { parseRoute } = await import("./js/router.js");
-      const { renderBrain } = await import("./js/views/brain.js");
+      const { renderBrain, brainSample } = await import("./js/views/brain.js");
       const { renderSearch } = await import("./js/views/search.js");
       const { renderHome } = await import("./js/views/home.js");
       boot();
       subscribe(() => window.dispatchEvent(new Event("sb:redraw")));
 
-      const { buildBrainCloud } = await import("./js/brain-renderer.js");
-      const cloudProbe = buildBrainCloud();
-      const anatomy = `folds=${cloudProbe.folds.length} x=${cloudProbe.anatomy.extent.x.toFixed(2)} y=${
+      const { buildRibbonCloud, adaptiveDecision } = await import("./js/brain-renderer.js");
+      const cloudProbe = buildRibbonCloud();
+      const anatomy = `ribbons=${cloudProbe.anatomy.ribbons} x=${cloudProbe.anatomy.extent.x.toFixed(2)} y=${
         cloudProbe.anatomy.extent.y.toFixed(2)
       } z=${cloudProbe.anatomy.extent.z.toFixed(2)} stem=${cloudProbe.anatomy.stemTip.toFixed(2)} folia=${
         cloudProbe.anatomy.foliaBands
       }`;
+
+      // The adaptive-detail rule, exercised without a GPU: a machine stuck at
+      // 25ms a frame must step down, one at 9ms must never step down.
+      let slowRun = 0;
+      let degrades = 0;
+      for (let i = 1; i <= 200; i += 1) {
+        const d = adaptiveDecision(25, slowRun, i);
+        slowRun = d.degrade ? 0 : d.slow;
+        if (d.degrade) degrades += 1;
+      }
+      let fastRun = 0;
+      let fastDegrades = 0;
+      for (let i = 1; i <= 200; i += 1) {
+        const d = adaptiveDecision(9, fastRun, i);
+        fastRun = d.slow;
+        if (d.degrade) fastDegrades += 1;
+      }
+      const adaptText = degrades >= 2 && fastDegrades === 0 ? "ok" : `bad(${degrades}/${fastDegrades})`;
 
       const view = document.getElementById("view");
       const draw = () => {
@@ -160,12 +178,8 @@
               .filter(Boolean)
               .join(",")
           : "-";
-        // Measure the canvas once per state: a 1.2 MP getImageData every 500 ms
+        // Measure the canvas once per state: a 1.2 MP readback every 500 ms
         // would tax the very frame rate this banner reports.
-        if (silState !== brain?.dataset.state || silText === "wait" || silText.startsWith("empty")) {
-          silText = silhouette();
-          if (!silText.startsWith("empty")) silState = brain?.dataset.state ?? null;
-        }
         const sil = silText;
         if (lastBox && brain?.dataset.state === "idle" && !(idleGap > 0)) {
           idleGap = Math.round(
@@ -176,9 +190,32 @@
             ),
           );
         }
+        if (dragText === "wait") dragTest();
+        // The banner reads the cheap counters every tick; the pixel readback is
+        // the one costly measurement, so it only runs for the silhouette.
+        const sample = brainSample({ pixels: false }) || lastSample;
+        // Re-measure the silhouette when the engine changes or the route does:
+        // the canvas cast paints first, WebGL takes over a moment later.
+        const silKey = `${brain?.dataset.state ?? "-"}:${sample?.engine ?? "-"}`;
+        if (silKey !== silState || silText === "wait" || silText.startsWith("empty")) {
+          silText = silhouette();
+          silState = silKey;
+        }
+        const canvasEl = document.querySelector("[data-brain-canvas]");
+        const barEl = document.querySelector(".brain-bar");
+        const perfText = sample
+          ? `engine=${sample.engine} detail=${sample.detail} seg=${sample.segments}/${sample.radial} ms=${sample.frameMs} ribbons=${sample.ribbons} bokeh=${sample.bokeh} motion=${sample.motion} gpu=${sample.gpu}${
+              sample.fallback ? ` fallback=${sample.fallback}` : ""
+            }`
+          : "engine=pending";
+        const layerText = `pe=${canvasEl ? getComputedStyle(canvasEl).pointerEvents : "-"} zbar=${
+          barEl ? getComputedStyle(barEl).zIndex : "-"
+        } zcan=${canvasEl ? getComputedStyle(canvasEl).zIndex : "-"}`;
         probeStatus.textContent = `BRAIN state=${brain?.dataset.state ?? "-"} nodes=${cards.length} overlaps=${overlaps} clipped=${clipped} overflow=${overflow} canvas=${w > 0 ? "on" : "off"} cbuf=${
           document.querySelector("[data-brain-canvas]")?.width ?? 0
-        }x${document.querySelector("[data-brain-canvas]")?.height ?? 0} win=${window.innerWidth}x${window.innerHeight} sil=${sil} gap=${idleGap} sep=${idleGap > 0 ? "ok" : "tight"} perf=${fps ? (fps >= 45 ? `ok(${fps})` : `slow(${fps})`) : "wait"} first=${
+        }x${document.querySelector("[data-brain-canvas]")?.height ?? 0} win=${window.innerWidth}x${window.innerHeight} sil=${sil} gap=${idleGap} sep=${idleGap > 0 ? "ok" : "tight"} drag=${dragText} ${layerText} perf=${
+          fps ? (fps >= 45 ? `ok(${fps})` : `slow(${fps})`) : "wait"
+        } ${perfText} first=${
           cards[0]?.dataset.brainNode ?? "-"
         } count0=${cards[0]?.querySelector(".brain-node-count")?.textContent ?? "-"} top=${
           document.querySelector("[data-brain-search]")?.textContent.replace(/\s+/g, " ").trim() ?? "-"
@@ -186,60 +223,66 @@
           document.querySelector(".chip.is-active")?.textContent.replace(/\s+/g, "").trim() ?? "-"
         } results=${document.getElementById("result-count")?.textContent ?? "-"} hint=${
           hintBox ? `${Math.round(hintBox.top)}-${Math.round(hintBox.bottom)}h${Math.round(hintBox.height)}` : "-"
-        } bits=${hintBits} anatomy=${anatomy}`;
+        } bits=${hintBits} adapt=${adaptText} anatomy=${anatomy}`;
       };
 
-      // The canvas silhouette, measured from its own pixels: a brain drawn in
-      // profile is wider than it is tall, and fills a real area of the canvas.
+      // The silhouette comes from the renderer's own sample(): it paints, then
+      // reads the frame back (a WebGL canvas has no 2D context to ask, and the
+      // presented frame is already gone without preserveDrawingBuffer).
       let lastBox = null;
       let idleGap = "-";
       let silText = "wait";
       let silState = null;
+      let lastSample = null;
+      let lastSampleAt = 0;
       const silhouette = () => {
-        const c = document.querySelector("[data-brain-canvas]");
-        if (!c) return "none";
-        const g = c.getContext("2d");
-        let minX = 1e9;
-        let maxX = -1;
-        let minY = 1e9;
-        let maxY = -1;
-        let lit = 0;
-        let hot = 0;
-        let lum = 0;
-        let seen = 0;
-        try {
-          const data = g.getImageData(0, 0, c.width, c.height).data;
-          const step = 4;
-          for (let y = 0; y < c.height; y += step) {
-            for (let x = 0; x < c.width; x += step) {
-              const i = (y * c.width + x) * 4;
-              // What the eye gets on a near-black page: colour times alpha.
-              const vis = ((data[i] + data[i + 1] + data[i + 2]) * data[i + 3]) / 255;
-              lum += vis;
-              seen += 1;
-              if (vis > 90) hot += 1;
-              if (vis > 58) {
-                lit += 1;
-                if (x < minX) minX = x;
-                if (x > maxX) maxX = x;
-                if (y < minY) minY = y;
-                if (y > maxY) maxY = y;
-              }
-            }
-          }
-        } catch (err) {
-          return "blocked";
-        }
-        if (lit < 60) return `empty px=${lit} hot=${hot} lum=${Math.round(lum / Math.max(1, seen))}`;
-        const bw = maxX - minX;
-        const bh = maxY - minY;
+        const sample = brainSample();
+        lastSample = sample;
+        if (!sample) return "none";
+        if (sample.error) return `err=${sample.error}`;
+        if (!sample.box) return `empty px=${sample.lit ?? 0}`;
+        const { x0, y0, x1, y1 } = sample.box;
+        const bw = x1 - x0;
+        const bh = y1 - y0;
         const ratio = bh / Math.max(1, bw);
-        const fits = minX > 0 && minY > 0 && maxX < c.width - 1 && maxY < c.height - 1;
-        const ok = ratio > 0.55 && ratio < 1.02 && fits && lit > 800 && hot > 400;
-        const meanLum = Math.round(lum / Math.max(1, seen));
-        const k = c.width / Math.max(1, c.clientWidth || c.width);
-        lastBox = { left: minX / k, top: minY / k, right: maxX / k, bottom: maxY / k };
-        return `${ok ? "ok" : "odd"} ${Math.round(bw)}x${Math.round(bh)} r=${ratio.toFixed(2)} px=${lit} hot=${hot} lum=${meanLum} box=${minX},${minY},${maxX},${maxY}/${c.width}x${c.height}`;
+        const fits = x0 > 0.5 && y0 > 0.5 && x1 < sample.w - 0.5 && y1 < sample.h - 0.5;
+        const ok = ratio > 0.5 && ratio < 1.02 && fits && sample.lit > 800;
+        lastBox = { left: x0, top: y0, right: x1, bottom: y1 };
+        return `${ok ? "ok" : "odd"} ${Math.round(bw)}x${Math.round(bh)} r=${ratio.toFixed(2)} px=${sample.lit} box=${Math.round(x0)},${Math.round(y0)},${Math.round(x1)},${Math.round(y1)}/${sample.w}x${sample.h}`;
+      };
+
+      // Drag-orbit self-check: three pointer events must turn the brain and must
+      // not navigate, because a drag ends in a click too.
+      let dragText = "wait";
+      const dragTest = () => {
+        const stage = document.querySelector(".brain-stage");
+        const sample = brainSample();
+        if (!stage || !sample || sample.engine === "pending") return false;
+        const before = sample.rotation?.yaw ?? 0;
+        const hashBefore = location.hash;
+        const ev = (type, x, y) =>
+          new PointerEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            pointerId: 7,
+            pointerType: "mouse",
+            button: 0,
+            buttons: 1,
+            clientX: x,
+            clientY: y,
+          });
+        const midX = Math.round(window.innerWidth / 2);
+        const midY = Math.round(window.innerHeight * 0.42);
+        stage.dispatchEvent(ev("pointerdown", midX, midY));
+        window.dispatchEvent(ev("pointermove", midX + 60, midY + 14));
+        window.dispatchEvent(ev("pointermove", midX + 130, midY + 30));
+        window.dispatchEvent(ev("pointerup", midX + 130, midY + 30));
+        const after = brainSample()?.rotation?.yaw ?? 0;
+        const delta = Math.abs(after - before);
+        const stayed = location.hash === hashBefore;
+        dragText = delta > 0.05 && stayed ? `ok(${delta.toFixed(2)})` : `no(${delta.toFixed(2)})`;
+        dragText += stayed ? "" : " nav";
+        return true;
       };
 
       let fps = 0;
