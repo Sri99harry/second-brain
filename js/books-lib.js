@@ -1,4 +1,5 @@
 import {
+  BOOK_HOLD_STATUSES,
   BOOK_SORTS,
   BOOK_STATUS_BUCKETS,
   BOOK_STATUS_GROUPS,
@@ -53,6 +54,11 @@ export function matchesBookCategory(node, axis, value) {
   if (axis === "status") {
     if (!value) return true;
     if (value === "adapted") return adapted(node);
+    const status = String(node?.meta?.status ?? "").trim();
+    if (value === "hold") return BOOK_HOLD_STATUSES.includes(status);
+    // "On Hold" is its own door, so Reading stops at the paused spellings and
+    // every book is counted on exactly one status card.
+    if (value === "progress" && BOOK_HOLD_STATUSES.includes(status)) return false;
     return bookGroupKeyFor(node) === value;
   }
   const read = valuesOf[axis];
@@ -75,8 +81,13 @@ function counted(nodes, read) {
 // "Want to Read". Two names show, the rest fold into a count and the full list
 // rides in the title attribute.
 function statusNote(bucket) {
-  const group = BOOK_STATUS_GROUPS.find((entry) => entry.key === bucket.group);
-  const rest = (group?.statuses ?? []).filter((status) => status !== bucket.label);
+  const statuses =
+    bucket.group === "hold"
+      ? BOOK_HOLD_STATUSES
+      : (BOOK_STATUS_GROUPS.find((entry) => entry.key === bucket.group)?.statuses ?? []);
+  const rest = statuses.filter(
+    (status) => status !== bucket.label && !(bucket.group === "progress" && BOOK_HOLD_STATUSES.includes(status)),
+  );
   if (!rest.length) return {};
   const shown = rest.slice(0, 2).join(" · ");
   const more = rest.length > 2 ? ` +${rest.length - 2}` : "";
@@ -92,8 +103,9 @@ export function hubCards(nodes, axis) {
       value: bucket.group,
       slug: bookSlug(bucket.label),
       count: shelf.filter((node) => matchesBookCategory(node, "status", bucket.group)).length,
+      onlyIfUsed: Boolean(bucket.onlyIfUsed),
       ...statusNote(bucket),
-    }));
+    })).filter((card) => !card.onlyIfUsed || card.count > 0);
     const adaptedCount = shelf.filter(adapted).length;
     if (adaptedCount) {
       cards.push({ name: "Adapted to Cinema", value: "adapted", slug: "adapted", count: adaptedCount });

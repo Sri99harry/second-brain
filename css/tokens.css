@@ -1,22 +1,26 @@
 :root {
   color-scheme: dark;
 
-  --bg: #0b0e14;
-  --surface: #12161f;
-  --surface-2: #171c27;
-  --surface-3: #1e2532;
+  /* Obsidian canvas, ice-silver type, one teal accent. Contrast measured on
+     --bg: text 16.0, muted 8.2, muted-2 6.3, accent 13.4, sage 9.3. */
+  --bg: #070a10;
+  --surface: #10141c;
+  --surface-2: #151b24;
+  --surface-3: #1c232e;
 
-  --text: #e6edf3;
-  --heading: #f8fafc;
-  --muted: #93a1b1;
-  --muted-2: #7d8a99;
+  --text: #dfe8f1;
+  --heading: #eef4fa;
+  --muted: #9aa8b8;
+  --muted-2: #8593a3;
 
   --accent: #5eead4;
   --accent-soft: rgba(94, 234, 212, 0.12);
   --accent-ink: #04231f;
+  --ice: #e8eef5;
+  --sage: #9fb8a8;
 
-  --border: rgba(230, 237, 243, 0.09);
-  --border-strong: rgba(230, 237, 243, 0.18);
+  --border: rgba(223, 232, 241, 0.09);
+  --border-strong: rgba(223, 232, 241, 0.18);
 
   --danger: #fb7185;
   --danger-soft: rgba(251, 113, 133, 0.12);
@@ -53,4 +57,5 @@
   --t-slow: 320ms;
 
   --nav-h: 68px;
+  --bar-h: 60px;
 }

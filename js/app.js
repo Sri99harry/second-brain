@@ -27,6 +27,7 @@ import { renderBooks } from "./views/books.js";
 import { renderSettings } from "./views/settings.js";
 import { isFillRunning } from "./tmdb-bulk.js";
 import { toast, hideToast, esc } from "./util.js";
+import { installMediaDetail } from "./views/media-detail.js";
 
 const view = document.getElementById("view");
 const layer = document.getElementById("sheet-layer");
@@ -181,13 +182,46 @@ const titles = {
 
 let booted = false;
 
+const sectionLabels = {
+  dashboard: "Index",
+  search: "Search",
+  projects: "Projects",
+  cinema: "Cinema",
+  books: "Books",
+  playlists: "Playlists",
+  shelves: "Playlists",
+  tags: "Tags",
+  node: "Note",
+  triage: "Link Triage",
+  settings: "Settings",
+};
+
+const crumbEl = document.getElementById("crumb");
+
+// The breadcrumb is the only place the shell says where you are now that the
+// rail is gone, so it is painted on every hash change and cleared on the brain.
+function paintCrumb(route) {
+  if (!crumbEl) return;
+  if (route.name === "home") {
+    crumbEl.innerHTML = "";
+    return;
+  }
+  let leaf = sectionLabels[route.name] ?? "Library";
+  if (route.name === "node" && route.param) {
+    const node = all().find((item) => item.id === route.param);
+    if (node?.title) leaf = node.title;
+  }
+  crumbEl.innerHTML = `<a href="#/projects">Library</a><span class="crumb-sep" aria-hidden="true">/</span><span aria-current="page">${esc(leaf)}</span>`;
+}
+
 function render() {
   const route = parseRoute();
   if (!routes[route.name]) {
     location.replace("#/home");
     return;
   }
-  setActive(route.name === "triage" ? "projects" : route.name);
+  setActive(route.name === "shelves" ? "playlists" : route.name);
+  paintCrumb(route);
   // The brain owns the whole viewport: shell chrome steps aside and its canvas
   // stops as soon as any other route takes over.
   document.body.classList.toggle("on-brain", route.name === "home");
@@ -436,6 +470,7 @@ booted = false;
 startGate({
   onSignedIn: () => {
     boot();
+    installMediaDetail();
     if (layer.hidden === false && !sheetOpen) {
       layer.hidden = true;
       document.body.style.overflow = "";

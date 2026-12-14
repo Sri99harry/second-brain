@@ -4,6 +4,9 @@ import { CINEMA_SORTS, CINEMA_STATUS_DEFAULT, cinemaGroupFor } from "../catalog.
 import {
   contentTypeOf,
   countLabel,
+  formatTabs,
+  hubCards,
+  hubRails,
   hubSearch,
   hubSections,
   readSubState,
@@ -12,7 +15,9 @@ import {
   subTitles,
 } from "../cinema-lib.js";
 import { emptyState } from "../rows.js";
-import { esc } from "../util.js";
+import { esc, go, hueOf, posterPair, watchPosters } from "../util.js";
+
+watchPosters();
 
 // Two screens over one shelf. `#/cinema` is the hub: one search box and a grid
 // of category cards (types, languages, genres, status). `#/cinema/<axis>/<slug>`
@@ -38,28 +43,44 @@ function typeBadge(node) {
   return `<span class="type-badge">${esc(contentTypeOf(node))}</span>`;
 }
 
+// Every cover is a poster with a blurred preview underneath it, or — when the
+// title has no artwork — a genre-tinted plate carrying its initial. The type
+// badge sits on top of both.
 function artOf(node, className) {
-  const art = node.meta?.poster || "";
+  const meta = node.meta ?? {};
+  const art = meta.poster || "";
+  const genre = [meta.genres ?? []].flat().filter(Boolean)[0] || node.type;
+  const tint = hueOf(genre);
+  const badge = typeBadge(node);
   if (art) {
-    return `<span class="${className} is-poster"><img src="${esc(
-      art,
-    )}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" />${typeBadge(node)}</span>`;
+    const { full, small } = posterPair(art);
+    const veil =
+      small && small !== full
+        ? `<span class="blur-veil" style="background-image:url('${esc(small)}')" aria-hidden="true"></span>`
+        : "";
+    return `<span class="${className} is-poster blur-up" style="--tint:${tint}">${veil}<img src="${esc(
+      full,
+    )}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" />${badge}</span>`;
   }
-  return `<span class="${className} is-blank is-poster" data-type="${esc(node.type)}"><span class="shelf-mark" aria-hidden="true">${
-    TYPE_MARK[node.type]
-  }</span>${typeBadge(node)}</span>`;
+  const letter = String(node.title ?? "?").trim().charAt(0).toUpperCase() || "?";
+  return `<span class="${className} is-blank is-poster" style="--tint:${tint}" data-type="${esc(
+    node.type,
+  )}"><span class="cover-monogram" aria-hidden="true">${esc(letter)}</span>${badge}</span>`;
 }
 
 function card(node) {
   const meta = node.meta ?? {};
   const genres = [meta.genres ?? []].flat().filter(Boolean).slice(0, 2);
+  const directors = [meta.directors ?? []].flat().filter(Boolean);
   const rating = ratingOf(node);
   const sub = [meta.year, genres[0]].filter(Boolean).join(" · ");
-  return `<a class="shelf-card cinema-card" href="#/node/${esc(node.id)}">
+  const credit = directors.length ? `Dir. ${directors[0]}` : "";
+  return `<a class="shelf-card cinema-card" href="#/node/${esc(node.id)}" data-media-open="${esc(node.id)}">
       ${artOf(node, "shelf-art")}
       <span class="shelf-body">
         <span class="shelf-title">${esc(node.title)}</span>
         <span class="shelf-sub">${esc(sub)}</span>
+        ${credit ? `<span class="shelf-credit">${esc(credit)}</span>` : ""}
         <span class="shelf-meta">${statusChip(node)}${rating ? `<span class="shelf-rating">${esc(rating)}</span>` : ""}</span>
       </span>
     </a>`;
@@ -77,7 +98,7 @@ function row(node) {
   const sub = [line(directors, "Dir. "), line(languages), adapted ? `Adapted from ${adapted}` : ""]
     .filter(Boolean)
     .join(" · ");
-  return `<a class="cinema-row" href="#/node/${esc(node.id)}">
+  return `<a class="cinema-row" href="#/node/${esc(node.id)}" data-media-open="${esc(node.id)}">
       ${artOf(node, "row-art")}
       <span class="row-main">
         <span class="row-title">${esc(node.title)}</span>
@@ -172,6 +193,71 @@ function hubCardsHtml(nodes, expanded) {
     .join("");
 }
 
+// The hub's own controls: a format strip that says how much of each thing the
+// shelf holds, and two dropdowns for the axes with too many values to tab.
+function hubFilterHtml(nodes) {
+  const tabs = formatTabs(nodes).filter((tab) => tab.count > 0);
+  const options = (kind, cards) =>
+    cards
+      .map(
+        (card) =>
+          `<option value="${esc(subHref(kind, card.slug))}">${esc(card.name)} (${card.count})</option>`,
+      )
+      .join("");
+  const genres = hubCards(nodes, "genre").filter((card) => card.count > 0);
+  const statuses = hubCards(nodes, "status").filter((card) => card.slug !== "all");
+  if (!tabs.length) return "";
+  return `<div class="hub-filters">
+      <nav class="hub-tabs" aria-label="Formats">
+        ${tabs
+          .map(
+            (tab) => `<a class="format-tab" href="${esc(subHref("type", tab.slug))}">${esc(
+              tab.label,
+            )}<span class="format-n">${tab.count}</span></a>`,
+          )
+          .join("")}
+      </nav>
+      <div class="hub-selects">
+        <label class="hub-select"><span>Genre</span>
+          <select data-hub-jump="genre"><option value="">All genres</option>${options(
+            "genre",
+            genres,
+          )}</select>
+        </label>
+        <label class="hub-select"><span>Status</span>
+          <select data-hub-jump="status"><option value="">Any status</option>${options(
+            "status",
+            statuses,
+          )}</select>
+        </label>
+      </div>
+    </div>`;
+}
+
+function railHtml(rail) {
+  return `<section class="media-rail" aria-labelledby="rail-${rail.key}">
+      <div class="media-rail-head">
+        <h3 id="rail-${rail.key}">${esc(rail.label)}</h3>
+        <a class="rail-more" href="${esc(rail.href)}">See all <span aria-hidden="true">→</span></a>
+      </div>
+      <ul class="media-rail-track">
+        ${rail.items
+          .map(
+            (node) => `<li class="media-rail-item">
+          <a class="media-rail-card" href="#/node/${esc(node.id)}" data-media-open="${esc(node.id)}">
+            ${artOf(node, "rail-poster")}
+            <span class="rail-title">${esc(node.title)}</span>
+            <span class="rail-sub">${esc(
+              [(node.meta?.year ?? ""), contentTypeOf(node)].filter(Boolean).join(" · "),
+            )}</span>
+          </a>
+        </li>`,
+          )
+          .join("")}
+      </ul>
+    </section>`;
+}
+
 function renderHub(view, route) {
   const nodes = all().filter((node) => node.type === "movie" || node.type === "series");
   const state = readSubState(route.query);
@@ -185,11 +271,19 @@ function renderHub(view, route) {
       </div>
       <div class="cinema-head-actions">${addButton()}</div>
     </header>
+    ${hubFilterHtml(nodes)}
+    ${hubRails(nodes).map(railHtml).join("")}
     ${searchField(state, "Search every film and series", "Search films and series")}
     <div id="cinema-body"></div>`;
 
   const body = view.querySelector("#cinema-body");
   const input = view.querySelector("#cinema-q");
+
+  view.querySelectorAll("[data-hub-jump]").forEach((select) => {
+    select.addEventListener("change", () => {
+      if (select.value) go(select.value);
+    });
+  });
 
   const draw = () => {
     const shown = state.q ? hubSearch(nodes, state.q) : [];

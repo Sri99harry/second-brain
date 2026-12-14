@@ -104,29 +104,178 @@ button {
   position: relative;
   z-index: 1;
   min-height: 100dvh;
-  display: grid;
-  grid-template-columns: 1fr;
-}
-
-.col {
   display: flex;
   flex-direction: column;
-  min-width: 0;
 }
 
+/* One index strip for every width: brand, breadcrumb, four icon actions, and a
+   scrollable row of section pills. The side rail is gone, so this is the only
+   navigation surface and everything has to stay on it. */
 .topbar {
   position: sticky;
   top: 0;
   z-index: 20;
+  background: color-mix(in srgb, var(--bg) 88%, transparent);
+  backdrop-filter: blur(14px);
+  border-bottom: 1px solid var(--border);
+}
+
+.topbar-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: var(--s3);
-  padding: var(--s3) var(--s4);
-  padding-top: calc(var(--s3) + env(safe-area-inset-top));
-  background: color-mix(in srgb, var(--bg) 86%, transparent);
-  backdrop-filter: blur(12px);
-  border-bottom: 1px solid var(--border);
+  min-height: 56px;
+  padding: var(--s2) var(--s4);
+  padding-top: calc(var(--s2) + env(safe-area-inset-top));
+}
+
+.crumb {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--fs-1);
+  color: var(--muted-2);
+  white-space: nowrap;
+}
+
+.crumb a {
+  color: var(--muted);
+  text-decoration: none;
+}
+
+.crumb a:hover {
+  color: var(--accent);
+}
+
+.crumb [aria-current="page"] {
+  color: var(--text);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.crumb-sep {
+  opacity: 0.45;
+}
+
+.top-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--s1);
+  flex: 0 0 auto;
+}
+
+.top-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-width: 44px;
+  height: 44px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--fs-2);
+  font-weight: 550;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: color var(--t-fast) var(--ease), background var(--t-fast) var(--ease),
+    border-color var(--t-fast) var(--ease);
+}
+
+.top-btn:hover {
+  color: var(--heading);
+  background: var(--surface-2);
+}
+
+.top-btn[aria-current="page"] {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.top-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.top-add {
+  border-color: var(--border-strong);
+  background: var(--surface);
+  color: var(--heading);
+}
+
+.top-add:hover {
+  border-color: rgba(94, 234, 212, 0.5);
+  color: var(--accent);
+}
+
+.top-add-label {
+  white-space: nowrap;
+}
+
+.top-nav {
+  display: flex;
+  align-items: center;
+  gap: var(--s1);
+  padding: 0 var(--s4) var(--s2);
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.top-nav::-webkit-scrollbar {
+  display: none;
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex: 0 0 auto;
+  height: 40px;
+  padding: 0 var(--s3);
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface) 72%, transparent);
+  color: var(--muted);
+  font-size: var(--fs-1);
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  text-decoration: none;
+  touch-action: manipulation;
+  transition: color var(--t-fast) var(--ease), background var(--t-fast) var(--ease),
+    border-color var(--t-fast) var(--ease);
+}
+
+.pill svg {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 auto;
+}
+
+.pill:hover {
+  color: var(--heading);
+  border-color: var(--border-strong);
+}
+
+.pill[aria-current="page"] {
+  color: var(--accent);
+  border-color: rgba(94, 234, 212, 0.4);
+  background: var(--accent-soft);
+}
+
+.pill:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .brand {
@@ -151,200 +300,49 @@ button {
   font-size: var(--fs-2);
 }
 
-.brand-sub {
-  color: var(--muted-2);
-  font-family: var(--font-mono);
-  font-size: var(--fs-1);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+.brand-name {
+  font-size: var(--fs-3);
+  white-space: nowrap;
 }
 
 .view {
   width: 100%;
   max-width: 1080px;
   margin: 0 auto;
-  padding: var(--s5) var(--s4) calc(var(--nav-h) + env(safe-area-inset-bottom) + var(--s7));
+  flex: 1 0 auto;
+  padding: var(--s5) var(--s4) calc(var(--s6) + 88px + env(safe-area-inset-bottom));
 }
 
 .view:focus {
   outline: none;
 }
 
-/* ---------- rail (desktop) ---------- */
-
-.rail {
-  display: none;
-  position: sticky;
-  top: 0;
-  height: 100dvh;
-  padding: var(--s5) var(--s4);
-  border-right: 1px solid var(--border);
-  background: color-mix(in srgb, var(--bg) 92%, var(--surface));
-  flex-direction: column;
-  gap: var(--s6);
-}
-
-.rail-nav {
-  display: flex;
-  flex-direction: column;
-  gap: var(--s1);
-}
-
-.rail-link {
-  display: flex;
-  align-items: center;
-  gap: var(--s3);
-  min-height: 44px;
-  padding: 0 var(--s3);
-  border-radius: var(--r-sm);
-  color: var(--muted);
-  font-size: var(--fs-2);
-  font-weight: 550;
-  touch-action: manipulation;
-  transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
-}
-
-.rail-link[aria-current="page"] {
-  color: var(--accent);
-  background: var(--accent-soft);
-}
-
-.rail-foot {
-  margin-top: auto;
-  color: var(--muted-2);
-  font-size: var(--fs-1);
-  line-height: 1.5;
-  border-top: 1px solid var(--border);
-  padding-top: var(--s4);
-}
-
-.rail-foot strong {
-  color: var(--muted);
-  font-weight: 600;
-}
-
-/* Below the rail breakpoint the tab bar is fixed. Reserve its height in the
-   layout and scroll the view inside that box, so no card can ever sit under the
-   bar at any scroll position. */
 @media (max-width: 899.98px) {
-  html,
-  body {
-    height: 100%;
-    overflow: hidden;
+  .topbar-row {
+    gap: var(--s2);
+    padding-inline: var(--s3);
   }
 
-  .app {
-    height: calc(100dvh - var(--nav-h) - env(safe-area-inset-bottom));
-    min-height: 0;
-  }
-
-  .col {
-    min-height: 0;
-  }
-
-  .view {
-    flex: 1;
-    min-height: 0;
-    overflow-y: auto;
-    padding-bottom: calc(var(--s7) + env(safe-area-inset-bottom));
-  }
-}
-
-@media (min-width: 900px) {
-  .app {
-    grid-template-columns: 248px minmax(0, 1fr);
-  }
-
-  .rail {
-    display: flex;
-  }
-
-  .topbar {
+  .brand-name {
     display: none;
   }
 
   .view {
-    padding: var(--s7) var(--s6) var(--s8);
+    padding: var(--s4) var(--s4) calc(var(--s6) + 96px + env(safe-area-inset-bottom));
   }
-}
-
-/* ---------- tabbar (mobile) ---------- */
-
-.tabbar {
-  position: fixed;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  z-index: 30;
-  display: grid;
-  /* One column per tab, so adding a section never squeezes the labels. */
-  grid-auto-flow: column;
-  grid-auto-columns: minmax(0, 1fr);
-  align-items: center;
-  gap: 1px;
-  height: calc(var(--nav-h) + env(safe-area-inset-bottom));
-  padding: 0 var(--s1) env(safe-area-inset-bottom);
-  background: color-mix(in srgb, var(--bg) 90%, transparent);
-  backdrop-filter: blur(14px);
-  border-top: 1px solid var(--border);
-}
-
-.tab {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 3px;
-  min-height: 52px;
-  border-radius: var(--r-sm);
-  border: 0;
-  background: transparent;
-  color: var(--muted-2);
-  font-size: 11px;
-  font-weight: 550;
-  letter-spacing: 0.01em;
-  white-space: nowrap;
-  touch-action: manipulation;
-  -webkit-tap-highlight-color: transparent;
-  transition: color var(--t-fast) var(--ease), background var(--t-fast) var(--ease);
-}
-
-.tab svg {
-  width: 20px;
-  height: 20px;
-}
-
-/* Eight sections on a 360px screen: the labels scale with the viewport so the
-   longest one ("Playlists") still fits its column instead of running into the
-   next tab. */
-@media (max-width: 480px) {
-  .tab {
-    font-size: clamp(9px, 2.45vw, 10px);
-    gap: 2px;
-    padding: 0 1px;
-    min-width: 0;
-  }
-
-  .tab span {
-    max-width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .tab svg {
-    width: 19px;
-    height: 19px;
-  }
-}
-
-.tab[aria-current="page"] {
-  color: var(--accent);
-  background: var(--accent-soft);
 }
 
 @media (min-width: 900px) {
-  .tabbar {
-    display: none;
+  .topbar-row {
+    padding-inline: var(--s6);
+  }
+
+  .top-nav {
+    padding-inline: var(--s6);
+  }
+
+  .view {
+    padding: var(--s6) var(--s6) var(--s8);
   }
 }
 
@@ -353,7 +351,7 @@ button {
 .fab {
   position: fixed;
   right: var(--s4);
-  bottom: calc(var(--nav-h) + env(safe-area-inset-bottom) + var(--s4));
+  bottom: calc(env(safe-area-inset-bottom) + var(--s4));
   z-index: 40;
   display: grid;
   place-items: center;
@@ -3186,7 +3184,6 @@ body.on-brain {
 
 body.on-brain .rail,
 body.on-brain .topbar,
-body.on-brain .tabbar,
 body.on-brain .fab {
   display: none;
 }

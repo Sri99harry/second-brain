@@ -1,17 +1,18 @@
 # Decisions
 
-## Brain Agent calls Gemini straight from the browser (Day 4)
-- `js/agent.js` imports no storage module: the view passes in `nodes` and the key, so ranking and request building run in plain Node for tests (`/tmp/probe/agent-check.mjs`: 26 assertion groups plus 6 retry/fallback groups).
-- Context is ranked locally before the call (keywords, `#tags`, titles, ratings when the question names a shelf, recency otherwise). Budget: 18 nodes, 360-char snippets; the bundle lives in `systemInstruction`, never in `generationConfig`.
-- The key travels in the `x-goog-api-key` header, not the query string, and stays in `localStorage` only — it is never written to Firestore.
-- Gemini is asked to cite with `[[Exact Title]]`; `answerHtml()` turns each citation into a `#/node/<id>` link and leaves unknown titles inert.
-- Model: `gemini-3.8-flash` (`js/agent.js:16`), reached at `generativelanguage.googleapis.com/v1beta`.
+## Bulk linker: one shared sheet, DOM-free lib (v47)
+- `js/link-lib.js` (no storage imports) holds `LINK_HOSTS`, `bulkCandidates`, `bulkMatch`, `bulkLinkUpdates`; `para-check.mjs` covers the batch logic in Node.
+- The picker is a `.sheet-layer`/`.sheet` appended to `document.body` (state in a module-level `bulkState` in `js/views/node.js`), so a `renderNode` repaint never tears it down.
+- `noteActions()` is shown for project, area, notebook and topic (not resource); area→project linking REPLACES the project's previous area ("one project, one area"), same as the header dropdown.
+- Batch write is `save(update, { silent: true })` per node + one `flush()`; `flush()` false ⇒ quota toast, never a silent loss.
 
-## Model, revalidation and the fallback (Day 5)
-- `MODEL = "gemini-3.8-flash"`; the "not available for this key" error title and the model named in Settings copy follow it.
-- 3.8 Flash is a thinking model: `thoughtsTokenCount` counts against `generationConfig.maxOutputTokens` (900 here), so long answers can truncate before visible text.
-- It answers `503 UNAVAILABLE` under load, often on the first question of a session: `askGemini` retries 429/5xx twice (`RETRY_DELAYS_MS = [700, 2000]`), three attempts total. 403 and other 4xx are not retried.
-- `FALLBACK_MODEL = "gemini-3.6-flash"`: on `rate-limited` or `model-missing` the same request is repeated once on the backup model, and the result carries `model` naming who answered. Network, blocked and key errors never fall back.
-- This key's free tier allows **20 generateContent requests a day per model**, so eval runs use it up; `gemini-2.5-flash` now returns 404 NOT_FOUND ("no longer available to new users") and `gemini-3.7-flash` is also at its quota, which is why 3.6 Flash is the backup.
-- Eval set `/tmp/probe/eval-agent.mjs`: 8 golden questions over a 10-node fixture, real calls, scores retrieval, grounding and fabricated citations.
-- `sw.js` cache version is bumped (`v12` as of this change) whenever a cached JS/CSS file changes, or the service worker keeps serving the old copy.
+## Bulk linker: title-only search and Contents pages (v48)
+- `bulkMatch` takes `titleOnly`; the library default stays `false` so the v47 body/tag assertions hold, and only the sheet opens with it ON (with `hideLinked` ON too).
+- A Contents source is any non-task page titled `Contents…` or holding 5+ distinct outgoing links; `contentsSources`/`contentsLabel`/`contentsSelection` live in `link-lib.js` and take the node, not the dropdown's wrapper object.
+- Generic titles (`Contents`, `Welcome`, `Introduction`, …) get a hint in the option text — the first linked page that resolves — because a Notion export holds several course hubs all named `Contents`.
+- Contents selection UNIONS with manual ticks; `Clear` resets both. Links to tasks, media or missing pages count as “not linkable here”.
+
+## Notion view blocks and stubs (v48)
+- `stripViewBlocks` recognises `[x](notion.so/…)`, `[Untitled](Untitled.md)` and `[[Untitled]]`, but only when view option lines (`filters:`/`sort:`…) follow; a lone view link is left alone. A dropped block also drops the lone `### Tasks`/`### Resources`/`### Notes` heading above it.
+- `notionViewCleanup(nodes)` is the maintenance pass behind Settings → “Clean Notion view blocks”: prose-carrying pages only get their blocks stripped, and an `Untitled` page is deleted only when it is empty, untagged and nothing still links to `[[Untitled]]`.
+- `remove(id, { silent: true })` lets that batch run as one write + one `flush()`.

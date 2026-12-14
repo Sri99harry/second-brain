@@ -461,13 +461,20 @@ export function bookGroupKeyFor(node) {
   return bookGroupFor(status)?.key ?? "todo";
 }
 
-// The hub's shelf cards: every book, then one card per status group.
+// The hub's shelf cards: every book, then one card per status group. "On Hold"
+// is its own door rather than a note inside Reading, because a paused book is
+// what you go looking for; it only appears when an imported book actually uses
+// one of those statuses, so the hub never offers an empty shelf.
 export const BOOK_STATUS_BUCKETS = [
   { key: "all", label: "All Books", group: "" },
   { key: "progress", label: "Reading", group: "progress" },
+  { key: "hold", label: "On Hold", group: "hold", onlyIfUsed: true },
   { key: "todo", label: "Want to Read", group: "todo" },
   { key: "complete", label: "Completed", group: "complete" },
 ];
+
+// The exact spellings an import files a paused book under.
+export const BOOK_HOLD_STATUSES = ["On hold", "On Hold", "Paused"];
 
 export const BOOK_SORTS = [
   { key: "added", label: "Recently added" },

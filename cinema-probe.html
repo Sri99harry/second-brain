@@ -109,6 +109,29 @@
       window.addEventListener("hashchange", draw);
       draw();
 
+      // A horizontal strip (format tabs, rails) scrolls: its children's boxes
+      // extend past the strip, but the strip clips them, so they cannot clash
+      // with what sits beside it. Intersect every box with its clipping
+      // ancestors before comparing.
+      function visibleBox(el) {
+        let box = el.getBoundingClientRect();
+        let left = box.left;
+        let top = box.top;
+        let right = box.right;
+        let bottom = box.bottom;
+        for (let p = el.parentElement; p; p = p.parentElement) {
+          const style = getComputedStyle(p);
+          if (!/auto|hidden|scroll/.test(style.overflowX + style.overflowY)) continue;
+          const clip = p.getBoundingClientRect();
+          left = Math.max(left, clip.left);
+          top = Math.max(top, clip.top);
+          right = Math.min(right, clip.right);
+          bottom = Math.min(bottom, clip.bottom);
+        }
+        if (right - left <= 1 || bottom - top <= 1) return null;
+        return { left, top, right, bottom, width: right - left, height: bottom - top };
+      }
+
       function overlaps() {
         const all = [...document.querySelectorAll("body *")].filter((el) => {
           if (el.id === "geom" || el.id === "geom-detail") return false;
@@ -122,7 +145,7 @@
           const rect = el.getBoundingClientRect();
           return rect.width > 1 && rect.height > 1;
         });
-        const rects = all.map((el) => [el, el.getBoundingClientRect()]);
+        const rects = all.map((el) => [el, visibleBox(el)]).filter(([, box]) => box);
         const hits = [];
         for (let i = 0; i < rects.length; i += 1) {
           for (let j = i + 1; j < rects.length; j += 1) {

@@ -16,7 +16,10 @@ import {
 // drives it in plain Node.
 
 const SORT_KEYS = CINEMA_SORTS.map((sort) => sort.key);
-const STATUS_SHELVES = ["watching", "todo", "completed", "rewatch"];
+// Every stored status bucket stays reachable: an imported "On hold" or
+// "Dropped" title must never be invisible on the hub. Order is what the filter
+// reads left to right.
+const STATUS_SHELVES = ["watching", "todo", "completed", "rewatch", "hold", "dropped"];
 
 function listOf(value) {
   return [value ?? []]
@@ -193,6 +196,33 @@ export function subHref(kind, slug, state = {}) {
   if (state.view === "list") params.set("view", "list");
   const search = params.toString();
   return `#/cinema/${section?.path ?? kind}/${slug}${search ? `?${search}` : ""}`;
+}
+
+// The hub's format strip: one tab per content type with the count it holds, so
+// the shelf says what it has instead of making you open every category.
+export function formatTabs(nodes) {
+  const shelf = nodes.filter((node) => isCinemaType(node.type));
+  return CINEMA_CONTENT_TYPES.map((type) => ({
+    label: type,
+    slug: cinemaSlug(type),
+    count: shelf.filter((node) => contentTypeOf(node) === type).length,
+  }));
+}
+
+// Two rails across the top of the hub: the titles you are part-way through and
+// whatever arrived last. An empty rail is dropped rather than shown as a
+// heading with nothing under it.
+export function hubRails(nodes) {
+  const shelf = nodes.filter((node) => isCinemaType(node.type));
+  const continueWatching = sortCinema(
+    shelf.filter((node) => cinemaBucketKeys(node).includes("watching")),
+    "added",
+  ).slice(0, 12);
+  const recent = sortCinema(shelf, "added").slice(0, 12);
+  return [
+    { key: "continue", label: "Continue watching", href: subHref("status", "watching"), items: continueWatching },
+    { key: "recent", label: "Recently added", href: subHref("status", "all"), items: recent },
+  ].filter((rail) => rail.items.length > 0);
 }
 
 // ── state, search and sorting ─────────────────────────────────────────────

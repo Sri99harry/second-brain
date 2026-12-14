@@ -123,3 +123,46 @@ export function uniqueBy(list, keyFn) {
     return true;
   });
 }
+
+// A poster URL as two files: a 185px preview that paints first and the 500px
+// original that swaps in when it lands. Anything that is not a TMDB file (an
+// imported data URI, a local image) is passed through untouched.
+const TMDB_SIZE = /\/t\/p\/(?:w\d+|original)\//;
+
+export function posterPair(url) {
+  const value = String(url ?? "").trim();
+  if (!value || !TMDB_SIZE.test(value)) return { full: value, small: "" };
+  return {
+    full: value.replace(TMDB_SIZE, "/t/p/w500/"),
+    small: value.replace(TMDB_SIZE, "/t/p/w185/"),
+  };
+}
+
+// One delegated load listener turns every blur-up cover solid, however often a
+// shelf repaints: no per-card wiring to leak when the view is replaced.
+let posterWatch = false;
+
+export function watchPosters() {
+  if (posterWatch) return;
+  posterWatch = true;
+  document.addEventListener(
+    "load",
+    (event) => {
+      const img = event.target;
+      if (img?.tagName !== "IMG") return;
+      img.closest?.(".blur-up")?.classList.add("is-loaded");
+    },
+    true,
+  );
+}
+
+// A stable hue per genre, so one genre always wears the same tint and an empty
+// cover still says which shelf it belongs to without a single image.
+export function hueOf(value) {
+  const text = String(value ?? "");
+  let hash = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    hash = (hash * 31 + text.charCodeAt(index)) % 360;
+  }
+  return hash;
+}

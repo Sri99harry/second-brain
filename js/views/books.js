@@ -4,6 +4,7 @@ import { BOOK_SORTS, BOOK_STATUS_DEFAULT, bookGroupFor } from "../catalog.js";
 import {
   booksOnShelf,
   countLabel,
+  hubCards,
   hubSearch,
   hubSections,
   isBookAxis,
@@ -14,7 +15,9 @@ import {
   subPage,
 } from "../books-lib.js";
 import { emptyState } from "../rows.js";
-import { esc } from "../util.js";
+import { esc, go, hueOf, posterPair, watchPosters } from "../util.js";
+
+watchPosters();
 
 // Books, in the same two screens Cinema has: `#/books` is the hub (a search box,
 // then cards for the shelves, genres and authors), and `#/books/<axis>/<slug>` is
@@ -37,14 +40,22 @@ function statusChip(node) {
 
 function artOf(node, className) {
   const cover = String(node.meta?.cover ?? "").trim();
+  const genre = [node.meta?.genres ?? []].flat().filter(Boolean)[0] || "Book";
+  const tint = hueOf(genre);
   if (cover) {
-    return `<span class="${className} is-cover"><img src="${esc(
-      cover,
+    const { full, small } = posterPair(cover);
+    const veil =
+      small && small !== full
+        ? `<span class="blur-veil" style="background-image:url('${esc(small)}')" aria-hidden="true"></span>`
+        : "";
+    return `<span class="${className} is-cover blur-up" style="--tint:${tint}">${veil}<img src="${esc(
+      full,
     )}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" /></span>`;
   }
-  return `<span class="${className} is-blank is-cover"><span class="shelf-mark" aria-hidden="true">${
-    TYPE_MARK.book
-  }</span></span>`;
+  const letter = String(node.title ?? "?").trim().charAt(0).toUpperCase() || "?";
+  return `<span class="${className} is-blank is-cover" style="--tint:${tint}"><span class="cover-monogram" aria-hidden="true">${esc(
+    letter,
+  )}</span></span>`;
 }
 
 function subtitle(node) {
@@ -55,7 +66,7 @@ function subtitle(node) {
 
 function card(node) {
   const rating = node.meta?.ratingLabel || "";
-  return `<a class="shelf-card books-card" href="#/node/${esc(node.id)}">
+  return `<a class="shelf-card books-card" href="#/node/${esc(node.id)}" data-media-open="${esc(node.id)}">
       ${artOf(node, "shelf-art")}
       <span class="shelf-body">
         <span class="shelf-title">${esc(node.title)}</span>
@@ -72,7 +83,7 @@ function row(node) {
   const languages = [meta.languages ?? []].flat().filter(Boolean);
   const rating = meta.ratingLabel || "";
   const sub = [meta.author, meta.publisher, languages.join(", ")].filter(Boolean).join(" · ");
-  return `<a class="cinema-row" href="#/node/${esc(node.id)}">
+  return `<a class="cinema-row" href="#/node/${esc(node.id)}" data-media-open="${esc(node.id)}">
       ${artOf(node, "row-art")}
       <span class="row-main">
         <span class="row-title">${esc(node.title)}</span>
@@ -195,6 +206,13 @@ function renderHub(view, route) {
   const state = readSubState(route.query);
   const expanded = {};
   const shelf = booksOnShelf(nodes);
+  // "On Hold" only exists as a shelf when a stored book uses it; the select
+  // mirrors the same list so the two filters can never disagree.
+  const statusCards = hubCards(nodes, "status").filter((card) => card.slug !== "all" && card.count > 0);
+  const recent = shelf
+    .slice()
+    .sort((a, b) => String(b.createdAt ?? "").localeCompare(String(a.createdAt ?? "")))
+    .slice(0, 12);
 
   view.innerHTML = `
     <header class="cinema-head">
@@ -204,11 +222,52 @@ function renderHub(view, route) {
       </div>
       <div class="cinema-head-actions">${addButton()}</div>
     </header>
+    ${
+      statusCards.length > 1
+        ? `<div class="hub-selects hub-selects-solo"><label class="hub-select"><span>Status</span>
+          <select data-hub-jump="status"><option value="">Any status</option>${statusCards
+            .map(
+              (card) =>
+                `<option value="${esc(subHref("status", card.slug))}">${esc(card.name)} (${card.count})</option>`,
+            )
+            .join("")}</select>
+        </label></div>`
+        : ""
+    }
+    ${
+      recent.length > 1
+        ? `<section class="media-rail" aria-labelledby="rail-books-recent">
+        <div class="media-rail-head">
+          <h3 id="rail-books-recent">Recently added</h3>
+          <a class="rail-more" href="${esc(subHref("status", "all"))}">See all <span aria-hidden="true">→</span></a>
+        </div>
+        <ul class="media-rail-track">
+          ${recent
+            .map(
+              (node) => `<li class="media-rail-item">
+            <a class="media-rail-card" href="#/node/${esc(node.id)}" data-media-open="${esc(node.id)}">
+              ${artOf(node, "rail-poster")}
+              <span class="rail-title">${esc(node.title)}</span>
+              <span class="rail-sub">${esc(subtitle(node))}</span>
+            </a>
+          </li>`,
+            )
+            .join("")}
+        </ul>
+      </section>`
+        : ""
+    }
     ${searchField(state, "Search every book, author or genre", "Search books")}
     <div id="books-body"></div>`;
 
   const body = view.querySelector("#books-body");
   const input = view.querySelector("#books-q");
+
+  view.querySelectorAll("[data-hub-jump]").forEach((select) => {
+    select.addEventListener("change", () => {
+      if (select.value) go(select.value);
+    });
+  });
 
   const draw = () => {
     if (!state.q) {

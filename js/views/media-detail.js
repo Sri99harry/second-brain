@@ -1,0 +1,266 @@
+import { all, backlinksOf, save } from "../store.js";
+import { BOOK_STATUS_GROUPS, CINEMA_STATUS_GROUPS } from "../catalog.js";
+import { TYPE_LABEL } from "../parser.js";
+import { esc, hueOf, posterPair } from "../util.js";
+
+// A detail sheet for one title: art, status and rating you can change in place,
+// the synopsis and cast that came in with the import, and the note itself. It
+// opens over the shelf instead of a full page, so you can settle a shelf and
+// keep going. Everything it writes goes through save(), the same path the node
+// page uses.
+
+const KINDS = {
+  movie: "cinema",
+  "tv series": "cinema",
+  sitcom: "cinema",
+  miniseries: "cinema",
+  docuseries: "cinema",
+  documentary: "cinema",
+  "short film": "cinema",
+  special: "cinema",
+  book: "book",
+};
+
+const layerId = "media-detail-layer";
+let openState = null;
+
+function statusGroupsFor(node) {
+  return KINDS[String(node.type ?? "").toLowerCase()] === "book"
+    ? BOOK_STATUS_GROUPS
+    : CINEMA_STATUS_GROUPS;
+}
+
+function artHtml(node) {
+  const art = String((node.type === "book" ? node.meta?.cover : node.meta?.poster) ?? "").trim();
+  const genre = [node.meta?.genres ?? []].flat().filter(Boolean)[0] || node.type;
+  const tint = hueOf(genre);
+  if (art) {
+    const { full, small } = posterPair(art);
+    const veil =
+      small && small !== full
+        ? `<span class="blur-veil" style="background-image:url('${esc(small)}')" aria-hidden="true"></span>`
+        : "";
+    return `<span class="detail-poster blur-up" style="--tint:${tint}">${veil}<img src="${esc(
+      full,
+    )}" alt="" decoding="async" referrerpolicy="no-referrer" /></span>`;
+  }
+  const letter = String(node.title ?? "?").trim().charAt(0).toUpperCase() || "?";
+  return `<span class="detail-poster is-blank" style="--tint:${tint}"><span class="cover-monogram" aria-hidden="true">${esc(
+    letter,
+  )}</span></span>`;
+}
+
+function statusSelect(node) {
+  const current = String(node.meta?.status ?? "").trim();
+  const groups = statusGroupsFor(node);
+  const known = groups.some((group) => group.statuses.includes(current));
+  const empty = known
+    ? ""
+    : `<option value="${esc(current)}" selected>${esc(current || "No status yet")}</option>`;
+  return `<select class="select" id="detail-status" data-detail-field="status">${empty}${groups
+    .map(
+      (group) =>
+        `<optgroup label="${esc(group.label)}">${group.statuses
+          .map(
+            (status) =>
+              `<option value="${esc(status)}"${status === current ? " selected" : ""}>${esc(
+                status,
+              )}</option>`,
+          )
+          .join("")}</optgroup>`,
+    )
+    .join("")}</select>`;
+}
+
+function ratingSelect(node) {
+  // Older and imported titles carry a "9/10" label but no numeric rating, so
+  // read the label before falling back to "Not rated".
+  const fromLabel = Number(/^(\d+(?:\.\d+)?)/.exec(String(node.meta?.ratingLabel ?? "").trim())?.[1] ?? NaN);
+  const score = Number(node.meta?.rating ?? 0) || (Number.isFinite(fromLabel) ? Math.round(fromLabel) : 0);
+  const current = Math.min(10, Math.max(0, score));
+  const options = ['<option value="">Not rated</option>'];
+  for (let score = 1; score <= 10; score += 1) {
+    options.push(`<option value="${score}"${score === current ? " selected" : ""}>${score}/10</option>`);
+  }
+  return `<select class="select" id="detail-rating" data-detail-field="rating">${options.join("")}</select>`;
+}
+
+function chips(values) {
+  return values.length
+    ? `<ul class="detail-cast">${values
+        .map((value) => `<li>${esc(value)}</li>`)
+        .join("")}</ul>`
+    : "";
+}
+
+function listOf(value) {
+  return [value ?? []]
+    .flat()
+    .map((item) => String(item ?? "").trim())
+    .filter(Boolean);
+}
+
+function bodyHtml(node) {
+  const meta = node.meta ?? {};
+  const isBook = String(node.type).toLowerCase() === "book";
+  const kicker = [TYPE_LABEL[node.type] ?? node.type, meta.year, meta.runtime]
+    .filter(Boolean)
+    .join(" · ");
+  const synopsis = String(meta.overview ?? meta.description ?? "").trim();
+  const people = isBook ? listOf(meta.authors ?? meta.author) : listOf(meta.actors);
+  const peopleLabel = isBook ? "Written by" : "Cast";
+  const episodes = isBook ? "" : String(meta.episodes ?? "").trim();
+  const linkCount = backlinksOf(node).length;
+
+  return `<div class="detail-grid">
+      <div class="detail-art">${artHtml(node)}</div>
+      <div class="detail-main">
+        <p class="detail-kicker">${esc(kicker)}</p>
+        <h2 id="media-detail-title">${esc(node.title)}</h2>
+        <div class="detail-fields">
+          <label class="detail-field" for="detail-status">Status</label>
+          ${statusSelect(node)}
+          <label class="detail-field" for="detail-rating">Rating</label>
+          ${ratingSelect(node)}
+        </div>
+        ${synopsis ? `<p class="detail-synopsis">${esc(synopsis)}</p>` : ""}
+        ${episodes ? `<p class="detail-fact"><span>Episodes</span> ${esc(episodes)}</p>` : ""}
+        ${
+          people.length
+            ? `<p class="detail-fact"><span>${peopleLabel}</span></p>${chips(people)}`
+            : ""
+        }
+        <div class="detail-actions">
+          <a class="btn" href="#/node/${esc(node.id)}" data-detail-goto>Open full page</a>
+          ${
+            linkCount
+              ? `<span class="detail-links">${linkCount} linked from</span>`
+              : `<span class="detail-links">Nothing links here yet</span>`
+          }
+        </div>
+        <p class="detail-state" role="status" aria-live="polite"></p>
+      </div>
+    </div>`;
+}
+
+function focusables(sheet) {
+  return Array.from(
+    sheet.querySelectorAll(
+      'a[href], button:not([disabled]), select:not([disabled]), textarea:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    ),
+  ).filter((element) => element.offsetParent !== null);
+}
+
+function onKeydown(event) {
+  if (!openState) return;
+  if (event.key === "Escape") {
+    event.preventDefault();
+    closeDetail();
+    return;
+  }
+  if (event.key !== "Tab") return;
+  const items = focusables(openState.sheet);
+  if (!items.length) return;
+  const first = items[0];
+  const last = items[items.length - 1];
+  if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault();
+    first.focus();
+  }
+}
+
+export function closeDetail() {
+  if (!openState) return;
+  const { layer, trigger } = openState;
+  // Removing the layer outright, not waiting on a transition: a repaint of the
+  // shelf behind it must never be able to strand a dark scrim over the page.
+  layer.remove();
+  document.body.style.overflow = "";
+  document.removeEventListener("keydown", onKeydown);
+  openState = null;
+  if (trigger?.isConnected) trigger.focus({ preventScroll: true });
+}
+
+function writeField(node, field, value) {
+  const meta = { ...(node.meta ?? {}) };
+  if (field === "status") {
+    meta.status = value || meta.status || "";
+  }
+  if (field === "rating") {
+    meta.rating = value ? Number(value) : 0;
+    meta.ratingLabel = value ? `${value}/10` : "";
+  }
+  save({ ...node, meta });
+}
+
+export function openDetail(id, trigger) {
+  const node = all().find((item) => item.id === id);
+  if (!node) return false;
+  closeDetail();
+
+  document.getElementById(layerId)?.remove();
+  const layer = document.createElement("div");
+  layer.className = "sheet-layer detail-layer";
+  layer.id = layerId;
+  layer.innerHTML = `<div class="sheet-backdrop" data-detail-close></div>
+    <div class="sheet detail-sheet" role="dialog" aria-modal="true" aria-labelledby="media-detail-title">
+      <div class="sheet-grab" aria-hidden="true"></div>
+      <div class="sheet-head">
+        <span class="detail-eyebrow">Library</span>
+        <button class="icon-btn" type="button" data-detail-close aria-label="Close details">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+        </button>
+      </div>
+      <div class="detail-body">${bodyHtml(node)}</div>
+    </div>`;
+
+  document.body.appendChild(layer);
+  document.body.style.overflow = "hidden";
+  const sheet = layer.querySelector(".detail-sheet");
+  openState = { layer, sheet, trigger, node };
+
+  layer.addEventListener("click", (event) => {
+    if (event.target.closest("[data-detail-close]")) {
+      closeDetail();
+      return;
+    }
+    if (event.target.closest("[data-detail-goto]")) closeDetail();
+  });
+
+  layer.addEventListener("change", (event) => {
+    const field = event.target.closest("[data-detail-field]");
+    if (!field) return;
+    writeField(node, field.dataset.detailField, field.value);
+    const state = layer.querySelector(".detail-state");
+    if (state) {
+      state.textContent =
+        field.dataset.detailField === "rating" ? "Rating saved" : "Status saved";
+    }
+  });
+
+  document.addEventListener("keydown", onKeydown);
+  sheet.querySelector("[data-detail-close]")?.focus({ preventScroll: true });
+  return true;
+}
+
+export function installMediaDetail() {
+  document.addEventListener("click", (event) => {
+    if (event.defaultPrevented || event.button !== 0) return;
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const link = event.target.closest?.("[data-media-open]");
+    if (!link) return;
+    const id = link.dataset.mediaOpen;
+    if (!id) return;
+    if (openDetail(id, link)) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  });
+
+  // Any navigation away from the shelf tears the sheet down, so a route change
+  // can never leave it (or its scrim) floating over the next view.
+  window.addEventListener("hashchange", () => closeDetail());
+}
