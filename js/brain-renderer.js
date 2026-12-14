@@ -4,17 +4,33 @@
 
 const TAU = Math.PI * 2;
 
+// Resting attitude: ~30 degrees off profile, so the frontal and temporal lobes,
+// the Sylvian fissure, the cerebellum and the brainstem all show on load.
+export const RESTING_YAW = -0.52;
+export const RESTING_PITCH = 0.13;
+
+// The cerebrum is an ellipsoid: length (front-back) > width (left-right) >
+// height, with the crown flatter than the base.
+const HEMI = { x: 0.82, y: 0.54, yLow: 0.72, z: 1 };
+
+const KEY_LIGHT = (() => {
+  const v = [-0.62, 0.55, 0.56];
+  const l = Math.hypot(v[0], v[1], v[2]);
+  return [v[0] / l, v[1] / l, v[2] / l];
+})();
+
 export function brainPalette(root) {
   const el = root || document.documentElement;
   const cs = getComputedStyle(el);
   const read = (name, fallback) => cs.getPropertyValue(name).trim() || fallback;
   return {
-    bg1: read("--brain-bg-1", "#090A0D"),
-    bg2: read("--brain-bg-2", "#0E1015"),
-    gold: read("--brain-gold", "#B6A477"),
-    cyan: read("--brain-cyan", "#5C6B73"),
-    violet: read("--brain-violet", "#7E6C84"),
-    ivory: read("--brain-ivory", "#F0EFE9"),
+    bg1: read("--brain-bg-1", "#05070B"),
+    bg2: read("--brain-bg-2", "#0A0F16"),
+    silver: read("--brain-silver", "#E8EEF5"),
+    cyan: read("--brain-cyan", "#67B7D1"),
+    violet: read("--brain-violet", "#8B7EC8"),
+    ivory: read("--brain-ivory", "#F2F6FA"),
+    glow: read("--brain-glow", "#B9D7E8"),
   };
 }
 
@@ -22,7 +38,7 @@ export function rgb(hex) {
   const raw = String(hex || "").trim().replace("#", "");
   const full = raw.length === 3 ? raw.split("").map((c) => c + c).join("") : raw;
   const n = Number.parseInt(full.slice(0, 6), 16);
-  if (Number.isNaN(n)) return [182, 164, 119];
+  if (Number.isNaN(n)) return [232, 238, 245];
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 }
 
@@ -41,82 +57,211 @@ function mulberry32(seed) {
   };
 }
 
-// Two hemispheres split by the longitudinal fissure, a flattened base, a
-// cerebellum tucked under the occipital lobe and a short brainstem. Radius is
-// perturbed by a slow ripple so the silhouette reads as cortex rather than as
-// a sphere.
+const smooth = (t) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));
+const gauss = (v, mu, sigma) => Math.exp(-((v - mu) ** 2) / (2 * sigma * sigma));
+
+const norm3 = (v) => {
+  const l = Math.hypot(v[0], v[1], v[2]) || 1;
+  return [v[0] / l, v[1] / l, v[2] / l];
+};
+
+const cross3 = (a, b) => [
+  a[1] * b[2] - a[2] * b[1],
+  a[2] * b[0] - a[0] * b[2],
+  a[0] * b[1] - a[1] * b[0],
+];
+
+// The lateral (Sylvian) fissure, as a curve in the side profile: it starts low
+// and forward under the frontal lobe, runs back, then lifts into the parietal
+// lobe. Points are [z (front +), y (up +)].
+const SYLVIAN = (() => {
+  const p0 = [0.66, -0.28];
+  const p1 = [0.22, -0.32];
+  const p2 = [-0.28, 0.02];
+  const pts = [];
+  for (let i = 0; i <= 16; i += 1) {
+    const t = i / 16;
+    const u = 1 - t;
+    pts.push([
+      u * u * p0[0] + 2 * u * t * p1[0] + t * t * p2[0],
+      u * u * p0[1] + 2 * u * t * p1[1] + t * t * p2[1],
+    ]);
+  }
+  return pts;
+})();
+
+// Radius of the cortex in a given direction: a sphere multiplied by the lobes.
+// Frontal pole broad, crown dropping behind the forehead, occipital full,
+// temporal lobe bulging down and out, and the Sylvian fissure cut above it.
+export function cortexRadius(dx, dy, dz) {
+  const [ux, uy, uz] = norm3([dx, dy, dz]);
+  const ax = Math.abs(ux);
+  let r = 1;
+  r += 0.05 * smooth(uz * 1.3) * smooth(1 - Math.abs(uy) * 0.85);
+  r -= 0.11 * smooth((uz - 0.3) / 0.55) * smooth((uy - 0.3) / 0.5);
+  r += 0.035 * smooth((0.1 - uz) / 0.6) * smooth((0.3 - uy) / 0.5);
+  r += 0.19 * gauss(uz, 0.42, 0.24) * gauss(uy, -0.66, 0.17) * smooth((ax - 0.22) / 0.35);
+  let d = 9;
+  for (const [pz, py] of SYLVIAN) {
+    const dist = Math.hypot(uz - pz, uy - py);
+    if (dist < d) d = dist;
+  }
+  r -= 0.16 * (1 - smooth(d / 0.075)) * smooth((ax - 0.3) / 0.32);
+  return r;
+}
+
+function surfacePoint(dx, dy, dz) {
+  const r = cortexRadius(dx, dy, dz);
+  const [, uy] = norm3([dx, dy, dz]);
+  return [
+    dx * r * HEMI.x,
+    dy * r * (uy < 0 ? HEMI.yLow : HEMI.y),
+    dz * r * HEMI.z,
+  ];
+}
+
+// A gyral spline: start on the lateral surface of one hemisphere and walk along
+// the cortex, curving, so the fold lines sit on the surface rather than in it.
+function foldSpline(rand, side) {
+  const lat = 0.3 + rand() * 0.55;
+  const lon = rand() * TAU;
+  let dir = norm3([side * lat, Math.sin(lon) * 0.72, Math.cos(lon) * 0.8]);
+  let tan = cross3(dir, [1, 0, 0]);
+  tan = norm3(tan);
+  if (Math.hypot(tan[0], tan[1], tan[2]) < 0.2) tan = [0, 0, 1];
+  const steps = 10 + Math.floor(rand() * 6);
+  const bend = (rand() - 0.5) * 0.4;
+  const pts = [];
+  for (let i = 0; i < steps; i += 1) {
+    const p = surfacePoint(dir[0], dir[1], dir[2]);
+    pts.push([p[0] * 1.01, p[1] * 1.01, p[2] * 1.01]);
+    // Rotate the tangent a little around the normal, then step along it.
+    const a = 0.1 + bend * 0.12 + 0.03 * Math.sin(i * 0.9 + side);
+    const ca = Math.cos(a);
+    const sa = Math.sin(a);
+    const next = [
+      tan[0] * ca + (dir[1] * tan[2] - dir[2] * tan[1]) * sa,
+      tan[1] * ca + (dir[2] * tan[0] - dir[0] * tan[2]) * sa,
+      tan[2] * ca + (dir[0] * tan[1] - dir[1] * tan[0]) * sa,
+    ];
+    const along = Math.hypot(next[0], next[1], next[2]) || 1;
+    const step = 0.11 / along;
+    dir = norm3([dir[0] + next[0] * step, dir[1] + next[1] * step, dir[2] + next[2] * step]);
+    // keep the spline on its own hemisphere and off the midline
+    if (Math.abs(dir[0]) < 0.14) dir[0] = side * 0.16;
+    tan = norm3(cross3(dir, tan));
+    if (Math.abs(tan[0]) < 0.04 && Math.abs(tan[1]) < 0.04) tan = [0, 0.3, 0.95];
+  }
+  return pts;
+}
+
+// Builds the anatomy once: cortex point cloud, gyral splines, cerebellum folia,
+// brainstem, and the filaments that carry the firing pulses.
 export function buildBrainCloud({ count = 1750, filaments = 300, seed = 11 } = {}) {
   const rand = mulberry32(seed);
   const points = [];
-  const add = (x, y, z, tint) => {
+  const add = (x, y, z, tint, size) => {
     points.push({
       x,
       y,
       z,
       tint,
-      size: 0.55 + rand() * 1.5,
+      size: size ?? 0.55 + rand() * 1.5,
       phase: rand() * TAU,
     });
   };
-  const tintOf = () => (rand() < 0.6 ? "gold" : rand() < 0.55 ? "cyan" : "violet");
+  const tintOf = () => (rand() < 0.58 ? "silver" : rand() < 0.6 ? "cyan" : "violet");
 
   const cblCount = Math.round(count * 0.13);
   const stemCount = Math.round(count * 0.045);
-  const cerebrum = Math.max(0, count - cblCount - stemCount);
+  const ridgeCount = 340;
+  const cerebrum = Math.max(0, count - cblCount - stemCount - ridgeCount);
 
   let guard = 0;
-  while (points.length < cerebrum && guard < cerebrum * 60) {
+  while (points.length < cerebrum && guard < cerebrum * 80) {
     guard += 1;
     const u = rand() * 2 - 1;
     const t = rand() * TAU;
     const s = Math.sqrt(Math.max(0, 1 - u * u));
-    const fill = Math.cbrt(rand());
-    let x = s * Math.cos(t) * fill;
-    let y = u * fill * 0.74;
-    let z = s * Math.sin(t) * fill * 0.9;
-    if (Math.abs(x) < 0.1) continue; // midline fissure
-    if (y < -0.6 && Math.abs(x) < 0.28) continue; // room for the stem
-    if (z < -0.28 && y < -0.34) continue; // cerebellum sits under here
-    const ripple = 1 + 0.035 * Math.sin(6 * Math.atan2(y, z)) * Math.cos(4 * Math.atan2(x, z));
-    add(x * ripple, y * ripple, z * ripple, tintOf());
+    const dx = s * Math.cos(t);
+    const dy = u;
+    const dz = s * Math.sin(t);
+    const r = cortexRadius(dx, dy, dz);
+    // Bias the cloud toward the cortex shell: a mostly hollow mantle reads as
+    // a brain outline, a filled ball reads as a glowing orb.
+    const fill = 0.62 + 0.38 * Math.cbrt(rand());
+    const x = dx * r * fill * HEMI.x;
+    const y = dy * r * fill * (dy < 0 ? HEMI.yLow : HEMI.y);
+    const z = dz * r * fill * HEMI.z;
+    if (Math.abs(x) < 0.1) continue; // longitudinal fissure
+    if (y < -0.34 && Math.abs(x) < 0.22) continue; // room for the stem
+    if (z < -0.16 && y < -0.26) continue; // cerebellum sits under here
+    add(x, y, z, tintOf());
   }
 
-  // Cerebellum: a smaller, denser lobe behind and below the cerebrum.
+  // Gyral splines: 26 per hemisphere, drawn as strokes under the glow.
+  const folds = [];
+  for (let side = -1; side <= 1; side += 2) {
+    for (let i = 0; i < 26; i += 1) {
+      const pts = foldSpline(rand, side);
+      folds.push(pts);
+    }
+  }
+  // Ridge points: a glowing bead along every fold, so the gyri catch light.
+  const ridgeSources = [];
+  for (const fold of folds) {
+    for (let i = 1; i < fold.length - 1; i += 1) ridgeSources.push(fold[i]);
+  }
+  for (let i = 0; i < ridgeCount && ridgeSources.length; i += 1) {
+    const p = ridgeSources[Math.floor(rand() * ridgeSources.length)];
+    add(p[0], p[1], p[2], rand() < 0.72 ? "silver" : "cyan", 0.8 + rand() * 1.1);
+  }
+
+  // Cerebellum: concentric folia bands behind and below the cerebrum, with
+  // transverse striations so the surface reads as folded rather than smooth.
+  const foliaBands = 7;
   for (let i = 0; i < cblCount; i += 1) {
-    let x;
-    let y;
-    let z;
-    do {
-      const u = rand() * 2 - 1;
-      const t = rand() * TAU;
-      const s = Math.sqrt(Math.max(0, 1 - u * u));
-      const fill = Math.cbrt(rand());
-      x = s * Math.cos(t) * fill * 0.52;
-      y = u * fill * 0.24 - 0.58;
-      z = s * Math.sin(t) * fill * 0.36 - 0.5;
-    } while (Math.abs(x) < 0.04 && y > -0.5);
-    add(x, y, z, rand() < 0.5 ? "gold" : "cyan");
+    const band = i % foliaBands;
+    const u = rand() * 2 - 1;
+    const t = rand() * TAU;
+    const s = Math.sqrt(Math.max(0, 1 - u * u));
+    const fill = Math.cbrt(rand());
+    const striate = 1 + 0.05 * Math.cos(14 * t);
+    const x = s * Math.cos(t) * fill * 0.5 * striate;
+    const y = u * fill * 0.2 - 0.72 + band * 0.012;
+    const z = s * Math.sin(t) * fill * 0.3 - 0.62;
+    if (Math.abs(x) < 0.03) continue;
+    add(x, y, z, rand() < 0.45 ? "silver" : "cyan");
   }
 
-  // Brainstem: a short tapering cone below the centre line.
+  // Brainstem: tapered, with a small pons bulge a third of the way down.
   for (let i = 0; i < stemCount; i += 1) {
     const t = rand();
     const angle = rand() * TAU;
-    const radius = 0.12 * (1 - 0.5 * t) * Math.sqrt(rand());
+    const pons = 0.05 * gauss(t, 0.3, 0.16);
+    const radius = (0.13 * (1 - 0.45 * t) + pons) * Math.sqrt(rand());
     add(
       Math.cos(angle) * radius,
-      -0.52 - 0.5 * t,
-      -0.36 + Math.cos(angle) * radius + 0.06 * t,
+      -0.44 - 0.62 * t,
+      -0.3 + Math.sin(angle) * radius * 0.8 + 0.05 * t,
       "violet",
     );
   }
 
   let maxR = 0.0001;
   for (const p of points) maxR = Math.max(maxR, Math.hypot(p.x, p.y, p.z));
+  maxR = Math.max(1, maxR);
   for (const p of points) {
     p.x /= maxR;
     p.y /= maxR;
     p.z /= maxR;
+  }
+  for (const fold of folds) {
+    for (const p of fold) {
+      p[0] /= maxR;
+      p[1] /= maxR;
+      p[2] /= maxR;
+    }
   }
 
   // Filaments: short arcing links between nearby points, with a few crossing
@@ -153,16 +298,39 @@ export function buildBrainCloud({ count = 1750, filaments = 300, seed = 11 } = {
     });
   }
 
-  return { points, links };
+  return {
+    points,
+    links,
+    folds,
+    anatomy: {
+      foliaBands,
+      hemisphereFolds: 26,
+      extent: {
+        x: 2 * Math.max(...points.map((p) => Math.abs(p.x))),
+        y:
+          Math.max(...points.map((p) => p.y)) -
+          Math.min(...points.map((p) => p.y)),
+        z: 2 * Math.max(...points.map((p) => Math.abs(p.z))),
+      },
+      cerebrumY: [
+        Math.min(...points.filter((p) => p.y > -0.55).map((p) => p.y)),
+        Math.max(...points.map((p) => p.y)),
+      ],
+      stemTip: Math.min(...points.filter((p) => p.tint === "violet").map((p) => p.y)),
+      foldPoints: folds.reduce((sum, f) => sum + f.length, 0),
+    },
+  };
 }
 
 export function createBrainRenderer(canvas, options = {}) {
   const ctx = canvas.getContext("2d", { alpha: true });
   const cloud = options.cloud || buildBrainCloud(options.geometry);
+  const folds = Array.isArray(cloud.folds) ? cloud.folds : [];
   const palette = options.palette || brainPalette();
   const reduced =
     typeof window.matchMedia === "function" &&
     window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const small = typeof window.matchMedia === "function" && window.matchMedia("(max-width: 480px)").matches;
 
   const state = {
     w: 0,
@@ -171,9 +339,10 @@ export function createBrainRenderer(canvas, options = {}) {
     cx: 0,
     cy: 0,
     scale: 200,
-    yaw: -0.42,
-    pitch: 0.16,
-    roll: -0.05,
+    baseYaw: RESTING_YAW,
+    yaw: RESTING_YAW,
+    pitch: RESTING_PITCH,
+    roll: -0.04,
     aimX: 0,
     aimY: 0,
     curAimX: 0,
@@ -191,12 +360,33 @@ export function createBrainRenderer(canvas, options = {}) {
     destroyed: false,
   };
 
-  const proj = new Float32Array(cloud.points.length * 3);
+  const n = cloud.points.length;
+  const proj = new Float32Array(n * 3);
+  const light = new Float32Array(n);
+  const rim = new Float32Array(n);
+
+  // Soft per-point glow sprites, one per tint, drawn once.
+  const glow = {};
+  for (const key of ["silver", "cyan", "violet"]) {
+    const size = 32;
+    const c = document.createElement("canvas");
+    c.width = size;
+    c.height = size;
+    const g = c.getContext("2d");
+    const grd = g.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+    grd.addColorStop(0, rgba(palette[key], 1));
+    grd.addColorStop(0.32, rgba(palette[key], 0.52));
+    grd.addColorStop(0.7, rgba(palette[key], 0.12));
+    grd.addColorStop(1, rgba(palette[key], 0));
+    g.fillStyle = grd;
+    g.fillRect(0, 0, size, size);
+    glow[key] = c;
+  }
 
   function resize(w, h) {
     state.w = Math.max(1, Math.round(w));
     state.h = Math.max(1, Math.round(h));
-    state.dpr = Math.min(2, window.devicePixelRatio || 1);
+    state.dpr = Math.min(small ? 1.5 : 2, window.devicePixelRatio || 1);
     canvas.width = Math.round(state.w * state.dpr);
     canvas.height = Math.round(state.h * state.dpr);
   }
@@ -225,23 +415,12 @@ export function createBrainRenderer(canvas, options = {}) {
     state.bloomTarget = Math.max(0, Math.min(1, Number(value) || 0));
   }
 
-  function spawnPulses(n) {
-    for (let i = 0; i < n && cloud.links.length; i += 1) {
+  function spawnPulses(nPulses) {
+    for (let i = 0; i < nPulses && cloud.links.length; i += 1) {
       const link = Math.floor(Math.random() * cloud.links.length);
       state.pulses.push({ link, t: 0, dur: 900 + Math.random() * 1400 });
     }
     if (state.pulses.length > 46) state.pulses.splice(0, state.pulses.length - 46);
-  }
-
-  function projectPoint(p, cy1, sy, cp, sp, cr, sr, scale, cx, cy) {
-    const x1 = p.x * cy1 - p.z * sy;
-    const z1 = p.x * sy + p.z * cy1;
-    const y2 = p.y * cp - z1 * sp;
-    const z2 = p.y * sp + z1 * cp;
-    const x2 = x1 * cr - y2 * sr;
-    const y3 = x1 * sr + y2 * cr;
-    const k = 2.7 / (2.7 - z2);
-    return [cx + x2 * scale * k, cy - y3 * scale * k, k, z2];
   }
 
   function draw(dt) {
@@ -250,11 +429,15 @@ export function createBrainRenderer(canvas, options = {}) {
     ctx.clearRect(0, 0, w, h);
     if (!w || !h) return;
 
-    if (!reduced) state.yaw += 0.000075 * dt;
+    if (!reduced) {
+      // A slow breathing sway keeps the three-quarter angle, so the temporal
+      // lobe and the Sylvian fissure stay in profile instead of drifting away.
+      state.yaw = state.baseYaw + 0.2 * Math.sin(state.time / 11000);
+    }
     state.curAimX += (state.aimX - state.curAimX) * Math.min(1, dt / 220);
     state.curAimY += (state.aimY - state.curAimY) * Math.min(1, dt / 220);
-    const yaw = state.yaw + state.curAimX * 0.42;
-    const pitch = state.pitch + state.curAimY * 0.26;
+    const yaw = state.yaw + state.curAimX * 0.34;
+    const pitch = state.pitch + state.curAimY * 0.22;
     const cy1 = Math.cos(yaw);
     const sy = Math.sin(yaw);
     const cp = Math.cos(pitch);
@@ -268,22 +451,56 @@ export function createBrainRenderer(canvas, options = {}) {
     const breathe = reduced ? 1 : 0.78 + 0.22 * Math.sin(state.time / 1600);
     const hover = state.hover;
 
-    // Faint warm halo behind the cortex.
-    const halo = ctx.createRadialGradient(cx, cy, brainScale * 0.2, cx, cy, brainScale * 1.9);
-    halo.addColorStop(0, rgba(palette.gold, 0.055 * breathe));
-    halo.addColorStop(0.55, rgba(palette.violet, 0.03 * breathe));
-    halo.addColorStop(1, "rgba(0,0,0,0)");
-    ctx.fillStyle = halo;
+    // Rim ring instead of a centred halo: light gathers at the silhouette.
+    const ring = ctx.createRadialGradient(cx, cy, brainScale * 0.5, cx, cy, brainScale * 1.7);
+    ring.addColorStop(0, "rgba(0,0,0,0)");
+    ring.addColorStop(0.38, rgba(palette.silver, 0.028 * breathe));
+    ring.addColorStop(0.58, rgba(palette.cyan, 0.016 * breathe));
+    ring.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = ring;
     ctx.fillRect(0, 0, w, h);
 
-    // Project every point once.
-    for (let i = 0; i < cloud.points.length; i += 1) {
-      const p = projectPoint(
-        cloud.points[i], cy1, sy, cp, sp, cr, sr, brainScale, cx, cy,
-      );
-      proj[i * 3] = p[0];
-      proj[i * 3 + 1] = p[1];
-      proj[i * 3 + 2] = p[3];
+    // Project every point once, and carry its key-light response and fresnel.
+    for (let i = 0; i < n; i += 1) {
+      const p = cloud.points[i];
+      const x1 = p.x * cy1 - p.z * sy;
+      const z1 = p.x * sy + p.z * cy1;
+      const y2 = p.y * cp - z1 * sp;
+      const z2 = p.y * sp + z1 * cp;
+      const x2 = x1 * cr - y2 * sr;
+      const y3 = x1 * sr + y2 * cr;
+      const k = 2.7 / (2.7 - z2);
+      proj[i * 3] = cx + x2 * brainScale * k;
+      proj[i * 3 + 1] = cy - y3 * brainScale * k;
+      proj[i * 3 + 2] = z2;
+      const lam = x2 * KEY_LIGHT[0] + y3 * KEY_LIGHT[1] + z2 * KEY_LIGHT[2];
+      light[i] = lam > 0 ? lam : 0;
+      rim[i] = (1 - Math.min(1, Math.abs(z2) / 0.92)) ** 2;
+    }
+
+    // Gyral splines first, thin and low-opacity, so the folded texture reads
+    // under the glow even before anything is hovered.
+    if (folds.length) {
+      ctx.lineWidth = 0.8;
+      ctx.beginPath();
+      for (const fold of folds) {
+        for (let i = 0; i < fold.length; i += 1) {
+          const p = fold[i];
+          const x1 = p[0] * cy1 - p[2] * sy;
+          const z1 = p[0] * sy + p[2] * cy1;
+          const y2 = p[1] * cp - z1 * sp;
+          const z2 = p[1] * sp + z1 * cp;
+          const x2 = x1 * cr - y2 * sr;
+          const y3 = x1 * sr + y2 * cr;
+          const kk = 2.7 / (2.7 - z2);
+          const px = cx + x2 * brainScale * kk;
+          const py = cy - y3 * brainScale * kk;
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+      }
+      ctx.strokeStyle = rgba(palette.silver, 0.2 * breathe);
+      ctx.stroke();
     }
 
     // Filaments, batched into one path; the ones near the hovered node get a
@@ -296,8 +513,8 @@ export function createBrainRenderer(canvas, options = {}) {
       const ay = proj[link.a * 3 + 1];
       const bx = proj[link.b * 3];
       const by = proj[link.b * 3 + 1];
-      const mx = proj[link.a * 3] * 0.5 + proj[link.b * 3] * 0.5;
-      const my = proj[link.a * 3 + 1] * 0.5 + proj[link.b * 3 + 1] * 0.5;
+      const mx = (ax + bx) * 0.5;
+      const my = (ay + by) * 0.5;
       ctx.moveTo(ax, ay);
       ctx.quadraticCurveTo(mx, my, bx, by);
       if (hover >= 0 && state.targets[hover]) {
@@ -305,7 +522,7 @@ export function createBrainRenderer(canvas, options = {}) {
         if (Math.hypot(mx - t.x, my - t.y) < 150) near.push(i);
       }
     }
-    ctx.strokeStyle = rgba(palette.gold, 0.115 * breathe);
+    ctx.strokeStyle = rgba(palette.cyan, 0.14 * breathe);
     ctx.lineWidth = 0.7;
     ctx.stroke();
 
@@ -320,37 +537,76 @@ export function createBrainRenderer(canvas, options = {}) {
         ctx.moveTo(ax, ay);
         ctx.quadraticCurveTo((ax + bx) / 2, (ay + by) / 2, bx, by);
       }
-      ctx.strokeStyle = rgba(palette.ivory, 0.34);
+      ctx.strokeStyle = rgba(palette.ivory, 0.3);
       ctx.lineWidth = 1;
       ctx.stroke();
     }
 
-    // Point cloud: three depth buckets per tint keeps the fillStyle churn down.
-    const tints = { gold: palette.gold, cyan: palette.cyan, violet: palette.violet };
-    const buckets = [
-      [[], [], []],
-      [[], [], []],
-      [[], [], []],
-    ];
-    const keys = ["gold", "cyan", "violet"];
-    for (let i = 0; i < cloud.points.length; i += 1) {
+    // Point cloud: tint x depth bucket, near points drawn as glow sprites and
+    // far ones as fills, which keeps the per-frame fillStyle churn down.
+    // Buckets of tint x depth x lit, so globalAlpha changes nine times a frame
+    // instead of once per point.
+    const buckets = {};
+    for (const key of ["silver", "cyan", "violet"]) {
+      buckets[key] = [[[], []], [[], []], [[], []]];
+    }
+    for (let i = 0; i < n; i += 1) {
       const p = cloud.points[i];
       const z = proj[i * 3 + 2];
       const stage = z > 0.22 ? 0 : z > -0.28 ? 1 : 2;
-      const ti = keys.indexOf(p.tint);
-      buckets[ti][stage].push(proj[i * 3], proj[i * 3 + 1], p.size);
+      const tint = rim[i] > 0.72 && light[i] > 0.02 ? "silver" : p.tint;
+      const litBucket = light[i] > 0.45 ? 1 : 0;
+      buckets[tint][stage][litBucket].push(proj[i * 3], proj[i * 3 + 1], p.size * (stage === 0 ? 1.2 : 1));
     }
-    const alphas = [0.92, 0.5, 0.24];
-    for (let ti = 0; ti < 3; ti += 1) {
+    const alphas = [0.98, 0.66, 0.34];
+    const spriteStages = [0, 1];
+    for (const key of ["silver", "cyan", "violet"]) {
+      const sprite = glow[key];
       for (let stage = 0; stage < 3; stage += 1) {
-        const arr = buckets[ti][stage];
-        if (!arr.length) continue;
-        ctx.fillStyle = rgba(tints[keys[ti]], alphas[stage] * breathe);
-        for (let k = 0; k < arr.length; k += 3) {
-          const size = arr[k + 2] * (stage === 0 ? 1.25 : 1);
-          ctx.fillRect(arr[k] - size / 2, arr[k + 1] - size / 2, size, size);
+        for (let lit = 0; lit < 2; lit += 1) {
+          const arr = buckets[key][stage][lit];
+          if (!arr.length) continue;
+          const alpha = Math.min(1, alphas[stage] * (0.58 + 0.42 * lit) * breathe);
+          if (spriteStages.includes(stage)) {
+            ctx.globalAlpha = alpha;
+            for (let k = 0; k < arr.length; k += 3) {
+              const size = arr[k + 2] * 5;
+              ctx.drawImage(sprite, arr[k] - size / 2, arr[k + 1] - size / 2, size, size);
+            }
+            ctx.globalAlpha = 1;
+          } else {
+            ctx.fillStyle = rgba(palette[key], alpha);
+            for (let k = 0; k < arr.length; k += 3) {
+              const size = arr[k + 2];
+              ctx.fillRect(arr[k] - size / 2, arr[k + 1] - size / 2, size, size);
+            }
+          }
         }
       }
+    }
+
+    // Moving specular: the key light's spot on the cortex, from a fixed
+    // direction in view space, so it slides as the brain sways.
+    {
+      const lx = KEY_LIGHT[0] * 0.86;
+      const ly = KEY_LIGHT[1] * 0.86;
+      const lz = KEY_LIGHT[2] * 0.86;
+      const x1 = lx * cy1 - lz * sy;
+      const z1 = lx * sy + lz * cy1;
+      const y2 = ly * cp - z1 * sp;
+      const z2 = ly * sp + z1 * cp;
+      const x2 = x1 * cr - y2 * sr;
+      const y3 = x1 * sr + y2 * cr;
+      const k = 2.7 / (2.7 - z2);
+      const sx = cx + x2 * brainScale * k;
+      const syy = cy - y3 * brainScale * k;
+      const rad = brainScale * 0.52;
+      const spec = ctx.createRadialGradient(sx, syy, 0, sx, syy, rad);
+      spec.addColorStop(0, rgba(palette.silver, 0.1 * breathe));
+      spec.addColorStop(0.45, rgba(palette.silver, 0.035 * breathe));
+      spec.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.fillStyle = spec;
+      ctx.fillRect(sx - rad, syy - rad, rad * 2, rad * 2);
     }
 
     // Pulse: a bright seed travelling a filament.
@@ -385,7 +641,7 @@ export function createBrainRenderer(canvas, options = {}) {
         ctx.fill();
         ctx.beginPath();
         ctx.arc(px, py, 4.6, 0, TAU);
-        ctx.fillStyle = rgba(palette.gold, 0.16 * fade);
+        ctx.fillStyle = rgba(palette.cyan, 0.18 * fade);
         ctx.fill();
       }
     }
@@ -404,12 +660,12 @@ export function createBrainRenderer(canvas, options = {}) {
         ctx.beginPath();
         ctx.moveTo(startX, startY);
         for (let s = 1; s <= shown; s += 1) {
-          const t = (s / steps);
+          const t = s / steps;
           const x = (1 - t) * (1 - t) * startX + 2 * (1 - t) * t * midX + t * t * target.x;
           const y = (1 - t) * (1 - t) * startY + 2 * (1 - t) * t * midY + t * t * target.y;
           ctx.lineTo(x, y);
         }
-        ctx.strokeStyle = rgba(lit ? palette.ivory : palette.gold, lit ? 0.6 : 0.24 * bloom + 0.08);
+        ctx.strokeStyle = rgba(lit ? palette.ivory : palette.silver, lit ? 0.6 : 0.24 * bloom + 0.08);
         ctx.lineWidth = lit ? 1.6 : 1;
         ctx.stroke();
 
@@ -420,14 +676,14 @@ export function createBrainRenderer(canvas, options = {}) {
           const py = (1 - t) * (1 - t) * startY + 2 * (1 - t) * t * midY + t * t * target.y;
           ctx.beginPath();
           ctx.arc(px, py, lit ? 2.6 : 1.8, 0, TAU);
-          ctx.fillStyle = rgba(palette.gold, 0.8 * (bloom - 0.55) * 2.2);
+          ctx.fillStyle = rgba(palette.cyan, 0.8 * (bloom - 0.55) * 2.2);
           ctx.fill();
         }
 
         const ringR = 7 + 5 * bloom + (lit ? 4 : 0);
         ctx.beginPath();
         ctx.arc(target.x, target.y, ringR, 0, TAU);
-        ctx.strokeStyle = rgba(lit ? palette.ivory : palette.gold, (lit ? 0.55 : 0.28) * bloom);
+        ctx.strokeStyle = rgba(lit ? palette.ivory : palette.silver, (lit ? 0.55 : 0.28) * bloom);
         ctx.lineWidth = 1;
         ctx.stroke();
       });

@@ -3168,14 +3168,15 @@ a.node-title {
 /* One palette shared with the canvas: js/brain-renderer.js reads these values
    through getComputedStyle, so re-theming happens here only. */
 :root {
-  --brain-bg-1: #090a0d;
-  --brain-bg-2: #0e1015;
-  --brain-gold: #b6a477;
-  --brain-cyan: #5c6b73;
-  --brain-violet: #7e6c84;
-  --brain-ivory: #f0efe9;
-  --brain-surface: rgba(22, 24, 30, 0.75);
-  --brain-line: rgba(182, 164, 119, 0.22);
+  --brain-bg-1: #05070b;
+  --brain-bg-2: #0a0f16;
+  --brain-silver: #e8eef5;
+  --brain-cyan: #67b7d1;
+  --brain-violet: #8b7ec8;
+  --brain-ivory: #eef4fa;
+  --brain-glow: #b9d7e8;
+  --brain-surface: rgba(16, 21, 29, 0.78);
+  --brain-line: rgba(232, 238, 245, 0.18);
   --brain-serif: "Newsreader", Georgia, "Times New Roman", serif;
 }
 
@@ -3204,7 +3205,7 @@ body.on-brain .view {
   color: var(--brain-ivory);
   font-family: var(--font-sans);
   background:
-    radial-gradient(120% 90% at 50% 28%, var(--brain-bg-2) 0%, var(--brain-bg-1) 58%, #050608 100%);
+    radial-gradient(120% 90% at 50% 28%, var(--brain-bg-2) 0%, var(--brain-bg-1) 58%, #04060a 100%);
 }
 
 .brain-stage {
@@ -3232,6 +3233,7 @@ body.on-brain .view {
   top: 0;
   left: 0;
   width: var(--brain-card-w, 218px);
+  min-height: var(--brain-card-h, 0px);
   display: grid;
   grid-template-columns: 34px minmax(0, 1fr);
   align-items: center;
@@ -3269,11 +3271,11 @@ body.on-brain .view {
 .brain-node.is-lit {
   background: rgba(30, 32, 40, 0.92);
   border-color: rgba(240, 239, 233, 0.26);
-  box-shadow: var(--shadow-2), 0 0 0 1px rgba(182, 164, 119, 0.18);
+  box-shadow: var(--shadow-2), 0 0 0 1px rgba(232, 238, 245, 0.18);
 }
 
 .brain-node:focus-visible {
-  outline: 2px solid var(--brain-gold);
+  outline: 2px solid var(--brain-silver);
   outline-offset: 3px;
 }
 
@@ -3286,7 +3288,7 @@ body.on-brain .view {
 }
 
 .brain-node.is-lit .brain-node-orbit {
-  border-color: rgba(182, 164, 119, 0.35);
+  border-color: rgba(232, 238, 245, 0.35);
 }
 
 .brain-node-icon {
@@ -3295,9 +3297,9 @@ body.on-brain .view {
   width: 34px;
   height: 34px;
   border-radius: 50%;
-  border: 1px solid rgba(182, 164, 119, 0.28);
-  background: rgba(182, 164, 119, 0.07);
-  color: var(--brain-gold);
+  border: 1px solid rgba(232, 238, 245, 0.28);
+  background: rgba(232, 238, 245, 0.07);
+  color: var(--brain-silver);
 }
 
 .brain-node-icon svg {
@@ -3315,7 +3317,7 @@ body.on-brain .view {
   font-family: var(--font-mono);
   font-size: 9px;
   letter-spacing: 0.22em;
-  color: rgba(182, 164, 119, 0.72);
+  color: rgba(232, 238, 245, 0.72);
 }
 
 .brain-node-title {
@@ -3341,7 +3343,7 @@ body.on-brain .view {
   font-family: var(--font-mono);
   font-size: 10px;
   letter-spacing: 0.08em;
-  color: var(--brain-gold);
+  color: var(--brain-silver);
   opacity: 0.85;
   transition: color 160ms var(--ease);
 }
@@ -3391,7 +3393,7 @@ body.on-brain .view {
 }
 
 .brain-brand:focus-visible {
-  outline: 2px solid var(--brain-gold);
+  outline: 2px solid var(--brain-silver);
   outline-offset: 3px;
 }
 
@@ -3400,7 +3402,7 @@ body.on-brain .view {
   place-items: center;
   width: 26px;
   height: 26px;
-  color: var(--brain-gold);
+  color: var(--brain-silver);
 }
 
 .brain-mark svg {
@@ -3451,7 +3453,7 @@ body.on-brain .view {
 .brain-add:focus-visible,
 .brain-sound:focus-visible,
 .brain-index:focus-visible {
-  border-color: rgba(182, 164, 119, 0.5);
+  border-color: rgba(232, 238, 245, 0.5);
   color: var(--brain-ivory);
   background: rgba(30, 32, 40, 0.9);
 }
@@ -3471,7 +3473,7 @@ body.on-brain .view {
 }
 
 .brain-add {
-  border-color: rgba(182, 164, 119, 0.4);
+  border-color: rgba(232, 238, 245, 0.4);
   color: var(--brain-ivory);
 }
 
@@ -3510,7 +3512,7 @@ body.on-brain .view {
 }
 
 .brain-hint:focus-visible {
-  outline: 2px solid var(--brain-gold);
+  outline: 2px solid var(--brain-silver);
   outline-offset: 4px;
 }
 

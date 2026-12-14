@@ -100,6 +100,14 @@
       boot();
       subscribe(() => window.dispatchEvent(new Event("sb:redraw")));
 
+      const { buildBrainCloud } = await import("./js/brain-renderer.js");
+      const cloudProbe = buildBrainCloud();
+      const anatomy = `folds=${cloudProbe.folds.length} x=${cloudProbe.anatomy.extent.x.toFixed(2)} y=${
+        cloudProbe.anatomy.extent.y.toFixed(2)
+      } z=${cloudProbe.anatomy.extent.z.toFixed(2)} stem=${cloudProbe.anatomy.stemTip.toFixed(2)} folia=${
+        cloudProbe.anatomy.foliaBands
+      }`;
+
       const view = document.getElementById("view");
       const draw = () => {
         const route = parseRoute();
@@ -152,7 +160,25 @@
               .filter(Boolean)
               .join(",")
           : "-";
-        probeStatus.textContent = `BRAIN state=${brain?.dataset.state ?? "-"} nodes=${cards.length} overlaps=${overlaps} clipped=${clipped} overflow=${overflow} canvas=${w > 0 ? "on" : "off"} first=${
+        // Measure the canvas once per state: a 1.2 MP getImageData every 500 ms
+        // would tax the very frame rate this banner reports.
+        if (silState !== brain?.dataset.state || silText === "wait" || silText.startsWith("empty")) {
+          silText = silhouette();
+          if (!silText.startsWith("empty")) silState = brain?.dataset.state ?? null;
+        }
+        const sil = silText;
+        if (lastBox && brain?.dataset.state === "idle" && !(idleGap > 0)) {
+          idleGap = Math.round(
+            Math.min(
+              ...rects.map((r) =>
+                Math.max(lastBox.left - r.right, r.left - lastBox.right, lastBox.top - r.bottom, r.top - lastBox.bottom),
+              ),
+            ),
+          );
+        }
+        probeStatus.textContent = `BRAIN state=${brain?.dataset.state ?? "-"} nodes=${cards.length} overlaps=${overlaps} clipped=${clipped} overflow=${overflow} canvas=${w > 0 ? "on" : "off"} cbuf=${
+          document.querySelector("[data-brain-canvas]")?.width ?? 0
+        }x${document.querySelector("[data-brain-canvas]")?.height ?? 0} win=${window.innerWidth}x${window.innerHeight} sil=${sil} gap=${idleGap} sep=${idleGap > 0 ? "ok" : "tight"} perf=${fps ? (fps >= 45 ? `ok(${fps})` : `slow(${fps})`) : "wait"} first=${
           cards[0]?.dataset.brainNode ?? "-"
         } count0=${cards[0]?.querySelector(".brain-node-count")?.textContent ?? "-"} top=${
           document.querySelector("[data-brain-search]")?.textContent.replace(/\s+/g, " ").trim() ?? "-"
@@ -160,8 +186,75 @@
           document.querySelector(".chip.is-active")?.textContent.replace(/\s+/g, "").trim() ?? "-"
         } results=${document.getElementById("result-count")?.textContent ?? "-"} hint=${
           hintBox ? `${Math.round(hintBox.top)}-${Math.round(hintBox.bottom)}h${Math.round(hintBox.height)}` : "-"
-        } bits=${hintBits}`;
+        } bits=${hintBits} anatomy=${anatomy}`;
       };
+
+      // The canvas silhouette, measured from its own pixels: a brain drawn in
+      // profile is wider than it is tall, and fills a real area of the canvas.
+      let lastBox = null;
+      let idleGap = "-";
+      let silText = "wait";
+      let silState = null;
+      const silhouette = () => {
+        const c = document.querySelector("[data-brain-canvas]");
+        if (!c) return "none";
+        const g = c.getContext("2d");
+        let minX = 1e9;
+        let maxX = -1;
+        let minY = 1e9;
+        let maxY = -1;
+        let lit = 0;
+        let hot = 0;
+        let lum = 0;
+        let seen = 0;
+        try {
+          const data = g.getImageData(0, 0, c.width, c.height).data;
+          const step = 4;
+          for (let y = 0; y < c.height; y += step) {
+            for (let x = 0; x < c.width; x += step) {
+              const i = (y * c.width + x) * 4;
+              // What the eye gets on a near-black page: colour times alpha.
+              const vis = ((data[i] + data[i + 1] + data[i + 2]) * data[i + 3]) / 255;
+              lum += vis;
+              seen += 1;
+              if (vis > 90) hot += 1;
+              if (vis > 58) {
+                lit += 1;
+                if (x < minX) minX = x;
+                if (x > maxX) maxX = x;
+                if (y < minY) minY = y;
+                if (y > maxY) maxY = y;
+              }
+            }
+          }
+        } catch (err) {
+          return "blocked";
+        }
+        if (lit < 60) return `empty px=${lit} hot=${hot} lum=${Math.round(lum / Math.max(1, seen))}`;
+        const bw = maxX - minX;
+        const bh = maxY - minY;
+        const ratio = bh / Math.max(1, bw);
+        const fits = minX > 0 && minY > 0 && maxX < c.width - 1 && maxY < c.height - 1;
+        const ok = ratio > 0.55 && ratio < 1.02 && fits && lit > 800 && hot > 400;
+        const meanLum = Math.round(lum / Math.max(1, seen));
+        const k = c.width / Math.max(1, c.clientWidth || c.width);
+        lastBox = { left: minX / k, top: minY / k, right: maxX / k, bottom: maxY / k };
+        return `${ok ? "ok" : "odd"} ${Math.round(bw)}x${Math.round(bh)} r=${ratio.toFixed(2)} px=${lit} hot=${hot} lum=${meanLum} box=${minX},${minY},${maxX},${maxY}/${c.width}x${c.height}`;
+      };
+
+      let fps = 0;
+      let frames = 0;
+      let mark = performance.now();
+      const tickFps = (now) => {
+        frames += 1;
+        if (now - mark >= 1000) {
+          fps = Math.round((frames * 1000) / (now - mark));
+          frames = 0;
+          mark = now;
+        }
+        requestAnimationFrame(tickFps);
+      };
+      requestAnimationFrame(tickFps);
 
       let scheduled = 0;
       const schedule = () => {

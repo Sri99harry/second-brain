@@ -8,8 +8,6 @@ import { esc } from "../util.js";
 import { brainPalette, createBrainRenderer } from "../brain-renderer.js";
 import { bloomSound, clickSound, hoverSound, isMuted, toggleMute } from "../audio.js";
 
-const TAU = Math.PI * 2;
-
 const ICONS = {
   cinema:
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="5.5" width="19" height="13" rx="2"/><path d="M7.5 5.5v13M16.5 5.5v13M2.5 12h19"/></svg>',
@@ -99,16 +97,42 @@ const DESTINATIONS = [
     title: "My Book",
     kicker: "Creative workspace",
     href: "#/search?query=My%20Book",
-    unit: ["node", "nodes"],
-    count: () => all().length,
+    unit: ["chapter", "chapters"],
+    zero: "Manuscript · Chapters",
+    count: () => myBookCount(),
   },
 ];
 
 const fmt = (n) => Number(n || 0).toLocaleString("en-US");
 
+// "My Book" counts the manuscript itself: pages that link to the My Book hub,
+// pages the hub links to, and anything filed under the tag.
+function myBookCount() {
+  const nodes = all();
+  const key = (v) => String(v || "").trim().toLowerCase();
+  const hub = nodes.find((n) => /^my book\b/.test(key(n.title)));
+  const found = new Set();
+  if (hub) {
+    const title = key(hub.title);
+    const linked = new Set((hub.links || []).map(key));
+    for (const n of nodes) {
+      if (n.id === hub.id) continue;
+      const body = key(n.content);
+      if ((n.links || []).some((l) => key(l) === title) || body.includes(`[[${title}]]`)) found.add(n.id);
+      if (linked.has(key(n.title))) found.add(n.id);
+    }
+  }
+  for (const n of nodes) {
+    const tags = (n.tags || []).map(key);
+    if (/my book/.test(key(n.title)) || tags.includes("my book")) found.add(n.id);
+  }
+  return found.size;
+}
+
 function countLabel(item) {
   const byType = stats().byType;
   const n = item.count(byType);
+  if (n === 0 && item.zero) return item.zero;
   return `${fmt(n)} ${item.unit[n === 1 ? 0 : 1]}`;
 }
 
@@ -146,7 +170,7 @@ function computeLayout(w, h) {
     const areaBottom = h - pad;
     const rows = 4;
     const cardW = (w - pad * 2 - gap) / 2;
-    const cardH = Math.max(56, Math.min(84, (areaBottom - areaTop - gap * (rows - 1)) / rows));
+    const cardH = Math.max(50, Math.min(84, (areaBottom - areaTop - gap * (rows - 1)) / rows));
     const targets = DESTINATIONS.map((_, i) => {
       const col = i % 2;
       const row = Math.floor(i / 2);
@@ -161,17 +185,26 @@ function computeLayout(w, h) {
   const barH = 72;
   const cx = w / 2;
   const cy = h * 0.53;
-  const rx = Math.min(w * 0.34, 500);
-  const ry = Math.min(h * 0.34, 300);
-  const cardW = 218;
+  const gap = 24;
+  const cardW = Math.max(150, Math.min(218, w / 2 - pad - gap - 20));
+  // The brain's projected radius: the cloud is normalised to 1, plus perspective.
+  const scale = Math.min(h * 0.3, (w / 2 - pad - gap - cardW) / 1.12);
+  const brainR = scale * 1.12;
+  const inner = cx - brainR - gap;
   const targets = DESTINATIONS.map((_, i) => {
-    const angle = -Math.PI / 2 + (i * TAU) / DESTINATIONS.length;
+    const left = i < 4;
+    const row = i % 4;
+    const bandTop = barH + 34;
+    const bandBottom = h - 44;
+    const y = bandTop + ((row + 0.5) * (bandBottom - bandTop)) / 4;
     return {
-      x: Math.max(pad + cardW / 2, Math.min(w - pad - cardW / 2, cx + Math.cos(angle) * rx)),
-      y: Math.max(barH + 46, Math.min(h - 46, cy + Math.sin(angle) * ry)),
+      x: left
+        ? Math.max(pad + cardW / 2, inner - cardW / 2)
+        : Math.min(w - pad - cardW / 2, cx * 2 - inner + cardW / 2),
+      y: Math.max(barH + 28, Math.min(h - 32, y)),
     };
   });
-  return { narrow, pad, cx, cy, scale: Math.min(h * 0.32, w * 0.2), targets, cardW, cardH: 0, barH };
+  return { narrow, pad, cx, cy, scale, targets, cardW, cardH: 0, barH };
 }
 
 export function renderBrain(view, route) {
