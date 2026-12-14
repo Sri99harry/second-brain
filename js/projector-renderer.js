@@ -1,353 +1,372 @@
-// Canvas projector for the Cinema portal: a 16mm machine drawn in projected
-// 3D, lit by its own beam. Same contract as the brain renderer — create,
-// ignite, extinguish, destroy — and every colour read from the CSS custom
-// properties so the canvas and the UI re-theme together.
+// The Cinema portal's projector: a compact, shaded 35mm machine drawn on a
+// bounded canvas (340 × 300 CSS px, never full-screen). Dark-steel body, ice
+// highlights, twin perforated reels and a dark film strip between them; the
+// ignition lights the lens and casts a soft cone to the right. Colours read
+// from the CSS custom properties so canvas and UI re-theme together.
 
 const TAU = Math.PI * 2;
 
+// Fixed stage size the drawing assumes; the canvas is exactly this big.
+export const STAGE_W = 340;
+export const STAGE_H = 300;
+
 export function projectorPalette(root = typeof document !== "undefined" ? document.documentElement : null) {
   if (!root || typeof getComputedStyle !== "function") {
-    return { bg1: "#05070b", silver: "#e8eef5", cyan: "#67b7d1", violet: "#8b7ec8", ivory: "#f5f1e6" };
+    return {
+      bg1: "#05070b",
+      steel: "#141A24",
+      steelLight: "#263244",
+      silver: "#8FA4BE",
+      ivory: "#E8EEF5",
+      cyan: "#67b7d1",
+      violet: "#8b7ec8",
+    };
   }
   const css = getComputedStyle(root);
   const read = (name, fallback) => (css.getPropertyValue(name) || "").trim() || fallback;
   return {
     bg1: read("--brain-bg-1", "#05070b"),
-    silver: read("--brain-silver", "#e8eef5"),
+    steel: read("--portal-steel", "#141A24"),
+    steelLight: read("--portal-steel-light", "#263244"),
+    silver: read("--portal-silver", "#8FA4BE"),
+    ivory: read("--brain-ivory", "#E8EEF5"),
     cyan: read("--brain-cyan", "#67b7d1"),
     violet: read("--brain-violet", "#8b7ec8"),
-    ivory: read("--brain-ivory", "#f5f1e6"),
   };
-}
-
-// A point rotated by yaw (Y), pitch (X) and roll (Z), then pushed away from the
-// camera by perspective. Focal length keeps the maths cheap: one divide.
-function project(p, yaw, pitch, roll, scale, cx, cy) {
-  let x = p.x;
-  let y = p.y;
-  let z = p.z;
-  let c = Math.cos(yaw);
-  let s = Math.sin(yaw);
-  const x1 = x * c - z * s;
-  const z1 = x * s + z * c;
-  c = Math.cos(pitch);
-  s = Math.sin(pitch);
-  const y1 = y * c - z1 * s;
-  const z2 = y * s + z1 * c;
-  c = Math.cos(roll);
-  s = Math.sin(roll);
-  const x2 = x1 * c - y1 * s;
-  const y2 = x1 * s + y1 * c;
-  const d = 4.2;
-  const f = d / (d + z2);
-  return { x: cx + x2 * f * scale, y: cy + y2 * f * scale, f };
-}
-
-// A lathe/plate part: drawn as a set of arcs and lines in local space, then
-// mapped through the projection each frame. Every part carries its own stroke
-// weight in local units.
-function circle3(cx, cy, cz, r, segments = 40, axis = "z") {
-  const pts = [];
-  for (let i = 0; i <= segments; i += 1) {
-    const a = (i / segments) * TAU;
-    if (axis === "z") pts.push({ x: cx + r * Math.cos(a), y: cy + r * Math.sin(a), z: cz });
-    else if (axis === "y") pts.push({ x: cx + r * Math.cos(a), y: cy, z: cz + r * Math.sin(a) });
-    else pts.push({ x: cx, y: cy + r * Math.cos(a), z: cz + r * Math.sin(a) });
-  }
-  return pts;
-}
-
-function dot3(x, y, z) {
-  return { x, y, z };
-}
-
-// The whole machine in local units; the stage scales it to fit.
-export function buildProjectorGeometry() {
-  const parts = [];
-  // Plinth: a flat slab the machine stands on.
-  parts.push({
-    kind: "poly",
-    weight: 2,
-    tone: "silver",
-    pts: [
-      dot3(-1.5, 0.62, -0.7), dot3(1.5, 0.62, -0.7), dot3(1.5, 0.62, 0.7), dot3(-1.5, 0.62, 0.7),
-      dot3(-1.5, 0.62, -0.7),
-    ],
-  });
-  // Body: a box between the reels and the lens.
-  for (const z of [-0.55, 0.55]) {
-    parts.push({
-      kind: "poly",
-      weight: 1.6,
-      tone: "silver",
-      pts: [dot3(-0.55, -0.1, z), dot3(0.6, -0.1, z), dot3(0.6, 0.5, z), dot3(-0.55, 0.5, z), dot3(-0.55, -0.1, z)],
-    });
-  }
-  for (const x of [-0.55, 0.6]) {
-    parts.push({
-      kind: "poly",
-      weight: 1.2,
-      tone: "silver",
-      pts: [dot3(x, -0.1, -0.55), dot3(x, -0.1, 0.55), dot3(x, 0.5, 0.55), dot3(x, 0.5, -0.55), dot3(x, -0.1, -0.55)],
-    });
-  }
-  // Twin perforated reels, spoke rings so the perforation reads as structure.
-  for (const [x, r] of [[-1.0, 0.78], [0.95, 0.6]]) {
-    for (const ring of [r, r * 0.62, r * 0.3]) {
-      parts.push({ kind: "poly", weight: ring === r ? 1.8 : 1, tone: "silver", pts: circle3(x, -0.42, 0, ring, 44) });
-    }
-    for (let i = 0; i < 6; i += 1) {
-      const a = (i / 6) * TAU;
-      parts.push({
-        kind: "poly",
-        weight: 0.9,
-        tone: "silver",
-        pts: [dot3(x, -0.42, 0), dot3(x + Math.cos(a) * 0.16, -0.42 + Math.sin(a) * 0.16, 0)],
-      });
-      // perforations: small dots on the rim
-      const b = a + TAU / 12;
-      parts.push({ kind: "dot", tone: "silver", p: dot3(x + Math.cos(b) * (r * 0.86), -0.42 + Math.sin(b) * (r * 0.86), 0), r: 0.028 });
-      parts.push({ kind: "dot", tone: "silver", p: dot3(x + Math.cos(b + TAU / 6) * (r * 0.86), -0.42 + Math.sin(b + TAU / 6) * (r * 0.86), 0), r: 0.028 });
-    }
-  }
-  // Lens barrel pointing at the viewer-right; three rings and the glass.
-  for (const [x0, x1, r] of [[0.6, 1.15, 0.24], [1.15, 1.45, 0.2], [1.45, 1.62, 0.16]]) {
-    for (const xx of [x0, x1]) parts.push({ kind: "poly", weight: 1.2, tone: "silver", pts: circle3(xx, 0.2, 0, r, 30, "y") });
-  }
-  parts.push({ kind: "poly", weight: 1.4, tone: "cyan", pts: circle3(1.63, 0.2, 0, 0.13, 30, "y") });
-  parts.push({ kind: "dot", tone: "cyan", p: dot3(1.66, 0.2, 0), r: 0.09 });
-  // Sprocket wheels under the body carrying the film path.
-  for (const x of [-0.35, 0.25]) {
-    parts.push({ kind: "poly", weight: 1, tone: "silver", pts: circle3(x, 0.56, 0, 0.13, 20) });
-  }
-  // Film path: reel to sprockets to lens gate.
-  parts.push({
-    kind: "poly",
-    weight: 1.1,
-    tone: "violet",
-    pts: [dot3(-1.0, 0.36, 0), dot3(-0.6, 0.56, 0), dot3(-0.35, 0.42, 0), dot3(0.25, 0.7, 0), dot3(0.6, 0.44, 0), dot3(0.9, 0.24, 0)],
-  });
-  // Feet.
-  for (const x of [-1.1, 1.1]) {
-    parts.push({ kind: "poly", weight: 1.6, tone: "silver", pts: [dot3(x, 0.62, 0), dot3(x * 0.7, 0.5, 0)] });
-  }
-  return { parts };
 }
 
 export function createProjector(canvas, options = {}) {
   const ctx = canvas.getContext("2d", { alpha: true });
   const palette = options.palette || projectorPalette();
-  const geometry = options.geometry || buildProjectorGeometry();
   const reduced =
     typeof window.matchMedia === "function" &&
     window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   const state = {
-    w: 0,
-    h: 0,
+    w: STAGE_W,
+    h: STAGE_H,
     dpr: 1,
-    cx: 0,
-    cy: 0,
-    scale: 90,
-    yaw: -0.42,
-    pitch: 0.16,
-    roll: 0,
-    yawTarget: -0.42,
-    pitchTarget: 0.16,
     lit: 0,
     litTarget: 0,
     reelAngle: 0,
     running: false,
     raf: 0,
     destroyed: false,
-    motes: [],
-    pointerX: 0,
-    pointerY: 0,
     t: 0,
-  };
-
-  // Drifting dust in the beam, seeded once so nothing pops in and out.
-  function seedMotes() {
-    state.motes = Array.from({ length: reduced ? 0 : 46 }, () => ({
-      x: Math.random(),
+    motes: Array.from({ length: reduced ? 0 : 26 }, () => ({
+      t: Math.random(),
       y: Math.random(),
-      z: 0.3 + Math.random() * 0.7,
-      speed: 0.02 + Math.random() * 0.06,
+      speed: 0.015 + Math.random() * 0.05,
+      sway: 0.4 + Math.random() * 0.6,
       phase: Math.random() * TAU,
-    }));
-  }
-  seedMotes();
+      r: 0.6 + Math.random() * 1.1,
+    })),
+  };
 
   function resize() {
     if (state.destroyed) return;
-    const rect = canvas.getBoundingClientRect();
     state.dpr = Math.min(window.devicePixelRatio || 1, 2);
-    state.w = Math.max(rect.width, 10);
-    state.h = Math.max(rect.height, 10);
-    canvas.width = Math.round(state.w * state.dpr);
-    canvas.height = Math.round(state.h * state.dpr);
-    state.cx = state.w / 2;
-    state.cy = state.h * 0.46;
-    state.scale = Math.min(state.w / 3.6, state.h / 2.1);
+    canvas.width = Math.round(STAGE_W * state.dpr);
+    canvas.height = Math.round(STAGE_H * state.dpr);
   }
 
-  function tone(name, alpha) {
-    return palette[name] || palette.silver;
-  }
+  // ── drawing helpers ──────────────────────────────────────────────────────
+  const hexA = (hex, a) => {
+    const v = hex.replace("#", "");
+    const n = parseInt(v.length === 3 ? v.split("").map((c) => c + c).join("") : v, 16);
+    return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${a})`;
+  };
 
-  function strokePoly(pts, weight, toneName, alpha) {
+  function roundRect(x, y, w, h, r) {
     ctx.beginPath();
-    let started = false;
-    for (const p of pts) {
-      const q = project(p, state.yaw, state.pitch, state.roll, state.scale, state.cx, state.cy);
-      if (!started) {
-        ctx.moveTo(q.x, q.y);
-        started = true;
-      } else ctx.lineTo(q.x, q.y);
-    }
-    ctx.strokeStyle = tone(toneName);
-    ctx.globalAlpha = alpha;
-    ctx.lineWidth = Math.max(weight * (state.scale / 90), 0.6);
-    ctx.stroke();
-    ctx.globalAlpha = 1;
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
   }
 
-  function drawDot(p, r, toneName, alpha) {
-    const q = project(p, state.yaw, state.pitch, state.roll, state.scale, state.cx, state.cy);
-    ctx.beginPath();
-    ctx.arc(q.x, q.y, Math.max(r * q.f * (state.scale / 90), 0.8), 0, TAU);
-    ctx.fillStyle = tone(toneName);
-    ctx.globalAlpha = alpha;
+  function metalFill(x, y, w, h, r, vertical = false) {
+    const g = ctx.createLinearGradient(x, y, vertical ? x : x + w, vertical ? y + h : y);
+    g.addColorStop(0, palette.steelLight);
+    g.addColorStop(0.45, palette.steel);
+    g.addColorStop(0.55, palette.steel);
+    g.addColorStop(1, palette.steelLight);
+    roundRect(x, y, w, h, r);
+    ctx.fillStyle = g;
     ctx.fill();
-    ctx.globalAlpha = 1;
+    ctx.strokeStyle = hexA(palette.silver, 0.35);
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  }
+
+  // One reel: rim, hub and circular cutouts, rotating around its own centre.
+  function drawReel(cx, cy, r, angle) {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(angle);
+    // rim
+    const rim = ctx.createLinearGradient(-r, -r, r, r);
+    rim.addColorStop(0, palette.silver);
+    rim.addColorStop(0.5, palette.steelLight);
+    rim.addColorStop(1, palette.steel);
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, TAU);
+    ctx.fillStyle = rim;
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(0, 0, r - 3, 0, TAU);
+    ctx.strokeStyle = hexA(palette.ivory, 0.25);
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    // film band between rim and hub
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.62, 0, TAU);
+    ctx.fillStyle = hexA(palette.bg1, 0.85);
+    ctx.fill();
+    // three arc windows (the circular cutouts)
+    ctx.fillStyle = hexA(palette.bg1, 0.92);
+    for (let i = 0; i < 3; i += 1) {
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.78, (i / 3) * TAU + 0.28, (i / 3) * TAU + TAU / 3 - 0.28);
+      ctx.arc(0, 0, r * 0.66, ((i / 3) * TAU + TAU / 3 - 0.28), (i / 3) * TAU + 0.28, true);
+      ctx.closePath();
+      ctx.fill();
+    }
+    // hub
+    const hub = ctx.createLinearGradient(-r * 0.3, -r * 0.3, r * 0.3, r * 0.3);
+    hub.addColorStop(0, palette.silver);
+    hub.addColorStop(1, palette.steelLight);
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.28, 0, TAU);
+    ctx.fillStyle = hub;
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.09, 0, TAU);
+    ctx.fillStyle = hexA(palette.ivory, 0.8);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Perforations along the film strip.
+  function drawFilmStrip(points, halfWidth) {
+    const path = new Path2D();
+    path.moveTo(points[0][0], points[0][1]);
+    for (const [x, y] of points.slice(1)) path.lineTo(x, y);
+    // dark strip
+    ctx.save();
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.strokeStyle = hexA(palette.bg1, 0.95);
+    ctx.lineWidth = halfWidth * 2;
+    ctx.stroke(path);
+    ctx.strokeStyle = hexA(palette.silver, 0.4);
+    ctx.lineWidth = 1;
+    ctx.stroke(path);
+    // perforation dots along the top and bottom edges
+    let length = 0;
+    for (let i = 1; i < points.length; i += 1) {
+      const [x0, y0] = points[i - 1];
+      const [x1, y1] = points[i];
+      length += Math.hypot(x1 - x0, y1 - y0);
+    }
+    ctx.fillStyle = hexA(palette.silver, 0.75);
+    let walked = 6;
+    for (let i = 1; i < points.length; i += 1) {
+      const [x0, y0] = points[i - 1];
+      const [x1, y1] = points[i];
+      const seg = Math.hypot(x1 - x0, y1 - y0);
+      const ux = (x1 - x0) / seg;
+      const uy = (y1 - y0) / seg;
+      while (walked <= seg) {
+        const px = x0 + ux * walked;
+        const py = y0 + uy * walked;
+        for (const side of [-1, 1]) {
+          ctx.beginPath();
+          ctx.arc(px - uy * side * (halfWidth - 2.4), py + ux * side * (halfWidth - 2.4), 1.1, 0, TAU);
+          ctx.fill();
+        }
+        walked += 8;
+      }
+      walked -= seg;
+    }
+    ctx.restore();
   }
 
   function drawFrame() {
     ctx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
-    ctx.clearRect(0, 0, state.w, state.h);
+    ctx.clearRect(0, 0, STAGE_W, STAGE_H);
     const lit = state.lit;
     const breathe = 0.5 + 0.5 * Math.sin(state.t * 0.8);
 
-    // Volumetric cone from the lens when lit.
+    // Geometry (stage 340 × 300): reels top-left, body below, lens to the right.
+    const REEL_A = { x: 96, y: 86, r: 62 };
+    const REEL_B = { x: 214, y: 66, r: 46 };
+    const BODY = { x: 34, y: 138, w: 190, h: 92 };
+    const LENS = { x: BODY.x + BODY.w, y: BODY.y + 34, w: 96, h: 30 };
+
+    // ── volumetric beam (behind the machine, to the right) ──
     if (lit > 0.01) {
-      const origin = project(dot3(1.63, 0.2, 0), state.yaw, state.pitch, state.roll, state.scale, state.cx, state.cy);
-      const spread = state.scale * 1.9 * lit;
-      const grad = ctx.createRadialGradient(origin.x, origin.y, 2, origin.x, origin.y, spread);
-      grad.addColorStop(0, tone("ivory"));
-      grad.addColorStop(0.25, tone("cyan"));
-      grad.addColorStop(1, "rgba(0,0,0,0)");
+      const bx = LENS.x + LENS.w - 6;
+      const by = LENS.y + LENS.h / 2;
+      const reach = 460 * lit;
+      const halfAngle = 0.24;
+      const spreadY = reach * halfAngle;
+      const g = ctx.createLinearGradient(bx, by, bx + reach, by);
+      g.addColorStop(0, hexA(palette.ivory, 0.5 * lit));
+      g.addColorStop(0.35, hexA(palette.cyan, 0.22 * lit));
+      g.addColorStop(1, hexA(palette.cyan, 0));
       ctx.save();
-      ctx.globalAlpha = 0.16 + 0.08 * breathe;
       ctx.beginPath();
-      ctx.moveTo(origin.x, origin.y);
-      ctx.arc(origin.x, origin.y, spread, -0.42, 0.42);
+      ctx.moveTo(bx, by - 6);
+      ctx.lineTo(bx + reach, by - spreadY - 6);
+      ctx.quadraticCurveTo(bx + reach + 14, by, bx + reach, by + spreadY + 6);
+      ctx.lineTo(bx, by + 6);
       ctx.closePath();
-      ctx.fillStyle = grad;
+      ctx.fillStyle = g;
       ctx.fill();
-      ctx.restore();
+      // dust motes drifting inside the cone
       for (const m of state.motes) {
-        const mx = origin.x + Math.cos(m.phase + state.t * m.speed) * spread * m.z * 0.8;
-        const my = origin.y + Math.sin(m.phase + state.t * m.speed * 0.7) * spread * m.z * 0.34;
-        ctx.globalAlpha = 0.28 * lit * (0.5 + 0.5 * Math.sin(state.t * 2 + m.phase));
-        ctx.fillStyle = tone("ivory");
+        m.t += m.speed / 60;
+        if (m.t > 1) m.t = 0;
+        const mx = bx + m.t * reach * 0.98;
+        const my = by + Math.sin(m.phase + state.t * 0.6) * spreadY * m.t * m.sway;
+        ctx.globalAlpha = 0.5 * lit * (0.4 + 0.6 * Math.sin(state.t * 2 + m.phase)) * (1 - m.t * 0.6);
+        ctx.fillStyle = palette.ivory;
         ctx.beginPath();
-        ctx.arc(mx, my, 1.1, 0, TAU);
+        ctx.arc(mx, my, m.r, 0, TAU);
         ctx.fill();
         ctx.globalAlpha = 1;
       }
+      ctx.restore();
     }
 
-    // The machine, dim when dark, bright when lit.
-    const alpha = 0.4 + 0.6 * lit;
-    for (const part of geometry.parts) {
-      if (part.kind === "poly") {
-        const pts = state.reelAngle && part.pts.length > 8 ? part.pts : part.pts;
-        strokePoly(pts, part.weight ?? 1, part.tone, alpha * (part.tone === "violet" ? 0.8 : 1));
-      } else drawDot(part.p, part.r ?? 0.03, part.tone, alpha);
+    // ── film strip: A rim → guide → B rim → gate (drawn before the reels so
+    // the strip reads as threaded under them) ──
+    drawFilmStrip(
+      [
+        [REEL_A.x, REEL_A.y - REEL_A.r + 10],
+        [REEL_A.x - 20, 122],
+        [REEL_B.x - REEL_B.r - 8, REEL_B.y + 30],
+        [REEL_B.x, REEL_B.y + REEL_B.r - 6],
+        [168, BODY.y + 12],
+        [150, BODY.y + 62],
+        [LENS.x + 6, LENS.y + LENS.h / 2],
+      ],
+      7,
+    );
+
+    // ── body ──
+    metalFill(BODY.x, BODY.y, BODY.w, BODY.h, 12);
+    // gear housing on the body
+    metalFill(BODY.x + 18, BODY.y + 18, 64, 56, 8, true);
+    ctx.fillStyle = hexA(palette.silver, 0.5);
+    for (let i = 0; i < 8; i += 1) {
+      const a = (i / 8) * TAU + state.reelAngle * 0.6;
+      ctx.beginPath();
+      ctx.arc(BODY.x + 50 + Math.cos(a) * 20, BODY.y + 46 + Math.sin(a) * 20, 4, 0, TAU);
+      ctx.fill();
     }
-    // Lens core bloom.
-    const core = project(dot3(1.66, 0.2, 0), state.yaw, state.pitch, state.roll, state.scale, state.cx, state.cy);
-    const coreR = 3 + 14 * lit * (0.8 + 0.2 * breathe);
-    const cg = ctx.createRadialGradient(core.x, core.y, 0, core.x, core.y, coreR);
-    cg.addColorStop(0, tone("ivory"));
-    cg.addColorStop(0.5, tone("cyan"));
-    cg.addColorStop(1, "rgba(0,0,0,0)");
-    ctx.globalAlpha = 0.25 + 0.75 * lit;
-    ctx.fillStyle = cg;
     ctx.beginPath();
-    ctx.arc(core.x, core.y, coreR, 0, TAU);
+    ctx.arc(BODY.x + 50, BODY.y + 46, 7, 0, TAU);
+    ctx.fillStyle = palette.silver;
     ctx.fill();
-    ctx.globalAlpha = 1;
+    // vents on the body
+    ctx.strokeStyle = hexA(palette.silver, 0.3);
+    ctx.lineWidth = 3;
+    for (let i = 0; i < 4; i += 1) {
+      ctx.beginPath();
+      ctx.moveTo(BODY.x + 100 + i * 12, BODY.y + 22);
+      ctx.lineTo(BODY.x + 100 + i * 12, BODY.y + 70);
+      ctx.stroke();
+    }
+    // feet
+    ctx.fillStyle = hexA(palette.silver, 0.55);
+    ctx.fillRect(BODY.x + 14, BODY.y + BODY.h, 12, 8);
+    ctx.fillRect(BODY.x + BODY.w - 26, BODY.y + BODY.h, 12, 8);
+
+    // ── lens barrel ──
+    metalFill(LENS.x - 4, LENS.y - 4, LENS.w + 8, LENS.h + 8, 8);
+    // glass: dark when dormant, glowing core when lit
+    const glass = ctx.createRadialGradient(LENS.x + LENS.w - 4, LENS.y + LENS.h / 2, 1, LENS.x + LENS.w - 4, LENS.y + LENS.h / 2, 16);
+    glass.addColorStop(0, hexA(palette.ivory, 0.95));
+    glass.addColorStop(0.4, hexA(palette.cyan, 0.35 + 0.55 * lit));
+    glass.addColorStop(1, hexA(palette.steelLight, 0.9));
+    ctx.beginPath();
+    ctx.arc(LENS.x + LENS.w - 10, LENS.y + LENS.h / 2, 11, 0, TAU);
+    ctx.fillStyle = glass;
+    ctx.fill();
+    ctx.strokeStyle = hexA(palette.silver, 0.5);
+    ctx.stroke();
+    // lens rings
+    ctx.strokeStyle = hexA(palette.silver, 0.35);
+    ctx.lineWidth = 2;
+    for (const rx of [LENS.x + 14, LENS.x + 34, LENS.x + 54]) {
+      ctx.beginPath();
+      ctx.moveTo(rx, LENS.y - 2);
+      ctx.lineTo(rx, LENS.y + LENS.h + 2);
+      ctx.stroke();
+    }
+    // bloom halo when lit
+    if (lit > 0.01) {
+      const halo = ctx.createRadialGradient(LENS.x + LENS.w - 10, LENS.y + LENS.h / 2, 0, LENS.x + LENS.w - 10, LENS.y + LENS.h / 2, 34 + 8 * breathe);
+      halo.addColorStop(0, hexA(palette.ivory, 0.5 * lit));
+      halo.addColorStop(1, hexA(palette.ivory, 0));
+      ctx.fillStyle = halo;
+      ctx.beginPath();
+      ctx.arc(LENS.x + LENS.w - 10, LENS.y + LENS.h / 2, 34 + 8 * breathe, 0, TAU);
+      ctx.fill();
+    }
+
+    // ── reels (drawn last so they sit over the strip ends) ──
+    drawReel(REEL_A.x, REEL_A.y, REEL_A.r, state.reelAngle);
+    drawReel(REEL_B.x, REEL_B.y, REEL_B.r, state.reelAngle * 1.35);
   }
 
   function tick() {
     if (!state.running || state.destroyed) return;
     state.t += 1 / 60;
-    // inertia: pointer targets ease in, then relax toward resting
-    state.yaw += (state.yawTarget - state.yaw) * 0.06;
-    state.pitch += (state.pitchTarget - state.pitch) * 0.06;
-    state.yawTarget += (RESTING_YAW - state.yawTarget) * 0.008;
-    state.pitchTarget += (RESTING_PITCH - state.pitchTarget) * 0.008;
-    state.lit += (state.litTarget - state.lit) * (state.litTarget > state.lit ? 0.05 : 0.08);
-    // reels spin up with eased inertia when lit, coast when dark
-    state.reelAngle += state.lit * 0.045 + 0.002;
+    state.lit += (state.litTarget - state.lit) * (state.litTarget > state.lit ? 0.06 : 0.09);
+    state.reelAngle += 0.012 + state.lit * 0.11;
     drawFrame();
     state.raf = requestAnimationFrame(tick);
-  }
-
-  const RESTING_YAW = -0.42;
-  const RESTING_PITCH = 0.16;
-
-  function onPointer(event) {
-    if (reduced || state.destroyed) return;
-    const rect = canvas.getBoundingClientRect();
-    const px = (event.clientX - rect.left) / Math.max(rect.width, 1) - 0.5;
-    const py = (event.clientY - rect.top) / Math.max(rect.height, 1) - 0.5;
-    state.pointerX = px;
-    state.pointerY = py;
-    state.yawTarget = RESTING_YAW + px * 0.5;
-    state.pitchTarget = RESTING_PITCH + py * 0.35;
   }
 
   function start() {
     if (state.running || state.destroyed) return;
     state.running = true;
+    resize();
     state.raf = requestAnimationFrame(tick);
   }
 
   function ignite() {
     state.litTarget = 1;
+    if (reduced) {
+      state.lit = 1;
+      drawFrame();
+    }
   }
 
   function extinguish() {
     state.litTarget = 0;
-  }
-
-  let observer = null;
-  function watchResize() {
-    if (typeof ResizeObserver === "undefined") {
-      window.addEventListener("resize", resize);
-      return;
+    if (reduced) {
+      state.lit = 0;
+      drawFrame();
     }
-    observer = new ResizeObserver(resize);
-    observer.observe(canvas);
   }
 
   function destroy() {
     state.destroyed = true;
     state.running = false;
     if (state.raf) cancelAnimationFrame(state.raf);
-    if (observer) observer.disconnect();
-    else window.removeEventListener("resize", resize);
   }
 
   resize();
-  watchResize();
-  if (!reduced) canvas.addEventListener("pointermove", onPointer);
+  if (reduced) drawFrame();
 
   return {
     palette,
-    geometry,
     reduced,
     state,
     resize,

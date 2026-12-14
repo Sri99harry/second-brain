@@ -3402,160 +3402,102 @@ a.pl-credit:hover {
   }
 }
 
-/* ── v54: the Projector Portal ─────────────────────────────────────────── */
+/* ── v55: the Projector Portal — bounded shaded machine, 4+4 card columns ── */
 
 .portal-stage {
   position: relative;
   min-height: calc(100dvh - var(--topbar-h, 56px));
-  display: grid;
-  place-items: center;
-  overflow: hidden;
   background:
     radial-gradient(120% 90% at 50% 8%, rgba(103, 183, 209, 0.07), transparent 55%),
     radial-gradient(90% 70% at 50% 100%, rgba(139, 126, 200, 0.06), transparent 60%);
 }
 
-.portal-stage #projector-canvas {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  display: block;
-  cursor: pointer;
-  touch-action: manipulation;
-}
-
-.portal-stage #projector-canvas:focus-visible {
-  outline: 2px solid var(--brain-cyan, #67b7d1);
-  outline-offset: -6px;
-}
-
-.portal-hint {
-  position: absolute;
-  left: 50%;
-  bottom: clamp(16px, 4vh, 40px);
-  transform: translateX(-50%);
-  margin: 0;
-  font-family: var(--font-display, Georgia, serif);
-  font-size: 0.95rem;
-  letter-spacing: 0.04em;
-  color: color-mix(in srgb, var(--brain-ivory, #f5f1e6) 72%, transparent);
-  white-space: nowrap;
-  pointer-events: none;
-  text-align: center;
-  max-width: calc(100vw - 32px);
-}
-
-/* Orbital ring of worlds. Desktop: an organic circle around the machine with
-   generous clearance for the housing and the light cone; mobile: a clean
-   two-column grid that never overlaps. */
-.portal-ring {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-}
-
-.portal-node {
-  pointer-events: auto;
+/* Desktop: two card columns flanking the fixed 340×300 projector stage. */
+.portal-columns {
   display: none;
 }
 
-@media (max-width: 899.98px) {
-  .portal-stage {
-    grid-template-rows: 46vh auto;
-    align-items: stretch;
-    place-items: stretch;
-    padding-bottom: var(--s5);
-  }
-  .portal-stage #projector-canvas {
-    position: absolute;
-    height: 46vh;
-    z-index: 1;
-  }
-  .portal-ring {
-    position: absolute;
-    top: 46vh;
-    bottom: 0;
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: var(--s3);
-    align-content: start;
-    padding: var(--s4) var(--s4) var(--s6);
-    overflow-y: auto;
-    pointer-events: auto;
-  }
-  .portal-hint {
-    z-index: 1;
-  }
-  .portal-node {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    padding: var(--s3);
-    border: 1px solid color-mix(in srgb, var(--brain-silver, #e8eef5) 14%, transparent);
-    border-radius: var(--r-md, 14px);
-    background: color-mix(in srgb, var(--brain-bg-1, #05070b) 78%, transparent);
-    text-decoration: none;
-    min-height: 44px;
-  }
+/* Mobile: compact projector centered on top, 2-column card grid beneath. */
+.portal-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--s3);
+  align-content: start;
+  padding: var(--s4) 24px var(--s6);
+}
+
+.portal-center {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: var(--s6) 24px 0;
 }
 
 @media (min-width: 900px) {
-  /* Organic ring: nodes sit on an ellipse around the machine, with a nudge so
-     the arrangement never reads mechanical. The beam sweeps to the right, so
-     the right-hand nodes sit slightly further out. */
-  .portal-node {
+  /* Desktop shows the machine once, in the middle column; the mobile hero
+     copy above the card grid is hidden there. */
+  .portal-stage > .portal-center {
+    display: none;
+  }
+  .portal-columns .portal-center {
     display: flex;
-    flex-direction: column;
-    gap: 2px;
-    position: absolute;
-    width: 172px;
-    margin: 0;
-    padding: var(--s3) var(--s4);
-    border: 1px solid color-mix(in srgb, var(--brain-silver, #e8eef5) 16%, transparent);
-    border-radius: var(--r-md, 14px);
-    background: color-mix(in srgb, var(--brain-bg-1, #05070b) 82%, transparent);
-    box-shadow: 0 0 0 rgba(0, 0, 0, 0);
-    opacity: 0;
-    visibility: hidden;
-    transform: scale(0.9);
-    transition:
-      opacity 360ms ease-out,
-      transform 360ms cubic-bezier(0.2, 0.7, 0.2, 1),
-      visibility 0s linear 360ms;
-    text-decoration: none;
+    padding: 0;
   }
-  .portal-ring.is-lit .portal-node {
-    opacity: 1;
-    visibility: visible;
-    transform: scale(1);
-    transition:
-      opacity 360ms ease-out,
-      transform 360ms cubic-bezier(0.2, 0.7, 0.2, 1);
-    transition-delay: calc(var(--i) * 55ms);
-  }
-  .portal-node:hover,
-  .portal-node:focus-visible {
-    border-color: color-mix(in srgb, var(--brain-cyan, #67b7d1) 55%, transparent);
-    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
-  }
-  .portal-ring {
-    pointer-events: none;
-  }
-  .portal-ring.is-lit .portal-node {
-    pointer-events: auto;
-  }  /* Organic ring: each node sits at a stage-relative anchor on an ellipse
-     around the machine — 46% horizontal and 40% vertical reach, nudged so the
-     arrangement never reads mechanical, and the right-hand nodes clear the
-     beam. left/top are stage percentages, so the ellipse scales with it. */
-  .portal-node[data-world="all"]         { left: calc(50% - 86px); top: calc(50% - 42% - 46px); }
-  .portal-node[data-world="actors"]      { left: calc(50% + 33% - 40px); top: calc(50% - 30% - 46px); }
-  .portal-node[data-world="directors"]   { left: calc(50% + 46% - 60px); top: calc(50% - 23px); }
-  .portal-node[data-world="collections"] { left: calc(50% + 33% - 90px); top: calc(50% + 29% - 6px); }
-  .portal-node[data-world="types"]       { left: calc(50% - 86px); top: calc(50% + 41% - 20px); }
-  .portal-node[data-world="genres"]      { left: calc(50% - 36% - 120px); top: calc(50% + 28% - 12px); }
-  .portal-node[data-world="languages"]   { left: calc(50% - 47% - 110px); top: calc(50% - 46px); }
-  .portal-node[data-world="status"]      { left: calc(50% - 34% - 100px); top: calc(50% - 32% - 46px); }
+}
+
+.portal-hero {
+  position: relative;
+  width: 340px;
+  max-width: calc(100vw - 48px);
+  height: 300px;
+  cursor: pointer;
+  border-radius: 18px;
+  background: radial-gradient(90% 90% at 50% 45%, rgba(38, 50, 68, 0.5), rgba(20, 26, 36, 0.2) 60%, transparent);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+  overflow: hidden;
+}
+
+.portal-hero:focus-visible {
+  outline: 2px solid var(--brain-cyan, #67b7d1);
+  outline-offset: 4px;
+}
+
+.portal-hero #projector-canvas {
+  display: block;
+  width: 340px;
+  height: 300px;
+  max-width: 100%;
+  max-height: 100%;
+}
+
+.portal-hint {
+  margin: var(--s3) 0 0;
+  font-family: var(--font-display, Georgia, serif);
+  font-size: 0.95rem;
+  letter-spacing: 0.04em;
+  text-align: center;
+  color: color-mix(in srgb, var(--brain-ivory, #f5f1e6) 78%, transparent);
+  max-width: calc(100vw - 48px);
+}
+
+.portal-node,
+.portal-grid .portal-node {
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--s3);
+  border: 1px solid color-mix(in srgb, var(--brain-silver, #e8eef5) 16%, transparent);
+  border-radius: var(--r-md, 14px);
+  background: color-mix(in srgb, var(--brain-bg-1, #05070b) 82%, transparent);
+  text-decoration: none;
+  min-height: 44px;
+}
+
+.portal-node:hover,
+.portal-node:focus-visible {
+  border-color: color-mix(in srgb, var(--brain-cyan, #67b7d1) 55%, transparent);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
 }
 
 .portal-node-icon {
@@ -3573,7 +3515,7 @@ a.pl-credit:hover {
 .portal-node-blurb {
   font-size: 0.78rem;
   line-height: 1.4;
-  color: color-mix(in srgb, var(--brain-silver, #e8eef5) 62%, transparent);
+  color: color-mix(in srgb, var(--brain-silver, #e8eef5) 70%, transparent);
 }
 
 .portal-node-count {
@@ -3582,7 +3524,35 @@ a.pl-credit:hover {
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.06em;
   text-transform: uppercase;
-  color: color-mix(in srgb, var(--brain-violet, #8b7ec8) 80%, white);
+  color: color-mix(in srgb, var(--brain-violet, #8b7ec8) 85%, white);
+}
+
+@media (min-width: 900px) {
+  .portal-grid {
+    display: none;
+  }
+  .portal-columns {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 372px minmax(0, 1fr);
+    align-items: center;
+    gap: var(--s5);
+    padding: var(--s5) 24px var(--s6);
+  }
+  .portal-col {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s4);
+  }
+  .portal-col[data-side="right"] {
+    /* the beam fires to the right: keep the right column one step clear */
+    padding-left: var(--s5);
+  }
+  .portal-center {
+    padding: 0;
+  }
+  .portal-node {
+    padding: var(--s4);
+  }
 }
 
 /* Directory pages (actors, directors, collections, worlds). */
@@ -3598,7 +3568,7 @@ a.pl-credit:hover {
 
 .cinema-back:hover,
 .cinema-back:focus-visible {
-  color: var(--brain-ivory, #f5f1e6);
+  opacity: 1;
 }
 
 /* Hide the floating add button on the cinema route, as on the brain route. */
@@ -3608,7 +3578,7 @@ body.on-cinema .fab {
 
 @media (prefers-reduced-motion: reduce) {
   .portal-node,
-  .portal-ring.is-lit .portal-node {
+  .portal-grid.is-lit .portal-node {
     transition: none;
   }
 }

@@ -3,6 +3,7 @@ import { TYPE_MARK } from "../parser.js";
 import { CINEMA_SORTS, CINEMA_STATUS_DEFAULT, cinemaGroupFor } from "../catalog.js";
 import {
   CINEMA_WORLDS,
+  collectionGroups,
   contentTypeOf,
   countLabel,
   formatTabs,
@@ -17,7 +18,7 @@ import {
   subTitles,
 } from "../cinema-lib.js";
 import { emptyState } from "../rows.js";
-import { createProjector } from "../projector-renderer.js";
+import { createProjector, STAGE_W, STAGE_H } from "../projector-renderer.js";
 import { projectorSound } from "../audio.js";
 import { esc, go, hueOf, posterPair, watchPosters } from "../util.js";
 
@@ -435,57 +436,94 @@ export function leaveCinema() {
 function portalCardHtml(world, nodes) {
   let count = 0;
   let href = `#/cinema/${world.path}`;
+  let unit = "entries";
   if (world.key === "all") count = nodes.length;
-  else if (world.key === "actors" || world.key === "directors") count = hubCards(nodes, world.key.slice(0, -1)).filter((card) => card.count > 0).length;
-  else if (world.key === "collections") count = hubCards(nodes, "collection").filter((card) => card.count > 0).length;
-  else if (world.key === "status") count = hubCards(nodes, "status").filter((card) => card.count > 0).length;
-  else {
-    const kind = { types: "type", genres: "genre", languages: "language" }[world.key];
-    count = hubCards(nodes, kind).filter((card) => card.count > 0).length;
+  else if (world.key === "actors") count = hubCards(nodes, "actor").filter((card) => card.count > 0).length;
+  else if (world.key === "directors") count = hubCards(nodes, "director").filter((card) => card.count > 0).length;
+  else if (world.key === "collections") {
+    count = collectionGroups(nodes).length;
+    unit = "collections";
+  } else if (world.key === "language") {
+    count = hubCards(nodes, "language").filter((card) => card.count > 0).length;
+    unit = "languages";
+  } else if (world.key === "genre") {
+    count = hubCards(nodes, "genre").filter((card) => card.count > 0).length;
+    unit = "genres";
+  } else if (world.key === "type") {
+    count = hubCards(nodes, "type").filter((card) => card.count > 0).length;
+    unit = "types";
+  } else if (world.key === "status") {
+    count = hubCards(nodes, "status").filter((card) => card.count > 0).length;
+    unit = "shelves";
   }
-  const countLabel = world.key === "status" ? "shelves" : "entries";
-  return `<a class="portal-node" href="${esc(href)}" data-world="${esc(world.key)}" style="--i:${CINEMA_WORLDS.indexOf(world)}">
+  return `<a class="portal-node" href="${esc(href)}" data-world="${esc(world.key)}" data-side="${esc(world.side ?? "left")}" style="--i:${CINEMA_WORLDS.indexOf(world)}">
       <span class="portal-node-icon" aria-hidden="true">${world.icon}</span>
       <span class="portal-node-name">${esc(world.label)}</span>
       <span class="portal-node-blurb">${esc(world.blurb)}</span>
-      <span class="portal-node-count">${count} ${countLabel}</span>
+      <span class="portal-node-count">${count} ${unit}</span>
     </a>`;
 }
 
 function renderPortal(view) {
   const nodes = all().filter((node) => node.type === "movie" || node.type === "series");
+  const side = (s) => CINEMA_WORLDS.filter((world) => (world.side ?? "left") === s);
+  const hero = `
+        <div class="portal-center">
+          <div class="portal-hero">
+            <canvas id="projector-canvas" width="${STAGE_W}" height="${STAGE_H}" aria-label="A 35mm film projector. Activate to roll film." role="img"></canvas>
+          </div>
+          <p class="portal-hint" id="portal-hint">Click the Projector to roll film · ${titleCount(nodes.length)}</p>
+        </div>`;
   view.innerHTML = `
     <div class="portal-stage">
-      <canvas id="projector-canvas" aria-label="A 16mm film projector. Activate to roll film." role="img"></canvas>
-      <p class="portal-hint" id="portal-hint">Click the Projector to roll film · ${titleCount(nodes.length)}</p>
-      <nav class="portal-ring" id="portal-ring" aria-label="Cinema worlds" aria-hidden="true">
+      ${hero}
+      <nav class="portal-grid" id="portal-ring" aria-label="Cinema worlds" aria-hidden="true">
         ${CINEMA_WORLDS.map((world) => portalCardHtml(world, nodes)).join("")}
       </nav>
+      <div class="portal-columns" aria-label="Cinema worlds">
+        <nav class="portal-col" data-side="left" aria-hidden="true">
+          ${side("left").map((world) => portalCardHtml(world, nodes)).join("")}
+        </nav>
+        ${hero}
+        <nav class="portal-col" data-side="right" aria-hidden="true">
+          ${side("right").map((world) => portalCardHtml(world, nodes)).join("")}
+        </nav>
+      </div>
     </div>`;
 
   const canvas = view.querySelector("#projector-canvas");
-  const ring = view.querySelector("#portal-ring");
   const hint = view.querySelector("#portal-hint");
   const renderer = createProjector(canvas);
   renderer.start();
   portal = { renderer, lit: false, onKey: null };
+  // The hero is rendered twice (mobile stack + desktop middle column); the
+  // duplicate copy carries no canvas, so wire clicks on both but keep one
+  // live canvas/hint pair.
+  const hints = [...view.querySelectorAll("#portal-hint")];
 
   const setLit = (lit) => {
     portal.lit = lit;
-    ring.classList.toggle("is-lit", lit);
-    ring.setAttribute("aria-hidden", lit ? "false" : "true");
+    // Both node containers (desktop columns and mobile grid) follow the state.
+    for (const layer of view.querySelectorAll(".portal-col, .portal-grid")) {
+      layer.classList.toggle("is-lit", lit);
+      layer.setAttribute("aria-hidden", lit ? "false" : "true");
+    }
     canvas.classList.toggle("is-lit", lit);
-    hint.textContent = lit
-      ? "Escape or click the projector to dim the lamp"
-      : `Click the Projector to roll film · ${titleCount(nodes.length)}`;
+    for (const hint of hints) {
+      hint.textContent = lit
+        ? "Escape or click the projector to dim the lamp"
+        : `Click the Projector to roll film · ${titleCount(nodes.length)}`;
+    }
     if (lit) renderer.ignite();
     else renderer.extinguish();
   };
 
-  canvas.addEventListener("click", () => {
-    setLit(!portal.lit);
-    if (portal.lit) projectorSound();
-  });
+  for (const hero of view.querySelectorAll(".portal-hero")) {
+    hero.addEventListener("click", () => {
+      setLit(!portal.lit);
+      if (portal.lit) projectorSound();
+    });
+  }
 
   portal.onKey = (event) => {
     if (event.key === "Escape" && portal.lit) {

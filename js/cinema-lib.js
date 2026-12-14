@@ -69,18 +69,42 @@ export const CINEMA_HUB_SECTIONS = [
   { key: "status", path: "status", label: "Status", layout: "medium", cap: Infinity },
 ];
 
+// The directory behind the Collections world. Stored tags first — that is where
+// a Notion export keeps franchises — then any curated shelf that actually holds
+// titles. The card count is the shelf's own number, not the tag's.
+export function collectionGroups(nodes) {
+  const shelf = nodes.filter((node) => isCinemaType(node.type));
+  const groups = new Map();
+  const add = (name, list) => {
+    if (!name || !list.length) return;
+    if (!groups.has(name)) groups.set(name, new Set());
+    for (const node of list) groups.get(name).add(node.id);
+  };
+  for (const node of shelf) {
+    for (const tag of listOf(node.tags)) add(tag, [node]);
+    for (const series of listOf(node.meta?.movieSeries)) add(series, [node]);
+    for (const bucket of cinemaBucketKeys(node)) {
+      const label = { rewatch: "Rewatch favourites", completed: "Top Rated" }[bucket];
+      if (label) add(label, [node]);
+    }
+  }
+  return [...groups.entries()]
+    .map(([name, ids]) => ({ name, count: ids.size }))
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+}
+
 // The eight worlds of the portal. `world` marks the entries that get an index
 // page of their own at `#/cinema/<path>`; the four data axes above keep their
 // existing singular card routes.
 export const CINEMA_WORLDS = [
-  { key: "all", path: "all", label: "All Titles", icon: "▦", blurb: "Every film and series on the shelf" },
-  { key: "actors", path: "actors", label: "Actors", icon: "★", blurb: "Browse the shelf by performance" },
-  { key: "directors", path: "directors", label: "Directors", icon: "◎", blurb: "Browse the shelf by filmmaker" },
-  { key: "collections", path: "collections", label: "Collections", icon: "❑", blurb: "Series, franchises and box sets" },
-  { key: "type", path: "types", label: "Types", icon: "◐", blurb: "Features, sitcoms, documentaries" },
-  { key: "genre", path: "genres", label: "Genres", icon: "◆", blurb: "Thrillers, comedies, romances" },
-  { key: "language", path: "languages", label: "Languages", icon: "✎", blurb: "What the shelf speaks" },
-  { key: "status", path: "status", label: "Status", icon: "◍", blurb: "Watching, queued, finished" },
+  { key: "type", path: "types", label: "Types of Pictures", icon: "◐", blurb: "Features, sitcoms, documentaries", side: "left" },
+  { key: "genre", path: "genres", label: "Genres & Moods", icon: "◆", blurb: "Thrillers, comedies, romances", side: "left" },
+  { key: "language", path: "languages", label: "Languages", icon: "✎", blurb: "What the shelf speaks", side: "left" },
+  { key: "actors", path: "actors", label: "Actors", icon: "★", blurb: "Browse the shelf by performance", side: "left" },
+  { key: "directors", path: "directors", label: "Directors", icon: "◎", blurb: "Browse the shelf by filmmaker", side: "right" },
+  { key: "status", path: "status", label: "Watchlist & History", icon: "◍", blurb: "Watching, queued, finished", side: "right" },
+  { key: "collections", path: "collections", label: "Collections", icon: "❑", blurb: "Series, franchises and box sets", side: "right" },
+  { key: "all", path: "all", label: "All Titles", icon: "▦", blurb: "Every film and series on the shelf", side: "right" },
 ];
 
 export function cinemaSlug(value) {
