@@ -464,18 +464,17 @@ function portalCardHtml(world, nodes) {
 }
 
 // Filaments are measured, not designed: each badge's projector-facing edge is
-// joined to the lens point by a quadratic curve. The lens point comes from the
-// renderer's own 3D projection, so the lines stay glued to the machine while
-// it sways and tilts.
-function lensStagePoint(stage, renderer, canvasEl) {
-  const lp = renderer.lensPoint();
+// joined to its own point on the machine's silhouette. The points come from the
+// renderer's 3D projection, so the lines stay glued to the machine while it
+// sways and tilts.
+function stagePointFor(stage, renderer, canvasEl, point) {
   const stageBox = stage.getBoundingClientRect();
-  const canvasBox = canvasEl.getBoundingClientRect();
-  return { x: canvasBox.left - stageBox.left + lp.x, y: canvasBox.top - stageBox.top + lp.y, stageBox };
+  const canvasBox = (renderer.canvas ?? canvasEl).getBoundingClientRect();
+  return { x: canvasBox.left - stageBox.left + point.x, y: canvasBox.top - stageBox.top + point.y, stageBox };
 }
 
 function drawFilaments(stage, svg, renderer, canvasEl) {
-  const { x: lensX, y: lensY, stageBox } = lensStagePoint(stage, renderer, canvasEl);
+  const { stageBox } = stagePointFor(stage, renderer, canvasEl, { x: 0, y: 0 });
   if (!stageBox.width) return;
   const parts = [];
   let i = 0;
@@ -484,10 +483,11 @@ function drawFilaments(stage, svg, renderer, canvasEl) {
     const b = badge.getBoundingClientRect();
     const sx = (card.dataset.side === "right" ? b.left : b.right) - stageBox.left;
     const sy = b.top - stageBox.top + b.height / 2;
-    const cx = sx + (lensX - sx) * 0.58;
-    const cy = sy + (lensY - sy) * 0.14;
+    const far = stagePointFor(stage, renderer, canvasEl, renderer.anchorPoint(i));
+    const cx = sx + (far.x - sx) * 0.58;
+    const cy = sy + (far.y - sy) * 0.14;
     parts.push(
-      `<path class="portal-filament" style="--i:${i}" data-sx="${sx.toFixed(1)}" data-sy="${sy.toFixed(1)}" data-cx="${cx.toFixed(1)}" data-cy="${cy.toFixed(1)}" d="M${sx.toFixed(1)} ${sy.toFixed(1)} Q${cx.toFixed(1)} ${cy.toFixed(1)} ${lensX.toFixed(1)} ${lensY.toFixed(1)}" />`,
+      `<path class="portal-filament" style="--i:${i}" data-anchor="${i}" data-sx="${sx.toFixed(1)}" data-sy="${sy.toFixed(1)}" data-cx="${cx.toFixed(1)}" data-cy="${cy.toFixed(1)}" d="M${sx.toFixed(1)} ${sy.toFixed(1)} Q${cx.toFixed(1)} ${cy.toFixed(1)} ${far.x.toFixed(1)} ${far.y.toFixed(1)}" />`,
     );
     i += 1;
   }
@@ -499,19 +499,22 @@ function drawFilaments(stage, svg, renderer, canvasEl) {
   }
 }
 
-// Cheap per-frame pass: keeps each filament's far end on the lens as the cloud
-// breathes, sways and answers the pointer, without rebuilding the paths.
-function followLens(stage, svg, renderer, canvasEl) {
+// Cheap per-frame pass: keeps each filament's far end on its own anchor as the
+// machine breathes, sways and answers the pointer, without rebuilding the paths.
+function followAnchors(stage, svg, renderer, canvasEl) {
   if (!portal.live || !portal.lit) {
     portal.anchorRaf = 0;
     return;
   }
-  const { x: lensX, y: lensY } = lensStagePoint(stage, renderer, canvasEl);
+  const stageBox = stage.getBoundingClientRect();
+  const canvasBox = (renderer.canvas ?? canvasEl).getBoundingClientRect();
+  const ox = canvasBox.left - stageBox.left;
+  const oy = canvasBox.top - stageBox.top;
   for (const path of svg.querySelectorAll("path")) {
-    const { sx, sy, cx, cy } = path.dataset;
-    path.setAttribute("d", `M${sx} ${sy} Q${cx} ${cy} ${lensX.toFixed(1)} ${lensY.toFixed(1)}`);
+    const anchor = renderer.anchorPoint(Number(path.dataset.anchor) || 0);
+    path.setAttribute("d", `M${path.dataset.sx} ${path.dataset.sy} Q${path.dataset.cx} ${path.dataset.cy} ${(ox + anchor.x).toFixed(1)} ${(oy + anchor.y).toFixed(1)}`);
   }
-  portal.anchorRaf = requestAnimationFrame(() => followLens(stage, svg, renderer, canvasEl));
+  portal.anchorRaf = requestAnimationFrame(() => followAnchors(stage, svg, renderer, canvasEl));
 }
 
 // The renderer sizes itself to the canvas box and fills it with a fit that
@@ -564,6 +567,7 @@ function renderPortal(view) {
     cloud: buildProjectorCloud(),
   });
   portal.renderer = renderer;
+  canvasEl.__cinemaRenderer = renderer;
   fitRenderer(renderer, canvasEl);
   renderer.start();
 
@@ -587,7 +591,7 @@ function renderPortal(view) {
       requestAnimationFrame(() => {
         stage.classList.add("is-lit");
         requestAnimationFrame(redraw);
-        if (!portal.anchorRaf) portal.anchorRaf = requestAnimationFrame(() => followLens(stage, filaments, renderer, canvasEl));
+        if (!portal.anchorRaf) portal.anchorRaf = requestAnimationFrame(() => followAnchors(stage, filaments, renderer, canvasEl));
       });
       portal.observer?.disconnect();
       portal.observer = new ResizeObserver(() => requestAnimationFrame(redraw));

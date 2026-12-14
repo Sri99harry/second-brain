@@ -233,7 +233,7 @@ export function buildProjectorCloud({ count = 1800, filaments = 300, seed = 23 }
   };
 }
 
-export function createProjectorRenderer(canvas, options = {}) {
+function createCanvasEngine(canvas, options = {}) {
   const ctx = canvas.getContext("2d", { alpha: true });
   const cloud = options.cloud || buildProjectorCloud();
   const palette = options.palette || projectorPalette();
@@ -382,6 +382,8 @@ export function createProjectorRenderer(canvas, options = {}) {
     const sp = Math.sin(pitch);
     const breathe = reduced ? 1 : 0.985 + 0.015 * Math.sin(state.time / 1600);
     const scale = state.scale * breathe;
+    // The frame's matrix, kept so project() can answer for lensPoint/anchorPoint.
+    state.mtx = { cy1, sy, cp, sp, scale };
 
     // Warm halo behind the machine, blooming with the lamp.
     const halo = ctx.createRadialGradient(state.cx, state.cy, scale * 0.2, state.cx, state.cy, scale * 1.6);
@@ -570,9 +572,688 @@ export function createProjectorRenderer(canvas, options = {}) {
     canvas.remove();
   }
 
+  // The same matrix the last frame painted with, so the view can anchor a
+  // filament to any point of the machine without a second projection model.
+  function project(x, y, z) {
+    const m = state.mtx;
+    if (!m) return { x: state.w / 2, y: state.h / 2 };
+    const x1 = x * m.cy1 - z * m.sy;
+    const z1 = x * m.sy + z * m.cy1;
+    const y2 = y * m.cp - z1 * m.sp;
+    const z2 = y * m.sp + z1 * m.cp;
+    const k = 2.7 / (2.7 - z2);
+    return { x: state.cx + x1 * m.scale * k, y: state.cy - y2 * m.scale * k };
+  }
+
+  function sample() {
+    const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+    let lit = 0;
+    for (let i = 3; i < data.length; i += 4) if (data[i] > 8) lit += 1;
+    return { engine: "canvas", lit, width: canvas.width, height: canvas.height };
+  }
+
   // One draw up front so lensPoint() is valid before the first frame lands.
   resize(1, 1);
   draw(16);
 
-  return { resize, setViewport, aim, setLit, burst, settle, lensPoint, fitScale, start, stop, destroy };
+  return { resize, setViewport, aim, setLit, burst, settle, lensPoint, project, fitScale, start, stop, destroy, sample };
+}
+
+// ── the WebGL engine: a lit gunmetal machine on a near-black stage ───────────
+// Machine space is shared with the canvas fallback: x right, y up, z toward the
+// viewer, the plinth at y ≈ -0.9 and the reels reaching y ≈ 1.0.
+const MACHINE_LENS = [0.9, -0.3, 0.12];
+
+// Eight points on the silhouette, one per world: filaments fan out instead of
+// piling on the lens.
+const MACHINE_ANCHORS = [
+  [-0.8, 0.76, 0.05],
+  [0.78, 0.98, 0.05],
+  [-1.0, -0.78, 0.24],
+  [1.0, -0.72, 0.24],
+  [-0.74, -0.16, 0.34],
+  [0.62, -0.46, 0.4],
+  [0.9, -0.3, 0.34],
+  [0.02, 0.06, 0.4],
+];
+
+function spriteTexture(THREE) {
+  const c = document.createElement("canvas");
+  c.width = 64;
+  c.height = 64;
+  const g = c.getContext("2d");
+  const grd = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  grd.addColorStop(0, "rgba(255,255,255,1)");
+  grd.addColorStop(0.35, "rgba(255,255,255,0.55)");
+  grd.addColorStop(1, "rgba(255,255,255,0)");
+  g.fillStyle = grd;
+  g.fillRect(0, 0, 64, 64);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+// A tiny equirectangular studio: cool silver from the left, warm gold from the
+// right, so brushed metal has something to reflect. Metals lit only by point
+// lights read as black; the environment is what sells them.
+function environmentTexture(THREE) {
+  const c = document.createElement("canvas");
+  c.width = 256;
+  c.height = 128;
+  const g = c.getContext("2d");
+  const base = g.createLinearGradient(0, 0, 0, 128);
+  base.addColorStop(0, "#1c2735");
+  base.addColorStop(0.55, "#0a0f17");
+  base.addColorStop(1, "#05070b");
+  g.fillStyle = base;
+  g.fillRect(0, 0, 256, 128);
+  const warm = g.createRadialGradient(200, 40, 2, 200, 40, 52);
+  warm.addColorStop(0, "rgba(255,224,170,0.95)");
+  warm.addColorStop(1, "rgba(255,224,170,0)");
+  g.fillStyle = warm;
+  g.fillRect(0, 0, 256, 128);
+  const cool = g.createRadialGradient(48, 58, 2, 48, 58, 66);
+  cool.addColorStop(0, "rgba(186,216,242,0.85)");
+  cool.addColorStop(1, "rgba(186,216,242,0)");
+  g.fillStyle = cool;
+  g.fillRect(0, 0, 256, 128);
+  const tex = new THREE.CanvasTexture(c);
+  tex.mapping = THREE.EquirectangularReflectionMapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createWebglEngine(THREE, canvas, options = {}) {
+  const reduceMotion = () =>
+    typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: "high-performance" });
+  renderer.setClearColor(0x000000, 0);
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.12;
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 120);
+
+  const disposables = [];
+  const keep = (item) => {
+    disposables.push(item);
+    return item;
+  };
+
+  const steelMat = keep(new THREE.MeshStandardMaterial({ color: 0x263244, metalness: 0.75, roughness: 0.32 }));
+  const gunMat = keep(new THREE.MeshStandardMaterial({ color: 0x141a24, metalness: 0.75, roughness: 0.32 }));
+  const silverMat = keep(new THREE.MeshStandardMaterial({ color: 0xbfd0e2, metalness: 0.75, roughness: 0.32 }));
+  const brassMat = keep(new THREE.MeshStandardMaterial({ color: 0xd9b66c, metalness: 0.75, roughness: 0.32 }));
+  const celluloidMat = keep(new THREE.MeshStandardMaterial({ color: 0x161a21, metalness: 0.25, roughness: 0.55 }));
+
+  const machine = new THREE.Group();
+  machine.rotation.order = "YXZ";
+  scene.add(machine);
+
+  const add = (geo, mat, x, y, z, parent = machine) => {
+    const mesh = new THREE.Mesh(keep(geo), mat);
+    mesh.position.set(x, y, z);
+    parent.add(mesh);
+    return mesh;
+  };
+
+  // Plinth, lamp house and cooling fins.
+  add(new THREE.BoxGeometry(2.02, 0.16, 1.0), steelMat, 0, -0.86, 0);
+  add(new THREE.BoxGeometry(2.06, 0.03, 1.04), silverMat, 0, -0.775, 0);
+  add(new THREE.BoxGeometry(1.52, 0.88, 0.8), gunMat, 0, -0.28, 0);
+  add(new THREE.BoxGeometry(1.56, 0.06, 0.84), silverMat, 0, 0.17, 0);
+  for (let i = 0; i < 6; i += 1) {
+    add(new THREE.BoxGeometry(0.05, 0.56, 0.6), steelMat, -0.79, -0.3, -0.42 + i * 0.17);
+  }
+  // A carry handle arching over the lamp house.
+  const handle = add(new THREE.TorusGeometry(0.32, 0.032, 8, 24, Math.PI), silverMat, 0, 0.24, 0);
+  handle.rotation.z = 0;
+  add(new THREE.BoxGeometry(0.05, 0.16, 0.05), brassMat, -0.32, 0.2, 0);
+  add(new THREE.BoxGeometry(0.05, 0.16, 0.05), brassMat, 0.32, 0.2, 0);
+
+  // Twin perforated reels, side-mounted and facing the viewer.
+  const reelGeometry = (radius) => {
+    const shape = new THREE.Shape();
+    shape.absarc(0, 0, radius, 0, Math.PI * 2, false);
+    for (let i = 0; i < 6; i += 1) {
+      const a = (i * Math.PI) / 3;
+      const hole = new THREE.Path();
+      hole.absarc(Math.cos(a) * radius * 0.62, Math.sin(a) * radius * 0.62, radius * 0.17, 0, Math.PI * 2, true);
+      shape.holes.push(hole);
+    }
+    const geo = new THREE.ExtrudeGeometry(shape, { depth: 0.05, bevelEnabled: false, curveSegments: 22 });
+    geo.translate(0, 0, -0.025);
+    return geo;
+  };
+
+  const makeReel = (cx, cy, radius, z) => {
+    const group = new THREE.Group();
+    group.position.set(cx, cy, z);
+    machine.add(group);
+    add(reelGeometry(radius), steelMat, 0, 0, 0, group);
+    add(new THREE.TorusGeometry(radius, 0.028, 8, 44), silverMat, 0, 0, 0, group);
+    const core = add(new THREE.CylinderGeometry(radius * 0.34, radius * 0.34, 0.12, 26), celluloidMat, 0, 0, 0.01, group);
+    core.rotation.x = Math.PI / 2;
+    const hub = add(new THREE.CylinderGeometry(radius * 0.11, radius * 0.11, 0.16, 16), brassMat, 0, 0, 0.02, group);
+    hub.rotation.x = Math.PI / 2;
+    return group;
+  };
+
+  const leftReel = makeReel(-0.5, 0.52, 0.36, 0.24);
+  const rightReel = makeReel(0.46, 0.62, 0.46, 0.2);
+  // Arms carrying the reels up off the lamp house.
+  add(new THREE.BoxGeometry(0.08, 0.62, 0.1), steelMat, -0.5, 0.16, 0.2);
+  add(new THREE.BoxGeometry(0.08, 0.5, 0.1), steelMat, 0.46, 0.24, 0.16);
+
+  // The celluloid ribbon: right reel → guide roller → film gate → left reel.
+  const filmCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0.46, 0.16, 0.22),
+    new THREE.Vector3(0.24, -0.02, 0.3),
+    new THREE.Vector3(0.06, -0.34, 0.34),
+    new THREE.Vector3(-0.14, -0.06, 0.3),
+    new THREE.Vector3(-0.5, 0.18, 0.26),
+  ]);
+  add(new THREE.TubeGeometry(filmCurve, 72, 0.022, 6, false), celluloidMat, 0, 0, 0);
+  const roller = add(new THREE.CylinderGeometry(0.045, 0.045, 0.14, 14), brassMat, 0.06, -0.4, 0.36);
+  roller.rotation.x = Math.PI / 2;
+
+  // The lens barrel: three steps into the lamp house, the glass at the front.
+  const lensGroup = new THREE.Group();
+  lensGroup.position.set(0, MACHINE_LENS[1], MACHINE_LENS[2]);
+  machine.add(lensGroup);
+  [
+    [0.86, 0.22, 0.16, silverMat],
+    [0.98, 0.18, 0.2, steelMat],
+    [1.08, 0.14, 0.12, silverMat],
+  ].forEach(([x, radius, len, mat]) => {
+    const barrel = add(new THREE.CylinderGeometry(radius, radius, len, 28), mat, x, 0, 0, lensGroup);
+    barrel.rotation.z = Math.PI / 2;
+  });
+  const glassMat = keep(
+    new THREE.MeshStandardMaterial({
+      color: 0x2a2418,
+      metalness: 0.5,
+      roughness: 0.15,
+      emissive: new THREE.Color(0xffcf82),
+      emissiveIntensity: 0.05,
+    }),
+  );
+  const glass = add(new THREE.CylinderGeometry(0.115, 0.115, 0.03, 28), glassMat, 1.15, 0, 0, lensGroup);
+  glass.rotation.z = Math.PI / 2;
+
+  // Lights: hemisphere fill, cool silver rim from behind-left, warm gold key.
+  const hemi = new THREE.HemisphereLight(0xdfeaf6, 0x05070b, 1.45);
+  scene.add(hemi);
+  const rim = new THREE.DirectionalLight(0xbfd8f0, 2.4);
+  rim.position.set(-4.5, 3.4, -3.2);
+  scene.add(rim);
+  const key = new THREE.SpotLight(0xffd9a2, 26, 14, 0.72, 0.6, 1.4);
+  key.position.set(3.4, 2.6, 4.2);
+  key.target.position.set(0.2, -0.2, 0);
+  scene.add(key, key.target);
+  const fill = new THREE.DirectionalLight(0x9fb8d4, 1.15);
+  fill.position.set(-3.4, 0.6, 3.2);
+  scene.add(fill);
+
+  // Reflect the studio so the metal carries its highlights.
+  let envRT = null;
+  let pmrem = null;
+  try {
+    const envTex = keep(environmentTexture(THREE));
+    pmrem = new THREE.PMREMGenerator(renderer);
+    pmrem.compileEquirectangularShader();
+    envRT = pmrem.fromEquirectangular(envTex);
+    scene.environment = envRT.texture;
+    scene.environmentIntensity = 0.9;
+  } catch {
+    envRT = null;
+  }
+
+  // Bounding sphere of the machine alone — the beam must not shrink the fit.
+  const fitSphere = new THREE.Box3().setFromObject(machine).getBoundingSphere(new THREE.Sphere());
+  const fitBox = new THREE.Box3().setFromObject(machine);
+  const fitCenter = fitBox.getCenter(new THREE.Vector3());
+
+  // The machine turns about its own centre, not the world origin: rotating a
+  // part that sits forward in z would otherwise slide it across the frame.
+  const pivot = new THREE.Group();
+  pivot.position.copy(fitCenter);
+  machine.position.copy(fitCenter).multiplyScalar(-1);
+  scene.remove(machine);
+  scene.add(pivot);
+  pivot.add(machine);
+
+  // The beam: a cone of warm light from the lens, additive, no depth write.
+  const beamUniforms = {
+    uLit: { value: 0 },
+    uColor: { value: new THREE.Color(0xffcf82) },
+    uLength: { value: 2.4 },
+  };
+  const beamGeo = new THREE.ConeGeometry(0.78, 2.4, 32, 1, true);
+  beamGeo.rotateZ(Math.PI / 2);
+  const beamMat = new THREE.ShaderMaterial({
+    uniforms: beamUniforms,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    vertexShader: `
+      varying float vT;
+      varying vec3 vPos;
+      void main() {
+        vT = clamp(position.x / 2.4 + 0.5, 0.0, 1.0);
+        vPos = position;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform float uLit;
+      uniform vec3 uColor;
+      varying float vT;
+      varying vec3 vPos;
+      void main() {
+        float body = pow(1.0 - vT, 1.7);
+        float edge = smoothstep(0.0, 0.55, 1.0 - abs(vPos.z) / (0.78 * max(1.0 - vT, 0.06)));
+        float a = uLit * 0.34 * body * (0.35 + 0.65 * edge);
+        gl_FragColor = vec4(uColor * (0.7 + 0.6 * body), a);
+      }
+    `,
+  });
+  disposables.push(beamGeo, beamMat);
+  const beam = new THREE.Mesh(beamGeo, beamMat);
+  beam.position.set(MACHINE_LENS[0] + 1.2, MACHINE_LENS[1], MACHINE_LENS[2]);
+  beam.renderOrder = 2;
+  machine.add(beam);
+
+  // Dust motes inside the beam.
+  const moteCount = 120;
+  const motePos = new Float32Array(moteCount * 3);
+  const motes = [];
+  const rand = mulberry32(20261214);
+  for (let i = 0; i < moteCount; i += 1) {
+    motes.push({ t: 0.08 + rand() * 0.92, a: rand() * Math.PI * 2, r: rand() * 0.85, drift: 0.35 + rand() * 0.9 });
+  }
+  const moteGeo = new THREE.BufferGeometry();
+  moteGeo.setAttribute("position", new THREE.BufferAttribute(motePos, 3));
+  const moteTex = keep(spriteTexture(THREE));
+  const moteMat = keep(
+    new THREE.PointsMaterial({
+      size: 0.05,
+      map: moteTex,
+      color: 0xffdca8,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      sizeAttenuation: true,
+    }),
+  );
+  const motePoints = new THREE.Points(moteGeo, moteMat);
+  motePoints.renderOrder = 3;
+  machine.add(motePoints);
+
+  const state = {
+    w: 1,
+    h: 1,
+    time: 0,
+    yaw: 0.34,
+    pitch: -0.08,
+    aimYaw: 0,
+    aimPitch: 0,
+    yawVel: 0,
+    pitchVel: 0,
+    lit: false,
+    litEased: 0,
+    reelSpin: 0,
+    raf: 0,
+    last: 0,
+    running: false,
+    destroyed: false,
+    burst: 0,
+  };
+
+  const REST_YAW = 0.34;
+  const REST_PITCH = -0.08;
+
+  const target = new THREE.Vector3();
+
+  function fit() {
+    const vFov = (camera.fov * Math.PI) / 180;
+    const tanV = Math.tan(vFov / 2);
+    const tanH = tanV * camera.aspect;
+    const center = fitCenter;
+    const half = new THREE.Vector3().subVectors(fitBox.max, fitBox.min).multiplyScalar(0.5);
+    // Fit the box corners through the sway/tilt poses so nothing clips while
+    // the machine turns; 0.86 keeps a 7% margin on every side.
+    const poses = [[0.1, -0.05], [0.5, 0], [0.1, 0.12], [0.5, 0.12], [0.1, -0.22], [0.5, -0.22]];
+    const euler = new THREE.Euler(0, 0, 0, "YXZ");
+    const rot = new THREE.Matrix4();
+    const corner = new THREE.Vector3();
+    let dist = 0;
+    for (const [yaw, pitch] of poses) {
+      euler.set(pitch, yaw, 0);
+      rot.makeRotationFromEuler(euler);
+      for (let ix = -1; ix <= 1; ix += 2) {
+        for (let iy = -1; iy <= 1; iy += 2) {
+          for (let iz = -1; iz <= 1; iz += 2) {
+            corner.set(ix * half.x, iy * half.y, iz * half.z).applyMatrix4(rot);
+            dist = Math.max(dist, corner.z + Math.abs(corner.x) / (0.86 * tanH), corner.z + Math.abs(corner.y) / (0.86 * tanV));
+          }
+        }
+      }
+    }
+    dist = Math.max(dist, fitSphere.radius * 0.6);
+    target.set(center.x, center.y, center.z);
+    camera.position.set(target.x, target.y, target.z + dist);
+    camera.lookAt(target);
+    camera.updateMatrixWorld();
+  }
+
+  // Where the machine's bounding box lands in NDC, from its own corners at the
+  // current pose. Geometric, so the dark plinth still counts as part of the
+  // machine (a lit-pixel measurement would drop it and bias the frame upward).
+  const boxHalf = new THREE.Vector3().subVectors(fitBox.max, fitBox.min).multiplyScalar(0.5);
+  const poseMatrix = new THREE.Matrix4();
+  const poseEuler = new THREE.Euler(0, 0, 0, "YXZ");
+  const probePoint = new THREE.Vector3();
+
+  function projectedBoxBounds() {
+    camera.updateMatrixWorld();
+    poseEuler.set(machine.rotation.x, machine.rotation.y, 0);
+    poseMatrix.makeRotationFromEuler(poseEuler);
+    let x0 = 1;
+    let x1 = -1;
+    let y0 = 1;
+    let y1 = -1;
+    for (let ix = -1; ix <= 1; ix += 2) {
+      for (let iy = -1; iy <= 1; iy += 2) {
+        for (let iz = -1; iz <= 1; iz += 2) {
+          probePoint.set(ix * boxHalf.x, iy * boxHalf.y, iz * boxHalf.z).applyMatrix4(poseMatrix).add(fitCenter).project(camera);
+          x0 = Math.min(x0, probePoint.x);
+          x1 = Math.max(x1, probePoint.x);
+          y0 = Math.min(y0, probePoint.y);
+          y1 = Math.max(y1, probePoint.y);
+        }
+      }
+    }
+    return { x0, x1, y0, y1 };
+  }
+
+  // The box fit is only an estimate — perspective, the yaw and the parts that
+  // sit forward all bias the silhouette. Solve the last bit from the projected
+  // corners, so the machine is dead centre with an even margin at every size.
+  function autoframe() {
+    if (state.w < 80 || state.h < 80) return;
+    for (let pass = 0; pass < 4; pass += 1) {
+      const b = projectedBoxBounds();
+      const tanV = Math.tan((camera.fov * Math.PI) / 360);
+      const dist = camera.position.z - target.z;
+      const halfW = Math.max(0.02, (b.x1 - b.x0) / 2);
+      const halfH = Math.max(0.02, (b.y1 - b.y0) / 2);
+      const scale = Math.min(1.35, Math.max(0.7, Math.max(halfW, halfH) / 0.86));
+      target.x += ((b.x0 + b.x1) / 2) * tanV * camera.aspect * dist;
+      target.y += ((b.y0 + b.y1) / 2) * tanV * dist;
+      camera.position.set(target.x, target.y, target.z + dist * scale);
+      camera.lookAt(target);
+      camera.updateMatrixWorld();
+    }
+  }
+
+  function resize(w, h) {
+    state.w = Math.max(1, w);
+    state.h = Math.max(1, h);
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    renderer.setPixelRatio(dpr);
+    renderer.setSize(state.w, state.h, false);
+    camera.aspect = state.w / state.h;
+    camera.updateProjectionMatrix();
+    fit();
+    autoframe();
+  }
+
+  function aim(nx, ny) {
+    state.aimYaw = Math.max(-1, Math.min(1, nx || 0));
+    state.aimPitch = Math.max(-1, Math.min(1, ny || 0));
+  }
+
+  function setLit(value) {
+    const next = Boolean(value);
+    if (next && !state.lit) state.burst = 1;
+    state.lit = next;
+  }
+
+  const vector = new THREE.Vector3();
+
+  function project(x, y, z) {
+    machine.updateMatrixWorld(true);
+    vector.set(x, y, z).applyMatrix4(machine.matrixWorld).project(camera);
+    return { x: (vector.x * 0.5 + 0.5) * state.w, y: (-vector.y * 0.5 + 0.5) * state.h };
+  }
+
+  function step(dt) {
+    const reduced = reduceMotion();
+    state.time += dt;
+    state.litEased += ((state.lit ? 1 : 0) - state.litEased) * Math.min(1, dt / 240);
+    state.burst = Math.max(0, state.burst - dt / 900);
+
+    // Spring-damped tilt toward the pointer, plus a slow idle float.
+    const idleYaw = reduced ? 0 : Math.sin(state.time / 4200) * 0.06;
+    const idlePitch = reduced ? 0 : Math.sin(state.time / 5300) * 0.03;
+    const targetYaw = REST_YAW + (reduced ? 0 : state.aimYaw * 0.24) + idleYaw;
+    const targetPitch = REST_PITCH + (reduced ? 0 : state.aimPitch * 0.14) + idlePitch;
+    state.yawVel += (targetYaw - state.yaw) * 0.045;
+    state.yawVel *= 0.86;
+    state.yaw += state.yawVel;
+    state.pitchVel += (targetPitch - state.pitch) * 0.045;
+    state.pitchVel *= 0.86;
+    state.pitch += state.pitchVel;
+    machine.rotation.y = state.yaw;
+    machine.rotation.x = state.pitch;
+
+    if (!reduced) state.reelSpin += (dt / 1000) * (0.25 + state.litEased * 2.6);
+    leftReel.rotation.z = state.reelSpin;
+    rightReel.rotation.z = -state.reelSpin * 0.82;
+
+    glassMat.emissiveIntensity = 0.05 + state.litEased * 2.4 + state.burst * 1.6;
+    beamUniforms.uLit.value = state.litEased;
+    beam.visible = state.litEased > 0.01;
+    moteMat.opacity = state.litEased * 0.85;
+    motePoints.visible = moteMat.opacity > 0.01;
+
+    if (moteMat.opacity > 0.01) {
+      for (let i = 0; i < moteCount; i += 1) {
+        const m = motes[i];
+        m.t += (dt / 1000) * 0.06 * m.drift;
+        if (m.t > 1) m.t -= 1;
+        const t = 0.1 + m.t * 0.88;
+        const spread = 0.06 + t * 0.7;
+        const sway = reduced ? 0 : Math.sin(state.time / 900 + i) * 0.03;
+        motePos[i * 3] = MACHINE_LENS[0] + 0.1 + t * 2.3;
+        motePos[i * 3 + 1] = MACHINE_LENS[1] + Math.sin(m.a) * m.r * spread + sway;
+        motePos[i * 3 + 2] = MACHINE_LENS[2] + Math.cos(m.a) * m.r * spread;
+      }
+      moteGeo.attributes.position.needsUpdate = true;
+    }
+  }
+
+  function frame(now) {
+    if (!state.running || state.destroyed) return;
+    const dt = Math.min(64, now - (state.last || now));
+    state.last = now;
+    step(dt);
+    renderer.render(scene, camera);
+    state.raf = requestAnimationFrame(frame);
+  }
+
+  function start() {
+    if (state.running || state.destroyed) return;
+    state.running = true;
+    state.last = 0;
+    state.raf = requestAnimationFrame(frame);
+  }
+
+  function stop() {
+    state.running = false;
+    if (state.raf) cancelAnimationFrame(state.raf);
+    state.raf = 0;
+  }
+
+  function sample() {
+    renderer.render(scene, camera);
+    const gl = renderer.getContext();
+    const w = gl.drawingBufferWidth;
+    const h = gl.drawingBufferHeight;
+    const buf = new Uint8Array(w * h * 4);
+    gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+    let lit = 0;
+    let minX = w;
+    let maxX = -1;
+    let minY = h;
+    let maxY = -1;
+    for (let y = 0; y < h; y += 1) {
+      for (let x = 0; x < w; x += 1) {
+        const i = (y * w + x) * 4;
+        if (buf[i] > 10 || buf[i + 1] > 10 || buf[i + 2] > 10) {
+          lit += 1;
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+    const box =
+      maxX < 0
+        ? null
+        : { x0: +(minX / w).toFixed(3), x1: +(maxX / w).toFixed(3), y0: +(1 - maxY / h).toFixed(3), y1: +(1 - minY / h).toFixed(3) };
+    return { engine: "webgl", lit, width: w, height: h, box };
+  }
+
+  function destroy() {
+    stop();
+    state.destroyed = true;
+    machine.traverse((child) => {
+      if (child.isMesh || child.isPoints) child.geometry?.dispose?.();
+    });
+    for (const item of disposables) item.dispose?.();
+    if (envRT) envRT.dispose();
+    if (pmrem) pmrem.dispose();
+    renderer.dispose();
+    renderer.forceContextLoss?.();
+  }
+
+  resize(state.w, state.h);
+
+  return { resize, aim, setLit, burst: () => {}, settle: () => {}, project, start, stop, destroy, sample, spin: () => state.reelSpin };
+}
+
+// ── one facade, two engines ─────────────────────────────────────────────────
+// The canvas is never touched with getContext("2d") until WebGL has been ruled
+// out: a 2D context would lock it against the WebGL renderer.
+let threePromise = null;
+function loadThree() {
+  if (!threePromise) threePromise = import("./vendor/three.module.min.js");
+  return threePromise;
+}
+
+export function createProjectorRenderer(canvas, options = {}) {
+  let engine = null;
+  let engineName = "pending";
+  let size = { w: 1, h: 1 };
+  let destroyed = false;
+  let started = false;
+  let current = canvas;
+
+  function fallback() {
+    if (destroyed) return;
+    engine = createCanvasEngine(current, options);
+    engineName = "canvas";
+    engine.resize(size.w, size.h);
+    if (started) engine.start();
+  }
+
+  loadThree()
+    .then((THREE) => {
+      if (destroyed) return;
+      let supported = false;
+      try {
+        const probe = document.createElement("canvas");
+        supported = Boolean(probe.getContext("webgl2") || probe.getContext("webgl"));
+      } catch {
+        supported = false;
+      }
+      if (!supported) {
+        fallback();
+        return;
+      }
+      try {
+        engine = createWebglEngine(THREE, current, options);
+        engineName = "webgl";
+        engine.resize(size.w, size.h);
+        if (started) engine.start();
+      } catch (error) {
+        console.warn("projector: WebGL unavailable, using the canvas engine", error);
+        fallback();
+      }
+    })
+    .catch(() => fallback());
+
+  const api = {
+    get canvas() {
+      return current;
+    },
+    engine() {
+      return engineName;
+    },
+    resize(w, h) {
+      size = { w: Math.max(1, w), h: Math.max(1, h) };
+      engine?.resize(size.w, size.h);
+    },
+    // The canvas engine positions the machine itself; the WebGL one centres it.
+    setViewport() {},
+    fitScale() {
+      return 1;
+    },
+    aim(nx, ny) {
+      engine?.aim(nx, ny);
+    },
+    setLit(value) {
+      engine?.setLit(value);
+    },
+    burst() {
+      engine?.burst?.();
+    },
+    settle() {
+      engine?.settle?.();
+    },
+    lensPoint() {
+      if (engine?.project) return engine.project(...MACHINE_LENS);
+      if (engine?.lensPoint) return engine.lensPoint();
+      return { x: size.w / 2, y: size.h / 2 };
+    },
+    anchorPoint(index) {
+      if (engine?.project) return engine.project(...MACHINE_ANCHORS[index % MACHINE_ANCHORS.length]);
+      return api.lensPoint();
+    },
+    sample() {
+      if (engine?.sample) return engine.sample();
+      return { engine: engineName, lit: 0 };
+    },
+    start() {
+      started = true;
+      engine?.start();
+    },
+    stop() {
+      started = false;
+      engine?.stop();
+    },
+    destroy() {
+      destroyed = true;
+      engine?.destroy();
+    },
+  };
+
+  return api;
 }

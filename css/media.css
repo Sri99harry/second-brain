@@ -3415,7 +3415,7 @@ a.pl-credit:hover {
   align-items: center;
   justify-content: safe center;
   gap: var(--s6);
-  padding: clamp(28px, 8vh, 88px) 20px var(--s7);
+  padding: clamp(18px, 3.5vh, 40px) 20px clamp(18px, 3.5vh, 40px);
   background:
     radial-gradient(72% 48% at 50% 42%, rgba(6, 8, 13, 0), rgba(3, 4, 8, 0.6) 76%),
     radial-gradient(120% 90% at 50% 4%, rgba(103, 183, 209, 0.05), transparent 56%);
@@ -3431,7 +3431,7 @@ a.pl-credit:hover {
 
 /* No box around the machine: the flame and the beam must run past the lens. */
 .portal-hero {
-  width: min(320px, 62vw);
+  width: min(460px, 78vw);
   cursor: pointer;
   border-radius: 18px;
   outline-offset: 10px;
@@ -3451,8 +3451,8 @@ a.pl-credit:hover {
    reels, film, beam and motes — sized to its box and DPR-fitted. */
 .projector-canvas {
   display: block;
-  width: min(340px, 64vw);
-  aspect-ratio: 5 / 4;
+  width: 100%;
+  aspect-ratio: 4 / 3;
 }
 
 .portal-hint {
@@ -3679,7 +3679,7 @@ a.pl-credit:hover {
      eight worlds form the ring around the projector without a second markup. */
   .portal-stage {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) clamp(250px, 25vw, 350px) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) clamp(320px, 36vw, 520px) minmax(0, 1fr);
     grid-template-rows: repeat(4, minmax(0, auto));
     align-content: center;
     column-gap: clamp(44px, 5vw, 92px);
@@ -3692,14 +3692,12 @@ a.pl-credit:hover {
     grid-row: 1 / -1;
     align-self: center;
     justify-self: center;
+    width: 100%;
   }
 
   .portal-hero {
-    width: auto;
-  }
-
-  .projector-canvas {
-    width: min(340px, 24vw);
+    width: 100%;
+    max-width: 460px;
   }
 
   .portal-filaments {
