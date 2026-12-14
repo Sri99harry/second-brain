@@ -138,6 +138,72 @@
       const detail = document.createElement("p");
       detail.id = "geom-detail";
       document.body.append(report, detail);
+
+      // v62: the Books portal has the same two states as Cinema, but its own
+      // engine, palette and empty-world rule. This prints a stable token the
+      // browser run asserts: State A holds no cards and no filaments, State B
+      // shows every live world and draws one filament per live world only.
+      const portalCheck = () => {
+        const stage = document.querySelector(".portal-stage");
+        let note = document.getElementById("portal-check");
+        if (!note) {
+          note = document.createElement("p");
+          note.id = "portal-check";
+          document.body.append(note);
+        }
+        if (!stage) {
+          note.textContent = "BOOK PORTAL MISSING";
+          return;
+        }
+        const ring = document.querySelector("#portal-ring");
+        const canvasEl = document.querySelector("canvas.portal-canvas");
+        const cards = [...document.querySelectorAll(".portal-node")];
+        const live = cards.filter((n) => n.dataset.empty !== "true");
+        const empty = cards.filter((n) => n.dataset.empty === "true");
+        const visible = cards.filter((n) => {
+          const b = n.getBoundingClientRect();
+          return b.width > 1 && b.height > 1 && getComputedStyle(n).display !== "none";
+        }).length;
+        const filaments = [...document.querySelectorAll("path.portal-filament")];
+        const drawn = filaments.map((p) => p.dataset.anchor);
+        const orphans = empty.filter((n) => drawn.includes(n.dataset.anchor)).length;
+        const lit = stage.classList.contains("is-lit");
+        const ringHidden = ring ? ring.hasAttribute("hidden") : true;
+        const ringDisplay = ring ? getComputedStyle(ring).display : "missing";
+        const stageBox = stage.getBoundingClientRect();
+        const canvasBox = canvasEl?.getBoundingClientRect();
+        const sized = Boolean(canvasBox && canvasBox.width > 40 && canvasBox.height > 30);
+        const fullStage = Boolean(
+          canvasBox &&
+            Math.abs(canvasBox.width - stageBox.width) <= 2 &&
+            Math.abs(canvasBox.height - stageBox.height) <= 2,
+        );
+        const noPointer = canvasEl ? getComputedStyle(canvasEl).pointerEvents === "none" : false;
+        let engine = "none";
+        let painted = -1;
+        try {
+          const sample = canvasEl?.__booksRenderer?.sample?.();
+          if (sample) {
+            engine = sample.engine;
+            painted = sample.painted ?? -1;
+          }
+        } catch {
+          engine = "sample-failed";
+        }
+        const base = `engine=${engine} canvas=${fullStage ? "full-stage" : "clipped"} pointer=${noPointer ? "none" : "LIVE"} live=${live.length} empty=${empty.length}`;
+        if (!lit) {
+          note.textContent =
+            ringHidden && ringDisplay === "none" && visible === 0 && filaments.length === 0 && sized && fullStage && noPointer && engine !== "none" && engine !== "pending" && engine !== "sample-failed"
+              ? `BOOK PORTAL A OK ${base}`
+              : `BOOK PORTAL A BAD nodes=${visible} ring=${ringDisplay}/${ringHidden ? "hidden" : "shown"} filaments=${filaments.length} sized=${sized} ${base}`;
+          return;
+        }
+        note.textContent =
+          visible === live.length && live.length === 8 && filaments.length === live.length && orphans === 0 && fullStage && noPointer && engine !== "none" && engine !== "pending" && engine !== "sample-failed" && painted !== 0
+            ? `BOOK PORTAL B OK nodes=${visible} filaments=${filaments.length} orphans=${orphans} painted=${painted} ${base}`
+            : `BOOK PORTAL B BAD nodes=${visible}/${live.length} filaments=${filaments.length} orphans=${orphans} painted=${painted} ${base}`;
+      };
+
       const measure = () => {
         const list = overlaps();
         const width = document.documentElement.scrollWidth;
@@ -145,6 +211,7 @@
         const cols = (sel) => getComputedStyle(document.querySelector(sel) ?? document.body).gridTemplateColumns;
         report.textContent = list.length || width > window.innerWidth + 1 ? "GEOM BAD" : "GEOM OK";
         detail.textContent = `GEOM detail n=${list.length} width=${width}/${window.innerWidth} view=${box("#view")} body=${box("#books-body")} section=${box(".hub-section")} grid=${box(".hub-grid")} cols=${cols(".hub-grid")} card=${box(".hub-card")} ${list.slice(0, 3).join(" | ")}`;
+        portalCheck();
       };
       measure();
       setInterval(measure, 250);

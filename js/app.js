@@ -22,7 +22,7 @@ import { renderTriage } from "./views/triage.js";
 import { renderShelves } from "./views/shelves.js";
 import { renderPlaylists } from "./views/playlists.js";
 import { cinemaIsLive, leaveCinema, renderCinema } from "./views/cinema.js";
-import { renderBooks } from "./views/books.js";
+import { booksIsLive, leaveBooks, renderBooks } from "./views/books.js";
 import { renderSettings } from "./views/settings.js";
 import { isFillRunning } from "./tmdb-bulk.js";
 import { toast, hideToast, esc } from "./util.js";
@@ -228,7 +228,11 @@ function render() {
   // The cinema portal gets the same treatment: its canvas stops when another
   // route takes over, and the shell chrome stays but the FAB steps aside.
   document.body.classList.toggle("on-cinema", route.name === "cinema");
+  document.body.classList.toggle("on-books", route.name === "books");
   if (route.name !== "cinema" && cinemaIsLive()) leaveCinema();
+  // Both portal rooms run a render loop and a ResizeObserver: leaving the route
+  // has to stop them, or the book keeps painting behind another view.
+  if (route.name !== "books" && booksIsLive()) leaveBooks();
   // Cinema and Books are the two shelves that need the full width; every other
   // view keeps the reading column.
   view.classList.toggle(

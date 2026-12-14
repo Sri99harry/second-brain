@@ -3825,6 +3825,45 @@ a.pl-credit:hover {
 }
 
 /* Hide the floating add button on the cinema route, as on the brain route. */
-body.on-cinema .fab {
+body.on-cinema .fab,
+body.on-books .fab {
+  display: none;
+}
+
+/* ── v62: the Book Portal — the same stage, the object a library is made of ── */
+/* Cinema's lamp is gold; the book's light is that same warmth landing on paper.
+   Both rooms share every portal rule above, so only the palette and the hero's
+   measure differ: the book spread needs a little less width than the machine. */
+.portal-stage--books {
+  --portal-gold: #e9bd8b;
+  --book-paper: #efe3cb;
+  --book-paper-edge: #d8c8a6;
+  --book-cover: #251a2b;
+  --book-cover-edge: #3a2b42;
+  --book-ember: #e9b884;
+}
+
+.portal-stage--books .portal-hero {
+  width: min(580px, 84vw);
+  aspect-ratio: 4 / 3;
+}
+
+/* The book's canvas spans the whole stage so the reading glow and the motes
+   lift freely past the spread; it must sit under the hero, the ring and the
+   hint, and never eat a click or a card tap. */
+.portal-canvas {
+  display: block;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 0;
+}
+
+/* A world with no books behind it keeps its grid slot and nothing else: no
+   card, no link, and no filament pointing at it (js/portal-stage.js skips a
+   node marked data-empty). */
+.portal-node.is-empty {
   display: none;
 }

@@ -120,6 +120,47 @@ export function hubCards(nodes, axis) {
     .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
 }
 
+// ── the eight Book Worlds around the open book ─────────────────────────────
+// Ring order is the portal's, not the data's: two columns of four, left column
+// top to bottom then right. Every world resolves to a card the hub can draw, so
+// a door never opens a page that is not there. A world with no book behind it
+// keeps its slot (the grid needs the row) and is marked empty, so the view
+// draws no filament to it and no dead link.
+export const BOOK_WORLDS = [
+  { key: "all", axis: "status", value: "", label: "All Books", icon: "▤", side: "left", row: 0, blurb: "The whole shelf" },
+  { key: "genre", axis: "genre", label: "Genres", icon: "❖", side: "right", row: 0, blurb: "Fiction, memoir, essays" },
+  { key: "author", axis: "author", label: "Authors", icon: "✎", side: "left", row: 1, blurb: "Who wrote them" },
+  { key: "progress", axis: "status", value: "progress", label: "Reading", icon: "◗", side: "right", row: 1, blurb: "Open right now" },
+  { key: "adapted", axis: "status", value: "adapted", label: "Adapted to Cinema", icon: "▷", side: "left", row: 2, blurb: "Books that became films" },
+  { key: "todo", axis: "status", value: "todo", label: "Want to Read", icon: "◌", side: "right", row: 2, blurb: "Waiting on the pile" },
+  { key: "hold", axis: "status", value: "hold", label: "On Hold", icon: "❙", side: "left", row: 3, blurb: "Paused mid-book" },
+  { key: "complete", axis: "status", value: "complete", label: "Completed", icon: "✓", side: "right", row: 3, blurb: "Read to the end" },
+];
+
+// Measured, never typed in: the shelf's own cards decide each world's count,
+// its label (a genre door is named after the genre it opens) and its link.
+export function bookWorlds(nodes) {
+  const statusCards = hubCards(nodes, "status");
+  const genreCards = hubCards(nodes, "genre").filter((card) => card.count > 0);
+  const authorCards = hubCards(nodes, "author").filter((card) => card.count > 0);
+  return BOOK_WORLDS.map((world) => {
+    let card = null;
+    if (world.axis === "genre") card = genreCards[0] ?? null;
+    else if (world.axis === "author") card = authorCards[0] ?? null;
+    else card = statusCards.find((entry) => entry.value === (world.value ?? "")) ?? null;
+    const count = card?.count ?? 0;
+    return {
+      ...world,
+      label: card?.name ?? world.label,
+      count,
+      live: count > 0,
+      href: card && count > 0 ? subHref(world.axis, card.slug) : "",
+      note: world.blurb,
+    };
+  });
+}
+
+
 // Up to three covers for a card's collage, newest first, never the same cover
 // twice. Cards with no cover anywhere stay blank and get the axis gradient.
 export function hubCardArt(nodes, axis, card, limit = 3) {

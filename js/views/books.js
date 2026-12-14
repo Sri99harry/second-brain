@@ -3,10 +3,8 @@ import { TYPE_MARK } from "../parser.js";
 import { BOOK_SORTS, BOOK_STATUS_DEFAULT, bookGroupFor } from "../catalog.js";
 import {
   booksOnShelf,
+  bookWorlds,
   countLabel,
-  hubCards,
-  hubSearch,
-  hubSections,
   isBookAxis,
   matchesBookCategory,
   readSubState,
@@ -15,13 +13,15 @@ import {
   subPage,
 } from "../books-lib.js";
 import { emptyState } from "../rows.js";
-import { esc, go, hueOf, posterPair, watchPosters } from "../util.js";
+import { bookPalette, createBookRenderer } from "../book-renderer.js";
+import { mountPortal } from "../portal-stage.js";
+import { esc, hueOf, posterPair, watchPosters } from "../util.js";
 
 watchPosters();
 
-// Books, in the same two screens Cinema has: `#/books` is the hub (a search box,
-// then cards for the shelves, genres and authors), and `#/books/<axis>/<slug>` is
-// one category with its own search, sort and grid/list.
+// `#/books` is the Book portal: one open hardcover, eight worlds around it, in
+// the same two states as Cinema. `#/books/<axis>/<slug>` is still one category
+// with its own search, sort and grid/list.
 
 const ADD_LABEL = "+ Add a book";
 const ADD_ATTR = `data-open-capture data-capture-type="book"`;
@@ -117,52 +117,6 @@ function addButton() {
   return `<button class="btn btn-quiet" type="button" data-open-capture data-capture-type="book">+ Add</button>`;
 }
 
-function hubCardHtml(section, entry) {
-  const art = entry.art ?? [];
-  const artHtml = art.length
-    ? `<span class="hub-art${art.length > 1 ? " is-collage" : " is-single"}" aria-hidden="true">${art
-        .map(
-          (src) =>
-            `<img src="${esc(src)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" />`,
-        )
-        .join("")}</span>`
-    : `<span class="hub-art is-blank" aria-hidden="true"></span>`;
-  return `<a class="hub-card" href="${esc(subHref(section.key, entry.slug))}" data-axis="${esc(
-    section.key,
-  )}" data-layout="${esc(section.layout ?? "compact")}">
-      ${artHtml}
-      <span class="hub-shade" aria-hidden="true"></span>
-      <span class="hub-body">
-        <span class="hub-name">${esc(entry.name)}</span>
-        ${
-          entry.note
-            ? `<span class="hub-note" title="Also in this shelf: ${esc(entry.noteTitle)}">${esc(entry.note)}</span>`
-            : ""
-        }
-        <span class="hub-count">${bookCount(entry.count)}</span>
-      </span>
-    </a>`;
-}
-
-function hubSectionHtml(section) {
-  const more =
-    section.expandable || section.expanded
-      ? `<button class="hub-more" type="button" data-hub-more="${esc(section.key)}" aria-expanded="${
-          section.expanded
-        }">${section.expanded ? "Show less" : `Show all (${section.total})`}</button>`
-      : "";
-  return `<section class="hub-section" aria-labelledby="hub-${esc(section.key)}" data-axis="${esc(section.key)}">
-      <div class="hub-head">
-        <h3 id="hub-${esc(section.key)}">${esc(section.label)}</h3>
-        <span class="count">${section.total}</span>
-        ${more}
-      </div>
-      <div class="hub-grid" data-layout="${esc(section.layout ?? "compact")}">${section.cards
-        .map((entry) => hubCardHtml(section, entry))
-        .join("")}</div>
-    </section>`;
-}
-
 // The Notion "Adapted to Cinema" view: a row holds two links (the book and the
 // film), so it cannot itself be an <a> — the browser would hoist the inner one.
 function adaptedRows(nodes) {
@@ -187,123 +141,91 @@ function adaptedRows(nodes) {
     .join("")}</div>`;
 }
 
-function hubBodyHtml(nodes, expanded) {
-  const shelf = booksOnShelf(nodes);
-  if (!shelf.length) {
-    return emptyHtml({
-      title: "No books yet",
-      body: "The shelf is empty. Add a book, or run the Notion import in Settings to bring the Book World across.",
-    });
-  }
-  return hubSections(nodes, { expanded })
-    .filter((section) => section.cards.length)
-    .map(hubSectionHtml)
-    .join("");
+// ── the book portal (State A: the room waiting, State B: eight worlds) ─────
+// `#/books` is the same composition as Cinema — one rendered object in the
+// obsidian void, an invisible hero that takes the click and the drag, and
+// eight worlds around it — but the object here is the thing the library is made
+// of: a hardcover lying open, its gutter warm with reading light. Clicking the
+// book ignites it: light floods the pages, dust rises off the spread and the
+// worlds bloom outward along filaments. Escape folds it back to State A.
+
+let bookPortal = null;
+
+export function booksIsLive() {
+  return Boolean(bookPortal);
 }
 
-function renderHub(view, route) {
+export function leaveBooks() {
+  bookPortal?.stop();
+  bookPortal = null;
+}
+
+// An empty world keeps its grid slot — the column must not collapse — but it
+// draws no filament and holds no link, so no line points at a door that opens
+// nothing.
+function worldNodeHtml(world, index) {
+  const side = esc(world.side ?? "left");
+  const slot = `--i:${index};--row:${world.row ?? 0}`;
+  if (!world.live) {
+    return `<span class="portal-node is-empty" data-side="${side}" data-anchor="${index}" data-empty="true" style="${slot}" aria-hidden="true"></span>`;
+  }
+  const n = String(index + 1).padStart(2, "0");
+  return `<a class="portal-node" href="${esc(world.href)}" data-world="${esc(world.key)}" data-side="${side}" data-anchor="${index}" style="${slot}">
+      <span class="portal-node-badge" aria-hidden="true">${world.icon}</span>
+      <span class="portal-node-body">
+        <span class="portal-node-name"><span class="portal-node-n">${n} /</span> ${esc(world.label)}</span>
+        <span class="portal-node-blurb">${esc(world.note)}</span>
+        <span class="portal-node-count">${esc(bookCount(world.count))}</span>
+      </span>
+    </a>`;
+}
+
+function renderBookPortal(view) {
   const nodes = all();
-  const state = readSubState(route.query);
-  const expanded = {};
   const shelf = booksOnShelf(nodes);
-  // "On Hold" only exists as a shelf when a stored book uses it; the select
-  // mirrors the same list so the two filters can never disagree.
-  const statusCards = hubCards(nodes, "status").filter((card) => card.slug !== "all" && card.count > 0);
-  const recent = shelf
-    .slice()
-    .sort((a, b) => String(b.createdAt ?? "").localeCompare(String(a.createdAt ?? "")))
-    .slice(0, 12);
 
+  // Nothing on the shelf: a portal into an empty library would be a dead room,
+  // so say what is missing and offer the two ways to fill it.
+  if (!shelf.length) {
+    view.innerHTML = `
+      <header class="cinema-head">
+        <div class="section-head"><h2>Books</h2><span class="count">0 books</span></div>
+        <div class="cinema-head-actions">${addButton()}</div>
+      </header>
+      ${emptyHtml({
+        title: "The shelf is empty",
+        body: "Add the first book, or run the Notion import in Settings to bring the Book World across.",
+      })}`;
+    return;
+  }
+
+  const worlds = bookWorlds(nodes);
   view.innerHTML = `
-    <header class="cinema-head">
-      <div class="section-head">
-        <h2>Books</h2>
-        <span class="count" id="books-count">${bookCount(shelf.length)}</span>
-      </div>
-      <div class="cinema-head-actions">${addButton()}</div>
-    </header>
-    ${
-      statusCards.length > 1
-        ? `<div class="hub-selects hub-selects-solo"><label class="hub-select"><span>Status</span>
-          <select data-hub-jump="status"><option value="">Any status</option>${statusCards
-            .map(
-              (card) =>
-                `<option value="${esc(subHref("status", card.slug))}">${esc(card.name)} (${card.count})</option>`,
-            )
-            .join("")}</select>
-        </label></div>`
-        : ""
-    }
-    ${
-      recent.length > 1
-        ? `<section class="media-rail" aria-labelledby="rail-books-recent">
-        <div class="media-rail-head">
-          <h3 id="rail-books-recent">Recently added</h3>
-          <a class="rail-more" href="${esc(subHref("status", "all"))}">See all <span aria-hidden="true">→</span></a>
+    <div class="portal-stage portal-stage--books">
+      <canvas class="portal-canvas" aria-hidden="true"></canvas>
+      <div class="portal-center">
+        <div class="portal-hero" role="button" tabindex="0" aria-pressed="false" aria-label="An open hardcover with ${esc(bookCount(shelf.length))} in its pages. Activate to open the Book Worlds. Drag to turn the book.">
+          <span class="portal-grip" aria-hidden="true">Drag to turn</span>
         </div>
-        <ul class="media-rail-track">
-          ${recent
-            .map(
-              (node) => `<li class="media-rail-item">
-            <a class="media-rail-card" href="#/node/${esc(node.id)}" data-media-open="${esc(node.id)}">
-              ${artOf(node, "rail-poster")}
-              <span class="rail-title">${esc(node.title)}</span>
-              <span class="rail-sub">${esc(subtitle(node))}</span>
-            </a>
-          </li>`,
-            )
-            .join("")}
-        </ul>
-      </section>`
-        : ""
-    }
-    ${searchField(state, "Search every book, author or genre", "Search books")}
-    <div id="books-body"></div>`;
+        <p class="portal-hint" id="portal-hint">
+          <span id="portal-hint-text">Click the open book to enter the Book Worlds <span class="portal-bullet" aria-hidden="true">•</span> ${esc(bookCount(shelf.length))}</span>
+          <span class="portal-caret" aria-hidden="true"></span>
+        </p>
+      </div>
+      <svg class="portal-filaments" aria-hidden="true" focusable="false"></svg>
+      <nav class="portal-ring" id="portal-ring" aria-label="Book worlds" aria-hidden="true" hidden>
+        ${worlds.map(worldNodeHtml).join("")}
+      </nav>
+    </div>`;
 
-  const body = view.querySelector("#books-body");
-  const input = view.querySelector("#books-q");
-
-  view.querySelectorAll("[data-hub-jump]").forEach((select) => {
-    select.addEventListener("change", () => {
-      if (select.value) go(select.value);
-    });
+  const canvasEl = view.querySelector(".portal-canvas");
+  const idleHint = `Click the open book to enter the Book Worlds <span class="portal-bullet" aria-hidden="true">•</span> ${esc(bookCount(shelf.length))}`;
+  const litHint = `Second click closes the book <span class="portal-bullet" aria-hidden="true">•</span> Press Escape to return`;
+  bookPortal = mountPortal(view, {
+    renderer: createBookRenderer(canvasEl, { palette: bookPalette() }),
+    idleHint,
+    litHint,
   });
-
-  const draw = () => {
-    if (!state.q) {
-      body.innerHTML = hubBodyHtml(nodes, expanded);
-      return;
-    }
-    const shown = hubSearch(nodes, state.q);
-    const adapted = shown.filter((node) => matchesBookCategory(node, "status", "adapted"));
-    body.innerHTML = shown.length
-      ? `<div class="cinema-results-head"><p class="results-line">${bookCount(shown.length)} matching “${esc(
-          state.q,
-        )}”</p></div>${resultsHtml(shown, state)}${
-          adapted.length ? `<div class="cinema-results-head"><p class="results-line">Adapted to cinema</p></div>${adaptedRows(adapted)}` : ""
-        }`
-      : emptyHtml({
-          title: "Nothing matches that search",
-          body: `No book matches “${state.q}”. Try an author, a genre or a year.`,
-        });
-  };
-
-  body.addEventListener("click", (event) => {
-    const button = event.target.closest?.("[data-hub-more]");
-    if (!button) return;
-    const key = button.dataset.hubMore;
-    expanded[key] = !expanded[key];
-    body.innerHTML = hubBodyHtml(nodes, expanded);
-    body.querySelector(`[data-hub-more="${key}"]`)?.focus();
-  });
-
-  input.addEventListener("input", () => {
-    state.q = input.value.trim();
-    history.replaceState(null, "", state.q ? `#/books?q=${encodeURIComponent(state.q)}` : "#/books");
-    draw();
-  });
-
-  draw();
 }
 
 function renderSubPage(view, route) {
@@ -408,7 +330,7 @@ function renderSubPage(view, route) {
 
 export function renderBooks(view, route) {
   if (route.segments && route.segments.length > 2 && isBookAxis(route.segments[1])) renderSubPage(view, route);
-  else renderHub(view, route);
+  else renderBookPortal(view);
 
   view.querySelectorAll(".shelf-art img").forEach((img) => {
     img.addEventListener("error", () => {

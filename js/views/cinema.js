@@ -19,6 +19,7 @@ import {
 } from "../cinema-lib.js";
 import { emptyState } from "../rows.js";
 import { projectorPalette, buildProjectorCloud, createProjectorRenderer } from "../projector-renderer.js";
+import { mountPortal } from "../portal-stage.js";
 import { projectorSound } from "../audio.js";
 import { esc, go, hueOf, posterPair, watchPosters } from "../util.js";
 
@@ -420,48 +421,16 @@ function renderSubPage(view, route) {
 // (State B): the beam blooms, the reels spin up and the worlds bloom outward
 // along filament lines. Escape or a second click folds everything back.
 
-let portal = {
-  live: false,
-  lit: false,
-  onKey: null,
-  observer: null,
-  renderer: null,
-  onMove: null,
-  onResize: null,
-  anchorRaf: 0,
-  onDragMove: null,
-  onDragEnd: null,
-};
+// The live portal controller (js/portal-stage.js), or null in State A off page.
+let portal = null;
 
 export function cinemaIsLive() {
-  return portal.live;
+  return Boolean(portal);
 }
 
 export function leaveCinema() {
-  if (!portal.live) return;
-  if (portal.onKey) window.removeEventListener("keydown", portal.onKey);
-  if (portal.onMove) window.removeEventListener("pointermove", portal.onMove);
-  if (portal.onResize) window.removeEventListener("resize", portal.onResize);
-  if (portal.onDragMove) window.removeEventListener("pointermove", portal.onDragMove);
-  if (portal.onDragEnd) {
-    window.removeEventListener("pointerup", portal.onDragEnd);
-    window.removeEventListener("pointercancel", portal.onDragEnd);
-  }
-  if (portal.observer) portal.observer.disconnect();
-  if (portal.anchorRaf) cancelAnimationFrame(portal.anchorRaf);
-  portal.renderer?.destroy();
-  portal = {
-    live: false,
-    lit: false,
-    onKey: null,
-    observer: null,
-    renderer: null,
-    onMove: null,
-    onResize: null,
-    anchorRaf: 0,
-    onDragMove: null,
-    onDragEnd: null,
-  };
+  portal?.stop();
+  portal = null;
 }
 
 // One world's counts, measured from the shelf — never typed in.
@@ -490,73 +459,7 @@ function portalCardHtml(world, nodes) {
     </a>`;
 }
 
-// Filaments are measured, not designed: each badge's projector-facing edge is
-// joined to its own point on the machine's silhouette. The points come from the
-// renderer's 3D projection, so the lines stay glued to the machine while it
-// sways and tilts.
-function stagePointFor(stage, renderer, canvasEl, point) {
-  const stageBox = stage.getBoundingClientRect();
-  const canvasBox = (renderer.canvas ?? canvasEl).getBoundingClientRect();
-  return { x: canvasBox.left - stageBox.left + point.x, y: canvasBox.top - stageBox.top + point.y, stageBox };
-}
 
-function drawFilaments(stage, svg, renderer, canvasEl) {
-  const { stageBox } = stagePointFor(stage, renderer, canvasEl, { x: 0, y: 0 });
-  if (!stageBox.width) return;
-  const parts = [];
-  let i = 0;
-  for (const card of stage.querySelectorAll(".portal-node")) {
-    const badge = card.querySelector(".portal-node-badge") ?? card;
-    const b = badge.getBoundingClientRect();
-    const sx = (card.dataset.side === "right" ? b.left : b.right) - stageBox.left;
-    const sy = b.top - stageBox.top + b.height / 2;
-    const far = stagePointFor(stage, renderer, canvasEl, renderer.anchorPoint(i));
-    const cx = sx + (far.x - sx) * 0.58;
-    const cy = sy + (far.y - sy) * 0.14;
-    parts.push(
-      `<path class="portal-filament" style="--i:${i}" data-anchor="${i}" data-sx="${sx.toFixed(1)}" data-sy="${sy.toFixed(1)}" data-cx="${cx.toFixed(1)}" data-cy="${cy.toFixed(1)}" d="M${sx.toFixed(1)} ${sy.toFixed(1)} Q${cx.toFixed(1)} ${cy.toFixed(1)} ${far.x.toFixed(1)} ${far.y.toFixed(1)}" />`,
-    );
-    i += 1;
-  }
-  svg.setAttribute("viewBox", `0 0 ${Math.round(stageBox.width)} ${Math.round(stageBox.height)}`);
-  svg.innerHTML = parts.join("");
-  for (const path of svg.querySelectorAll("path")) {
-    path.style.setProperty("--len", `${path.getTotalLength()}`);
-    path.classList.add("is-drawn");
-  }
-}
-
-// Cheap per-frame pass: keeps each filament's far end on its own anchor as the
-// machine breathes, sways and answers the pointer, without rebuilding the paths.
-function followAnchors(stage, svg, renderer, canvasEl) {
-  if (!portal.live || !portal.lit) {
-    portal.anchorRaf = 0;
-    return;
-  }
-  const stageBox = stage.getBoundingClientRect();
-  const canvasBox = (renderer.canvas ?? canvasEl).getBoundingClientRect();
-  const ox = canvasBox.left - stageBox.left;
-  const oy = canvasBox.top - stageBox.top;
-  for (const path of svg.querySelectorAll("path")) {
-    const anchor = renderer.anchorPoint(Number(path.dataset.anchor) || 0);
-    path.setAttribute("d", `M${path.dataset.sx} ${path.dataset.sy} Q${path.dataset.cx} ${path.dataset.cy} ${(ox + anchor.x).toFixed(1)} ${(oy + anchor.y).toFixed(1)}`);
-  }
-  portal.anchorRaf = requestAnimationFrame(() => followAnchors(stage, svg, renderer, canvasEl));
-}
-
-// The canvas spans the whole stage so the beam can reach past the cards; the
-// machine itself is framed inside the hero's box, which stays the hit target.
-function fitRenderer(renderer, canvasEl, heroEl) {
-  const box = canvasEl.getBoundingClientRect();
-  const w = Math.max(1, box.width);
-  const h = Math.max(1, box.height);
-  let frame = null;
-  const hero = heroEl?.getBoundingClientRect();
-  if (hero && hero.width > 1 && hero.height > 1) {
-    frame = { x: hero.left - box.left, y: hero.top - box.top, w: hero.width, h: hero.height };
-  }
-  renderer.resize(w, h, frame);
-}
 
 function renderPortal(view) {
   const nodes = all().filter((node) => node.type === "movie" || node.type === "series");
@@ -583,155 +486,18 @@ function renderPortal(view) {
       </nav>
     </div>`;
 
-  const stage = view.querySelector(".portal-stage");
-  const heroEl = view.querySelector(".portal-hero");
-  const ring = view.querySelector("#portal-ring");
-  const hintText = view.querySelector("#portal-hint-text");
-  const filaments = view.querySelector(".portal-filaments");
   const canvasEl = view.querySelector(".projector-canvas");
   const idleHint = `Click the projector to enter the Cinema World <span class="portal-bullet" aria-hidden="true">•</span> ${esc(titleCount(nodes.length))}`;
   const litHint = `Second click returns to State A <span class="portal-bullet" aria-hidden="true">•</span> Press Escape to return`;
-  portal = {
-    live: true,
-    lit: false,
-    onKey: null,
-    observer: null,
-    renderer: null,
-    onMove: null,
-    onResize: null,
-    anchorRaf: 0,
-    onDragMove: null,
-    onDragEnd: null,
-  };
-
-  const renderer = createProjectorRenderer(canvasEl, {
-    palette: projectorPalette(),
-    cloud: buildProjectorCloud(),
+  portal = mountPortal(view, {
+    renderer: createProjectorRenderer(canvasEl, {
+      palette: projectorPalette(),
+      cloud: buildProjectorCloud(),
+    }),
+    idleHint,
+    litHint,
+    sound: projectorSound,
   });
-  portal.renderer = renderer;
-  canvasEl.__cinemaRenderer = renderer;
-  fitRenderer(renderer, canvasEl, heroEl);
-  renderer.start();
-
-  // The stage changes height in both directions — the eight cards arrive on
-  // ignite and leave on Escape — and the canvas spans it, so every change has
-  // to re-fit the machine or the picture is stretched.
-  portal.observer = new ResizeObserver(() => {
-    fitRenderer(renderer, canvasEl, heroEl);
-    if (portal.lit) requestAnimationFrame(redraw);
-  });
-  portal.observer.observe(stage);
-
-
-  const redraw = () => {
-    if (!portal.lit) return;
-    drawFilaments(stage, filaments, renderer, canvasEl);
-  };
-
-  const setLit = (lit) => {
-    portal.lit = lit;
-    renderer.setLit(lit);
-    if (!lit) renderer.burst();
-    heroEl.classList.toggle("is-lit", lit);
-    heroEl.setAttribute("aria-pressed", lit ? "true" : "false");
-    hintText.innerHTML = lit ? litHint : idleHint;
-    ring.setAttribute("aria-hidden", lit ? "false" : "true");
-    if (lit) {
-      // Reveal first, then flood the state in on the next frame: the cards'
-      // opacity/translate transitions only run from a painted starting style.
-      ring.hidden = false;
-      requestAnimationFrame(() => {
-        stage.classList.add("is-lit");
-        requestAnimationFrame(redraw);
-        if (!portal.anchorRaf) portal.anchorRaf = requestAnimationFrame(() => followAnchors(stage, filaments, renderer, canvasEl));
-      });
-    } else {
-      // Filaments belong to State B only: leaving the paths behind drew stray
-      // lines across the whole stage after Escape.
-      if (portal.anchorRaf) cancelAnimationFrame(portal.anchorRaf);
-      portal.anchorRaf = 0;
-      filaments.innerHTML = "";
-      stage.classList.remove("is-lit");
-      ring.hidden = true;
-    }
-  };
-
-  // Pointer tilt: the machine answers the hand, and the filaments follow it
-  // through the renderer's own projection. Aim is measured inside the hero so
-  // the resting pose sits under the pointer wherever the hero lands in the grid.
-  portal.onMove = (event) => {
-    const box = heroEl.getBoundingClientRect();
-    if (!box.width) return;
-    const nx = ((event.clientX - box.left) / box.width) * 2 - 1;
-    const ny = ((event.clientY - box.top) / box.height) * 2 - 1;
-    renderer.aim(Math.max(-1.4, Math.min(1.4, nx)), Math.max(-1.4, Math.min(1.4, ny)));
-  };
-  portal.onResize = () => fitRenderer(renderer, canvasEl, heroEl);
-  stage.addEventListener("pointermove", portal.onMove);
-  window.addEventListener("resize", portal.onResize);
-
-  // Drag to orbit: the drag starts on the hero, move and release are tracked on
-  // the window so the machine keeps following a quick flick, and the click that
-  // follows a real drag is swallowed so it does not toggle the state.
-  let dragging = false;
-  let dragFrom = null;
-  let dragTravel = 0;
-  let suppressClick = false;
-
-  portal.onDragMove = (event) => {
-    if (!dragging || !dragFrom) return;
-    const dx = event.clientX - dragFrom.x;
-    const dy = event.clientY - dragFrom.y;
-    dragTravel += Math.abs(dx) + Math.abs(dy);
-    dragFrom = { x: event.clientX, y: event.clientY };
-    renderer.drag(dx, dy);
-  };
-  portal.onDragEnd = () => {
-    if (!dragging) return;
-    dragging = false;
-    dragFrom = null;
-    suppressClick = dragTravel > 6;
-    heroEl.classList.remove("is-dragging");
-    window.removeEventListener("pointermove", portal.onDragMove);
-    window.removeEventListener("pointerup", portal.onDragEnd);
-    window.removeEventListener("pointercancel", portal.onDragEnd);
-  };
-  heroEl.addEventListener("pointerdown", (event) => {
-    if (event.button !== undefined && event.button !== 0) return;
-    if (portal.lit) return;
-    dragging = true;
-    dragTravel = 0;
-    suppressClick = false;
-    dragFrom = { x: event.clientX, y: event.clientY };
-    heroEl.classList.add("is-dragging");
-    window.addEventListener("pointermove", portal.onDragMove);
-    window.addEventListener("pointerup", portal.onDragEnd);
-    window.addEventListener("pointercancel", portal.onDragEnd);
-  });
-
-  heroEl.addEventListener("click", () => {
-    if (suppressClick) {
-      suppressClick = false;
-      return;
-    }
-    const lit = !portal.lit;
-    setLit(lit);
-    if (lit) projectorSound();
-  });
-  heroEl.addEventListener("keydown", (event) => {
-    if (event.key === "Enter" || event.key === " ") {
-      event.preventDefault();
-      heroEl.click();
-    }
-  });
-
-  portal.onKey = (event) => {
-    if (event.key === "Escape" && portal.lit) {
-      setLit(false);
-      heroEl.focus();
-    }
-  };
-  window.addEventListener("keydown", portal.onKey);
 }
 
 // ── directory pages: one world's index of cards ───────────────────────────
