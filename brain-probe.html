@@ -108,6 +108,7 @@
         cloudProbe.anatomy.foliaBands
       }`;
       const adaptText = "n/a(2d)";
+      const navWanted = new URLSearchParams(location.search).has("nav");
 
       const view = document.getElementById("view");
       const draw = () => {
@@ -177,6 +178,16 @@
           );
         }
         if (dragText === "wait") dragTest();
+        if (dragText !== "wait" && hoverText === "wait") hoverTest();
+        if (
+          navWanted &&
+          dragText !== "wait" &&
+          hoverText !== "wait" &&
+          silText.startsWith("ok") &&
+          navText === "wait"
+        ) {
+          navTest();
+        }
         // The banner reads the cheap counters every tick; the pixel readback is
         // the one costly measurement, so it only runs for the silhouette.
         const sample = brainSample({ pixels: false }) || lastSample;
@@ -197,7 +208,7 @@
         } zcan=${canvasEl ? getComputedStyle(canvasEl).zIndex : "-"}`;
         probeStatus.textContent = `BRAIN state=${brain?.dataset.state ?? "-"} nodes=${cards.length} overlaps=${overlaps} clipped=${clipped} overflow=${overflow} canvas=${w > 0 ? "on" : "off"} cbuf=${
           document.querySelector("[data-brain-canvas]")?.width ?? 0
-        }x${document.querySelector("[data-brain-canvas]")?.height ?? 0} win=${window.innerWidth}x${window.innerHeight} sil=${sil} gap=${idleGap} sep=${idleGap > 0 ? "ok" : "tight"} drag=${dragText} ${layerText} perf=${
+        }x${document.querySelector("[data-brain-canvas]")?.height ?? 0} win=${window.innerWidth}x${window.innerHeight} sil=${sil} gap=${idleGap} sep=${idleGap > 0 ? "ok" : "tight"} drag=${dragText} hover=${hoverText} nav=${navText} ${layerText} perf=${
           fps ? (fps >= 45 ? `ok(${fps})` : `slow(${fps})`) : "wait"
         } ${perfText} first=${
           cards[0]?.dataset.brainNode ?? "-"
@@ -298,6 +309,48 @@
         const stayed = location.hash === hashBefore;
         dragText = delta > 0.05 && stayed ? `ok(${delta.toFixed(2)})` : `no(${delta.toFixed(2)})`;
         dragText += stayed ? "" : " nav";
+        return true;
+      };
+
+      // v74: hovering a card must light its filament on the 2D canvas that
+      // paints them, not only the GLB engine that took over the brain.
+      let hoverText = "wait";
+      const hoverTest = () => {
+        const nodes = [...document.querySelectorAll(".brain-node")];
+        const card = nodes[6];
+        const stageEl = document.querySelector("[data-brain]");
+        if (!card || (stageEl?.dataset.state ?? "") !== "bloom") return false;
+        const fire = (type) =>
+          card.dispatchEvent(
+            new PointerEvent(type, { bubbles: false, cancelable: true, pointerId: 9, pointerType: "mouse" }),
+          );
+        fire("pointerenter");
+        const on = brainSample({ pixels: false })?.hover ?? -1;
+        const lit = card.classList.contains("is-lit");
+        fire("pointerleave");
+        const off = brainSample({ pixels: false })?.hover ?? -1;
+        hoverText = on === 6 && lit && off === -1 ? "ok" : `no(${on},${lit},${off})`;
+        return true;
+      };
+
+      // v74, opt-in (?nav=1) because it routes away and leaves the stage:
+      // a card click fades first, then changes the hash exactly once.
+      let navText = "wait";
+      let navStarted = false;
+      const navTest = () => {
+        const nodes = [...document.querySelectorAll(".brain-node")];
+        if (navStarted || !nodes.length) return false;
+        navStarted = true;
+        const card = nodes[0];
+        const hashBefore = location.hash;
+        card.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
+        const leaving = !!document.querySelector(".brain")?.classList.contains("is-leaving");
+        const stopped = location.hash === hashBefore;
+        window.setTimeout(() => {
+          const went = location.hash !== hashBefore && location.hash.includes("cinema");
+          navText = `${leaving ? "fade" : "cut"}${stopped ? "+held" : ""}${went ? "->ok" : "->no"}`;
+          draw();
+        }, 330);
         return true;
       };
 

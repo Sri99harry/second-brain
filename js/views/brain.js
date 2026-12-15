@@ -142,6 +142,9 @@ function countLabel(item, byType = stats().byType) {
 
 let active = null;
 let cloudRenderer = null; // The 2D canvas: owns the eight branch filaments.
+// The pending card departure (exit fade → route change), so a teardown or a
+// second click can cancel it instead of navigating twice.
+let activeDepart = null;
 
 // v69: the GLB model renders at 86% of the layout scale — the same 14% of
 // breathing room the v66 point cloud had between its rim and the card ring —
@@ -161,6 +164,9 @@ export function brainSample(options = {}) {
     links: renderer.cloud.links.length,
     folds: renderer.cloud.folds.length,
     filaments: cloudRenderer ? cloudRenderer.state.targets.length : renderer.cloud.links.length,
+    // v74 probe hook: the filament index the 2D canvas believes is lit (-1 for
+    // none). Hover must reach this canvas, not only the GLB engine.
+    hover: cloudRenderer?.state?.hover ?? -1,
     bloom: renderer.state?.bloom ?? 0,
     rotation: {
       yaw: renderer.state.yaw + renderer.state.curAimX * 0.34 + renderer.state.dragYaw,
@@ -174,6 +180,12 @@ export function leaveBrain() {
   if (!active) return;
   const { renderer, onResize, onMove, onKey, onVisibility, onDragMove, onDragEnd, unsub } = active;
   active = null;
+  // A card-driven departure waits 170ms for the fade; if the route changed some
+  // other way first, that pending timer would fire into a view it never painted.
+  if (activeDepart) {
+    window.clearTimeout(activeDepart.timer);
+    activeDepart = null;
+  }
   window.removeEventListener("resize", onResize);
   window.removeEventListener("pointermove", onMove);
   window.removeEventListener("keydown", onKey);
@@ -220,12 +232,16 @@ function computeLayout(w, h) {
     const areaTop = brainBottom + 12;
     const areaBottom = h - pad;
     const rows = 4;
-    const cardW = (w - pad * 2 - gap) / 2;
+    // v74: cap the two-column grid so a 600-767px window doesn't stretch each
+    // card to half the screen while the desktop branch caps at 268px, and
+    // centre it in whatever the cap left over.
+    const cardW = Math.min(240, (w - pad * 2 - gap) / 2);
+    const gridLeft = (w - (cardW * 2 + gap)) / 2;
     const cardH = Math.max(50, Math.min(84, (areaBottom - areaTop - gap * (rows - 1)) / rows));
     const targets = DESTINATIONS.map((_, i) => {
       const col = i % 2;
       const row = Math.floor(i / 2);
-      const cxCard = pad + col * (cardW + gap) + cardW / 2;
+      const cxCard = gridLeft + col * (cardW + gap) + cardW / 2;
       const cyCard = areaTop + row * (cardH + gap) + cardH / 2;
       // Filaments anchor on the card's border edge facing the brain; the
       // card centre stays the layout position.
@@ -240,14 +256,25 @@ function computeLayout(w, h) {
   }
   const pad = 20;
   const barH = 72;
+  const bottomPad = 56; // the hint sits above this line
   const cx = w / 2;
-  const cy = h * 0.53;
+  // Centre the brain between the header bar and the hint instead of at a fixed
+  // fraction of the viewport: the slot then grows and shrinks evenly.
+  const cy = (barH + h - bottomPad) / 2;
   const gap = 18;
-  const cardW = Math.max(150, Math.min(218, w / 2 - pad - gap - 20));
-  // The brain's projected radius: the cloud is normalised to 1, plus perspective.
-  const scale = Math.min(h * 0.35, (w / 2 - pad - gap - cardW) / 1.12);
+  // v74 brain-first composition: the brain takes the height it needs, the
+  // cards take the width it left, and the card column steps up with the
+  // viewport so the type has room on desktop (232px → 268px on 16:9).
+  const cardMin = w >= 900 ? 232 : 168;
+  const cardMax = w >= 1400 ? 268 : w >= 1150 ? 252 : w >= 900 ? 236 : 196;
+  // The brain's slot radius: half the height between the bar and the hint,
+  // capped by the width the cards' minimum still needs beside it.
+  const scaleByHeight = (((h - bottomPad - barH) / 2) * 0.92) / 1.12;
+  const scaleByWidth = (w / 2 - pad - gap - cardMin) / 1.12;
+  const scale = Math.max(72, Math.min(scaleByHeight, scaleByWidth));
   const brainR = scale * 1.12;
   const inner = cx - brainR - gap;
+  const cardW = Math.max(cardMin, Math.min(cardMax, w / 2 - pad - gap - brainR));
   const targets = DESTINATIONS.map((_, i) => {
     const left = i < 4;
     const row = i % 4;
@@ -348,7 +375,10 @@ export function renderBrain(view, route) {
     }
     renderer.setTargets(layout.targets);
     root.style.setProperty("--brain-card-w", `${Math.round(layout.cardW)}px`);
-    if (layout.cardH) root.style.setProperty("--brain-card-h", `${layout.cardH}px`);
+    root.style.setProperty("--brain-card-h", `${layout.cardH || 0}px`);
+    // Typography tracks the card width the layout granted, not the window:
+    // "wide" cards (≥256px, 16:9 desktops) get the larger display title.
+    root.dataset.card = layout.cardW >= 256 ? "wide" : layout.cardW >= 208 ? "mid" : "compact";
     nodeEls.forEach((el, i) => {
       const t = layout.targets[i];
       el.style.transform = `translate(${Math.round(t.x)}px, ${Math.round(t.y)}px) translate(-50%, -50%)`;
@@ -428,27 +458,65 @@ export function renderBrain(view, route) {
   window.addEventListener("pointerup", onDragEnd);
   window.addEventListener("pointercancel", onDragEnd);
 
+  // v74: both engines hear hover. After the GLB swap `active.renderer` is the
+  // 3D engine, and the surviving 2D canvas paints the eight filaments — so
+  // forwarding only to `active.renderer` meant the filaments never lit.
+  let hovered = -1;
+  const setHover = (index) => {
+    hovered = index;
+    active?.renderer?.setHover?.(index);
+    if (cloudRenderer && cloudRenderer !== active?.renderer) cloudRenderer.setHover?.(index);
+  };
+  // v74: a card leaves through a 170ms fade so the room change reads as one
+  // movement. Modified clicks keep the browser's own behaviour, reduced motion
+  // goes straight through.
+  let departing = false;
+  const depart = (href) => {
+    if (departing) return;
+    departing = true;
+    const target = String(href || "").replace(/^#/, "");
+    if (!target) {
+      departing = false;
+      return;
+    }
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+      go(target);
+      return;
+    }
+    root.classList.add("is-leaving");
+    activeDepart = {
+      timer: window.setTimeout(() => {
+        activeDepart = null;
+        go(target);
+      }, 170),
+    };
+  };
+
   nodeEls.forEach((el, i) => {
     el.addEventListener("pointerenter", () => {
       if (!entered) return;
-      active?.renderer?.setHover(i);
+      setHover(i);
       el.classList.add("is-lit");
       hoverSound();
     });
     el.addEventListener("pointerleave", () => {
-      active?.renderer?.setHover(-1);
+      setHover(-1);
       el.classList.remove("is-lit");
     });
     el.addEventListener("focus", () => {
-      active?.renderer?.setHover(i);
+      setHover(i);
       el.classList.add("is-lit");
     });
     el.addEventListener("blur", () => {
-      active?.renderer?.setHover(-1);
+      setHover(-1);
       el.classList.remove("is-lit");
     });
-    el.addEventListener("click", () => {
+    el.addEventListener("click", (event) => {
       clickSound();
+      // Keep ⌘/Ctrl/Shift/middle clicks as the browser would have them.
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      depart(el.getAttribute("href"));
     });
   });
 
@@ -558,6 +626,8 @@ export function renderBrain(view, route) {
       // both engines' ignition so the 8 cobalt-cyan filaments render.
       if (entered) renderer.burst();
       renderer.setTargets(layout.targets);
+      // A card already under the pointer when the model lands keeps its light.
+      if (hovered >= 0) setHover(hovered);
       hint.textContent = hintIdle;
       hint.removeAttribute("data-loading");
       if (entered) {

@@ -256,6 +256,13 @@ function render() {
     view.innerHTML = `<div class="error-banner" role="alert"><span aria-hidden="true">!</span><span>This view could not be drawn. Your data is untouched — reload to try again.</span></div>`;
   }
   document.title = titles[route.name] ?? titles.home;
+  // v74: every room but the brain fades in once when the route lands (190ms,
+  // opacity only, reduced motion in CSS). The brain owns its own entrance.
+  view.classList.remove("view-enter");
+  if (route.name !== "home") {
+    void view.offsetWidth; // restart the keyframes when the shell reuses this node
+    view.classList.add("view-enter");
+  }
   if (booted) {
     window.scrollTo({ top: 0, behavior: "instant" });
     view.scrollTo({ top: 0, behavior: "instant" });

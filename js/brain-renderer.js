@@ -479,7 +479,9 @@ export function createBrainRenderer(canvas, options = {}) {
       ctx.lineWidth = lit ? 1.8 : 1.1;
       ctx.stroke();
 
-      if (bloom > 0.55) {
+      // Reduced motion: the filament still lights (the lit stroke above), but
+      // the travelling dots stop, since nothing may loop forever.
+      if (bloom > 0.55 && !reduced) {
         const li = (state.time / 2100 + i * 0.13) % 1;
         const t = Math.min(1, li);
         const px = (1 - t) * (1 - t) * startX + 2 * (1 - t) * t * midX + t * t * end.x;

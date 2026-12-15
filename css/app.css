@@ -3172,6 +3172,9 @@ a.node-title {
   --brain-cyan: #00c8ff;
   --brain-violet: #0057ff;
   --brain-ivory: #e6f7ff;
+  /* v74: card titles read one step brighter than the shared ivory so the eight
+     names stay crisp at low screen brightness without touching the filaments. */
+  --brain-title: #f0f8ff;
   --brain-glow: #4fd4ff;
   --brain-surface: rgba(6, 20, 53, 0.72);
   --brain-line: rgba(0, 200, 255, 0.22);
@@ -3209,7 +3212,29 @@ body.on-brain .view {
   font-family: var(--font-sans);
   background:
     radial-gradient(120% 90% at 50% 28%, var(--brain-bg-2) 0%, var(--brain-bg-1) 58%, #04060a 100%);
+  /* v74: leaving by a card fades the stage before the next room paints. */
+  transition: opacity 170ms var(--ease);
 }
+
+.brain.is-leaving {
+  opacity: 0;
+}
+
+/* v74: incoming routes rise into place once; the brain room has its own
+   entrance and is deliberately excluded. */
+.view-enter {
+  animation: view-enter 190ms var(--ease) both;
+}
+
+@keyframes view-enter {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
 
 .brain-stage {
   position: absolute;
@@ -3302,7 +3327,17 @@ body.on-brain .view {
 .brain-node.is-lit {
   background: rgba(30, 32, 40, 0.92);
   border-color: var(--brain-line-hover);
-  box-shadow: var(--shadow-2), 0 0 0 1px rgba(0, 200, 255, 0.28);
+  /* Rim light: the hairline ring, an inner top edge and a short cyan bleed —
+     shadow only, so the card never changes size on hover. */
+  box-shadow:
+    var(--shadow-2),
+    0 0 0 1px rgba(0, 200, 255, 0.28),
+    inset 0 1px 0 rgba(230, 247, 255, 0.1),
+    0 0 26px -8px rgba(0, 160, 255, 0.55);
+}
+
+.brain-node:active {
+  background: rgba(36, 40, 50, 0.96);
 }
 
 .brain-node:focus-visible {
@@ -3357,7 +3392,7 @@ body.on-brain .view {
   font-weight: 400;
   line-height: 1.15;
   letter-spacing: -0.01em;
-  color: var(--brain-ivory);
+  color: var(--brain-title);
 }
 
 .brain-node-kicker {
@@ -3682,6 +3717,51 @@ body.on-brain .view {
   .brain-hint {
     animation: none;
   }
+
+  .brain,
+  .view-enter {
+    transition-duration: 1ms;
+    animation-duration: 1ms;
+  }
+}
+
+/* v74 wide cards (≥256px: 1400px+ viewports). applyLayout() sets data-card from
+   the width the layout actually granted, so the type steps with the card and
+   never with the window. */
+.brain[data-card="wide"] .brain-node {
+  grid-template-columns: 38px minmax(0, 1fr);
+  gap: 14px;
+  padding: 12px 14px;
+}
+
+.brain[data-card="wide"] .brain-node-icon {
+  width: 38px;
+  height: 38px;
+}
+
+.brain[data-card="wide"] .brain-node-icon svg {
+  width: 19px;
+  height: 19px;
+}
+
+.brain[data-card="wide"] .brain-node-title {
+  font-size: 20px;
+  letter-spacing: -0.015em;
+}
+
+.brain[data-card="wide"] .brain-node-num {
+  font-size: 9.5px;
+  letter-spacing: 0.24em;
+}
+
+.brain[data-card="wide"] .brain-node-kicker {
+  font-size: 9.5px;
+  color: rgba(230, 247, 255, 0.72);
+}
+
+.brain[data-card="wide"] .brain-node-count {
+  font-size: 11px;
+  letter-spacing: 0.06em;
 }
 
 /* ---------- v67: the void rooms ---------- */
