@@ -187,9 +187,9 @@ function computeLayout(w, h) {
     const gap = 10;
     const barH = 64;
     const brainTop = barH + 6;
-    const brainBottom = Math.max(brainTop + 140, h * 0.4);
+    const brainBottom = Math.max(brainTop + 140, h * 0.46);
     const cy = (brainTop + brainBottom) / 2 + 8;
-    const scale = Math.min(w * 0.36, (brainBottom - brainTop) * 0.56);
+    const scale = Math.min(w * 0.42, (brainBottom - brainTop) * 0.6);
     const areaTop = brainBottom + 12;
     const areaBottom = h - pad;
     const rows = 4;
@@ -205,14 +205,14 @@ function computeLayout(w, h) {
     });
     return { narrow, pad, cx: w / 2, cy, scale, targets, cardW, cardH: Math.round(cardH), barH };
   }
-  const pad = 32;
+  const pad = 20;
   const barH = 72;
   const cx = w / 2;
   const cy = h * 0.53;
-  const gap = 24;
+  const gap = 18;
   const cardW = Math.max(150, Math.min(218, w / 2 - pad - gap - 20));
   // The brain's projected radius: the cloud is normalised to 1, plus perspective.
-  const scale = Math.min(h * 0.3, (w / 2 - pad - gap - cardW) / 1.12);
+  const scale = Math.min(h * 0.35, (w / 2 - pad - gap - cardW) / 1.12);
   const brainR = scale * 1.12;
   const inner = cx - brainR - gap;
   const targets = DESTINATIONS.map((_, i) => {

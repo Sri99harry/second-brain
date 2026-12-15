@@ -466,16 +466,16 @@ export function createBrainRenderer(canvas, options = {}) {
 
     // PHOTON halo: a wide, soft royal-blue core behind the silhouette on the
     // void, plus the thin rim the eye reads as the surface.
-    const halo = ctx.createRadialGradient(cx, cy, brainScale * 0.1, cx, cy, brainScale * 1.6);
-    halo.addColorStop(0, rgba(palette.bg2, 0.6 * breathe));
-    halo.addColorStop(0.5, rgba(palette.bg2, 0.26 * breathe));
+    const halo = ctx.createRadialGradient(cx, cy, brainScale * 0.1, cx, cy, brainScale * 1.7);
+    halo.addColorStop(0, rgba(palette.bg2, 0.78 * breathe));
+    halo.addColorStop(0.5, rgba(palette.bg2, 0.34 * breathe));
     halo.addColorStop(1, "rgba(0,0,0,0)");
     ctx.fillStyle = halo;
     ctx.fillRect(0, 0, w, h);
     const ring = ctx.createRadialGradient(cx, cy, brainScale * 0.62, cx, cy, brainScale * 1.45);
     ring.addColorStop(0, "rgba(0,0,0,0)");
-    ring.addColorStop(0.42, rgba(palette.silver, 0.03 * breathe));
-    ring.addColorStop(0.66, rgba(palette.cyan, 0.018 * breathe));
+    ring.addColorStop(0.42, rgba(palette.silver, 0.045 * breathe));
+    ring.addColorStop(0.66, rgba(palette.cyan, 0.03 * breathe));
     ring.addColorStop(1, "rgba(0,0,0,0)");
     ctx.fillStyle = ring;
     ctx.fillRect(0, 0, w, h);
@@ -517,8 +517,7 @@ export function createBrainRenderer(canvas, options = {}) {
       ctx.lineWidth = 0.8;
       ctx.beginPath();
       for (const fold of folds) {
-        for (let i = 0; i < fold.length; i += 1) {
-          const p = fold[i];
+        const pts = fold.map((p) => {
           const x1 = p[0] * cy1 - p[2] * sy;
           const z1 = p[0] * sy + p[2] * cy1;
           const y2 = p[1] * cp - z1 * sp;
@@ -526,13 +525,28 @@ export function createBrainRenderer(canvas, options = {}) {
           const x2 = x1 * cr - y2 * sr;
           const y3 = x1 * sr + y2 * cr;
           const kk = 2.7 / (2.7 - z2);
-          const px = cx + x2 * brainScale * kk;
-          const py = cy - y3 * brainScale * kk;
-          if (i === 0) ctx.moveTo(px, py);
-          else ctx.lineTo(px, py);
+          return [cx + x2 * brainScale * kk, cy - y3 * brainScale * kk];
+        });
+        // Midpoint quadratics: the same control points, drawn as a smooth
+        // cortical contour instead of an 11-segment zigzag.
+        ctx.moveTo(pts[0][0], pts[0][1]);
+        for (let i = 1; i < pts.length - 1; i += 1) {
+          const mx = (pts[i][0] + pts[i + 1][0]) / 2;
+          const my = (pts[i][1] + pts[i + 1][1]) / 2;
+          ctx.quadraticCurveTo(pts[i][0], pts[i][1], mx, my);
         }
+        const last = pts[pts.length - 1];
+        ctx.lineTo(last[0], last[1]);
       }
-      ctx.strokeStyle = rgba(palette.silver, 0.2 * breathe);
+      // Dual pass: a wide cobalt under-stroke reads as fibre glow, then the
+      // thin cyan core that carries the contour.
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.strokeStyle = rgba(palette.violet, 0.18 * breathe);
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+      ctx.strokeStyle = rgba(palette.cyan, 0.3 * breathe);
+      ctx.lineWidth = 0.85;
       ctx.stroke();
     }
 
@@ -555,8 +569,11 @@ export function createBrainRenderer(canvas, options = {}) {
         if (Math.hypot(mx - t.x, my - t.y) < 150) near.push(i);
       }
     }
-    ctx.strokeStyle = rgba(palette.cyan, 0.14 * breathe);
-    ctx.lineWidth = 0.7;
+    ctx.strokeStyle = rgba(palette.violet, 0.13 * breathe);
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.strokeStyle = rgba(palette.cyan, 0.2 * breathe);
+    ctx.lineWidth = 0.75;
     ctx.stroke();
 
     if (near.length) {
@@ -570,8 +587,8 @@ export function createBrainRenderer(canvas, options = {}) {
         ctx.moveTo(ax, ay);
         ctx.quadraticCurveTo((ax + bx) / 2, (ay + by) / 2, bx, by);
       }
-      ctx.strokeStyle = rgba(palette.ivory, 0.3);
-      ctx.lineWidth = 1;
+      ctx.strokeStyle = rgba(palette.ivory, 0.45);
+      ctx.lineWidth = 1.2;
       ctx.stroke();
     }
 
@@ -666,12 +683,16 @@ export function createBrainRenderer(canvas, options = {}) {
           const py = a[1] + (b[1] - a[1]) * ft;
           const fade = Math.sin(Math.PI * p.t);
           ctx.beginPath();
-          ctx.arc(px, py, 1.7, 0, TAU);
-          ctx.fillStyle = rgba(palette.ivory, 0.8 * fade);
+          ctx.arc(px, py, 8.6, 0, TAU);
+          ctx.fillStyle = rgba(palette.violet, 0.16 * fade);
           ctx.fill();
           ctx.beginPath();
-          ctx.arc(px, py, 4.2, 0, TAU);
-          ctx.fillStyle = rgba(palette.cyan, 0.16 * fade);
+          ctx.arc(px, py, 2.1, 0, TAU);
+          ctx.fillStyle = rgba(palette.ivory, 0.95 * fade);
+          ctx.fill();
+          ctx.beginPath();
+          ctx.arc(px, py, 5.6, 0, TAU);
+          ctx.fillStyle = rgba(palette.cyan, 0.3 * fade);
           ctx.fill();
           continue;
         }
@@ -687,12 +708,16 @@ export function createBrainRenderer(canvas, options = {}) {
         const py = (1 - t) * (1 - t) * ay + 2 * (1 - t) * t * my + t * t * by;
         const fade = Math.sin(Math.PI * t);
         ctx.beginPath();
-        ctx.arc(px, py, 1.9, 0, TAU);
-        ctx.fillStyle = rgba(palette.ivory, 0.85 * fade);
+        ctx.arc(px, py, 9.2, 0, TAU);
+        ctx.fillStyle = rgba(palette.violet, 0.18 * fade);
         ctx.fill();
         ctx.beginPath();
-        ctx.arc(px, py, 4.6, 0, TAU);
-        ctx.fillStyle = rgba(palette.cyan, 0.18 * fade);
+        ctx.arc(px, py, 2.3, 0, TAU);
+        ctx.fillStyle = rgba(palette.ivory, 0.95 * fade);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(px, py, 6, 0, TAU);
+        ctx.fillStyle = rgba(palette.cyan, 0.32 * fade);
         ctx.fill();
       }
     }
@@ -716,8 +741,11 @@ export function createBrainRenderer(canvas, options = {}) {
           const y = (1 - t) * (1 - t) * startY + 2 * (1 - t) * t * midY + t * t * target.y;
           ctx.lineTo(x, y);
         }
-        ctx.strokeStyle = rgba(lit ? palette.ivory : palette.silver, lit ? 0.6 : 0.24 * bloom + 0.08);
-        ctx.lineWidth = lit ? 1.6 : 1;
+        ctx.strokeStyle = rgba(palette.violet, (lit ? 0.42 : 0.2) * bloom);
+        ctx.lineWidth = 3;
+        ctx.stroke();
+        ctx.strokeStyle = rgba(lit ? palette.ivory : palette.cyan, lit ? 0.8 : 0.34 * bloom + 0.12);
+        ctx.lineWidth = lit ? 1.8 : 1.1;
         ctx.stroke();
 
         if (bloom > 0.55) {
@@ -726,8 +754,12 @@ export function createBrainRenderer(canvas, options = {}) {
           const px = (1 - t) * (1 - t) * startX + 2 * (1 - t) * t * midX + t * t * target.x;
           const py = (1 - t) * (1 - t) * startY + 2 * (1 - t) * t * midY + t * t * target.y;
           ctx.beginPath();
-          ctx.arc(px, py, lit ? 2.6 : 1.8, 0, TAU);
-          ctx.fillStyle = rgba(palette.cyan, 0.8 * (bloom - 0.55) * 2.2);
+          ctx.arc(px, py, lit ? 7.4 : 5.4, 0, TAU);
+          ctx.fillStyle = rgba(palette.violet, 0.22 * (bloom - 0.55) * 2.2);
+          ctx.fill();
+          ctx.beginPath();
+          ctx.arc(px, py, lit ? 3.2 : 2.2, 0, TAU);
+          ctx.fillStyle = rgba(palette.ivory, 0.95 * (bloom - 0.55) * 2.2);
           ctx.fill();
         }
 

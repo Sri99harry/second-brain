@@ -3167,7 +3167,7 @@ a.node-title {
    through getComputedStyle, so re-theming happens here only. */
 :root {
   --brain-bg-1: #02040a;
-  --brain-bg-2: #061435;
+  --brain-bg-2: #041b4e;
   --brain-silver: #9fd8ff;
   --brain-cyan: #00c8ff;
   --brain-violet: #0057ff;
