@@ -207,7 +207,39 @@
           document.querySelector(".chip.is-active")?.textContent.replace(/\s+/g, "").trim() ?? "-"
         } results=${document.getElementById("result-count")?.textContent ?? "-"} hint=${
           hintBox ? `${Math.round(hintBox.top)}-${Math.round(hintBox.bottom)}h${Math.round(hintBox.height)}` : "-"
-        } bits=${hintBits} adapt=${adaptText} anatomy=${anatomy}`;
+        } bits=${hintBits} adapt=${adaptText} anatomy=${anatomy} css=${(() => {
+          const cs = (el, prop) => (el ? getComputedStyle(el)[prop] : "-");
+          const c0 = cards[0];
+          return [
+            `count=${cs(c0?.querySelector(".brain-node-count"), "color")}`,
+            `kick=${cs(c0?.querySelector(".brain-node-kicker"), "color")}`,
+            `num=${cs(c0?.querySelector(".brain-node-num"), "color")}`,
+            `kickw=${(() => {
+              const k = c0?.querySelector(".brain-node-kicker");
+              return k ? `${k.clientWidth}/${k.scrollWidth}` : "-";
+            })()}`,
+            `kickfit=${(() => {
+              const r = document.createRange();
+              let need = 0;
+              for (const el of cards) {
+                const k = el.querySelector(".brain-node-kicker");
+                if (!k || !k.firstChild) continue;
+                r.selectNodeContents(k);
+                need = Math.max(need, r.getBoundingClientRect().width);
+              }
+              const k0 = c0?.querySelector(".brain-node-kicker");
+              return `${Math.round(need)}/${k0 ? k0.clientWidth : "-"}`;
+            })()}`,
+            `clipped=${cards.filter((el) => {
+              const k = el.querySelector(".brain-node-kicker");
+              return k && k.scrollWidth > k.clientWidth + 1;
+            }).length}`,
+            `edge=${cs(c0, "borderTopColor")}`,
+            `lit=${getComputedStyle(document.documentElement).getPropertyValue("--brain-line-hover").trim()}`,
+            `litnum=${cards.filter((el) => el.classList.contains("is-lit")).length}`,
+            `brand=${cs(document.querySelector(".brain-brand"), "color")}`,
+          ].join(",");
+        })()}`;
       };
 
       // The silhouette comes from the renderer's own sample(): it paints, then

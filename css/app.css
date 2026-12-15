@@ -3175,6 +3175,12 @@ a.node-title {
   --brain-glow: #4fd4ff;
   --brain-surface: rgba(6, 20, 53, 0.72);
   --brain-line: rgba(0, 200, 255, 0.22);
+  --brain-line-hover: rgba(0, 200, 255, 0.55);
+  --brain-count: #38bdf8;
+  --brain-count-lit: #00c8ff;
+  --brain-muted: rgba(230, 247, 255, 0.68);
+  --brain-label: rgba(230, 247, 255, 0.92);
+  --brain-num: #94a3b8;
   --brain-serif: "Newsreader", Georgia, "Times New Roman", serif;
 }
 
@@ -3258,7 +3264,7 @@ body.on-brain .view {
   gap: var(--s3);
   padding: 10px 12px;
   border-radius: var(--r-md);
-  border: 1px solid rgba(240, 239, 233, 0.07);
+  border: 1px solid var(--brain-line);
   background: var(--brain-surface);
   box-shadow: var(--shadow-1);
   color: inherit;
@@ -3288,8 +3294,8 @@ body.on-brain .view {
 .brain-node:hover,
 .brain-node.is-lit {
   background: rgba(30, 32, 40, 0.92);
-  border-color: rgba(240, 239, 233, 0.26);
-  box-shadow: var(--shadow-2), 0 0 0 1px rgba(232, 238, 245, 0.18);
+  border-color: var(--brain-line-hover);
+  box-shadow: var(--shadow-2), 0 0 0 1px rgba(0, 200, 255, 0.28);
 }
 
 .brain-node:focus-visible {
@@ -3335,7 +3341,7 @@ body.on-brain .view {
   font-family: var(--font-mono);
   font-size: 9px;
   letter-spacing: 0.22em;
-  color: rgba(232, 238, 245, 0.72);
+  color: var(--brain-num);
 }
 
 .brain-node-title {
@@ -3349,25 +3355,27 @@ body.on-brain .view {
 
 .brain-node-kicker {
   font-family: var(--font-mono);
-  font-size: 10px;
-  letter-spacing: 0.04em;
-  color: rgba(240, 239, 233, 0.5);
+  font-size: 9px;
+  letter-spacing: normal;
+  color: var(--brain-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  /* Reclaim card padding on the right so "Docuseries" finishes instead of ellipsising. */
+  margin-right: -10px;
 }
 
 .brain-node-count {
   font-family: var(--font-mono);
   font-size: 10px;
   letter-spacing: 0.08em;
-  color: var(--brain-silver);
-  opacity: 0.85;
+  color: var(--brain-count);
+  opacity: 1;
   transition: color 160ms var(--ease);
 }
 
 .brain-node.is-lit .brain-node-count {
-  color: var(--brain-ivory);
+  color: var(--brain-count-lit);
 }
 
 .brain-bar {
@@ -3396,7 +3404,7 @@ body.on-brain .view {
   padding: 0 var(--s1);
   border: 0;
   background: none;
-  color: rgba(240, 239, 233, 0.72);
+  color: var(--brain-label);
   font-family: var(--font-mono);
   font-size: 10px;
   letter-spacing: 0.24em;
