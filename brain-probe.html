@@ -100,31 +100,14 @@
       boot();
       subscribe(() => window.dispatchEvent(new Event("sb:redraw")));
 
-      const { buildRibbonCloud, adaptiveDecision } = await import("./js/brain-renderer.js");
-      const cloudProbe = buildRibbonCloud();
-      const anatomy = `ribbons=${cloudProbe.anatomy.ribbons} x=${cloudProbe.anatomy.extent.x.toFixed(2)} y=${
+      const { buildBrainCloud } = await import("./js/brain-renderer.js");
+      const cloudProbe = buildBrainCloud();
+      const anatomy = `points=${cloudProbe.points.length} folds=${cloudProbe.folds.length} x=${cloudProbe.anatomy.extent.x.toFixed(2)} y=${
         cloudProbe.anatomy.extent.y.toFixed(2)
       } z=${cloudProbe.anatomy.extent.z.toFixed(2)} stem=${cloudProbe.anatomy.stemTip.toFixed(2)} folia=${
         cloudProbe.anatomy.foliaBands
       }`;
-
-      // The adaptive-detail rule, exercised without a GPU: a machine stuck at
-      // 25ms a frame must step down, one at 9ms must never step down.
-      let slowRun = 0;
-      let degrades = 0;
-      for (let i = 1; i <= 200; i += 1) {
-        const d = adaptiveDecision(25, slowRun, i);
-        slowRun = d.degrade ? 0 : d.slow;
-        if (d.degrade) degrades += 1;
-      }
-      let fastRun = 0;
-      let fastDegrades = 0;
-      for (let i = 1; i <= 200; i += 1) {
-        const d = adaptiveDecision(9, fastRun, i);
-        fastRun = d.slow;
-        if (d.degrade) fastDegrades += 1;
-      }
-      const adaptText = degrades >= 2 && fastDegrades === 0 ? "ok" : `bad(${degrades}/${fastDegrades})`;
+      const adaptText = "n/a(2d)";
 
       const view = document.getElementById("view");
       const draw = () => {
@@ -204,9 +187,7 @@
         const canvasEl = document.querySelector("[data-brain-canvas]");
         const barEl = document.querySelector(".brain-bar");
         const perfText = sample
-          ? `engine=${sample.engine} detail=${sample.detail} seg=${sample.segments}/${sample.radial} ms=${sample.frameMs} ribbons=${sample.ribbons} bokeh=${sample.bokeh} motion=${sample.motion} gpu=${sample.gpu}${
-              sample.fallback ? ` fallback=${sample.fallback}` : ""
-            }`
+          ? `engine=${sample.engine} points=${sample.particles} links=${sample.links} folds=${sample.folds} ms=${sample.frameMs} motion=${sample.motion} bloom=${(sample.bloom ?? 0).toFixed(2)}`
           : "engine=pending";
         const layerText = `pe=${canvasEl ? getComputedStyle(canvasEl).pointerEvents : "-"} zbar=${
           barEl ? getComputedStyle(barEl).zIndex : "-"
