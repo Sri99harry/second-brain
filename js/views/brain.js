@@ -137,6 +137,13 @@ function countLabel(item) {
 }
 
 let active = null;
+let cloudRenderer = null; // The 2D canvas: owns the eight branch filaments.
+
+// v69: the GLB model renders at 86% of the layout scale — the same 14% of
+// breathing room the v66 point cloud had between its rim and the card ring —
+// and the filament-only 2D canvas uses the same factor so its lines still
+// start tucked behind the model's edge.
+const GLB_FIT = 0.86;
 
 // Probe hook: the live renderer's cheap counters, or with pixels:true a
 // painted frame read back for the silhouette check.
@@ -149,6 +156,8 @@ export function brainSample(options = {}) {
     particles: renderer.cloud.points.length,
     links: renderer.cloud.links.length,
     folds: renderer.cloud.folds.length,
+    filaments: cloudRenderer ? cloudRenderer.state.targets.length : renderer.cloud.links.length,
+    bloom: renderer.state?.bloom ?? 0,
     rotation: {
       yaw: renderer.state.yaw + renderer.state.curAimX * 0.34 + renderer.state.dragYaw,
     },
@@ -299,6 +308,7 @@ export function renderBrain(view, route) {
 
   const palette = brainPalette();
   const renderer = createBrainRenderer(canvas, { palette });
+  cloudRenderer = renderer;
 
   let layout = computeLayout(window.innerWidth, window.innerHeight);
   let entered = false;
@@ -309,8 +319,17 @@ export function renderBrain(view, route) {
     layout = computeLayout(w, h);
     const live = active?.renderer || renderer;
     live.resize(w, h);
-    live.setViewport(layout.cx, layout.cy, layout.scale);
-    if (live === renderer) renderer.setTargets(layout.targets);
+    // The GLB model renders at 86% of the slot (v69): the 14% of breathing
+    // room the v66 cloud had between its rim and the card ring. The 2D canvas
+    // keeps the full slot so its filaments still start behind the model edge.
+    live.setViewport(layout.cx, layout.cy, live.engineTag === "glb" ? layout.scale * GLB_FIT : layout.scale);
+    if (live !== renderer) {
+      // The 2D canvas keeps painting the eight filaments after the swap, so
+      // it tracks every resize too or its lines drift off the card edges.
+      renderer.resize(w, h);
+      renderer.setViewport(layout.cx, layout.cy, layout.scale * GLB_FIT);
+    }
+    renderer.setTargets(layout.targets);
     root.style.setProperty("--brain-card-w", `${Math.round(layout.cardW)}px`);
     if (layout.cardH) root.style.setProperty("--brain-card-h", `${layout.cardH}px`);
     nodeEls.forEach((el, i) => {
@@ -330,6 +349,9 @@ export function renderBrain(view, route) {
     entered = true;
     root.dataset.state = "bloom";
     active?.renderer?.burst();
+    // v69: after the GLB swap the facade changes; keep the 2D filament canvas
+    // ignited too, so the eight pulses play whichever engine owns the frame.
+    renderer.burst();
     bloomSound();
     hint.setAttribute("aria-hidden", "true");
     hint.tabIndex = -1;
@@ -343,6 +365,7 @@ export function renderBrain(view, route) {
     entered = false;
     root.dataset.state = "idle";
     active?.renderer?.settle();
+    renderer.settle();
     hint.removeAttribute("aria-hidden");
     hint.tabIndex = 0;
     status.textContent = "Branches folded back into the brain.";
@@ -465,7 +488,7 @@ export function renderBrain(view, route) {
       }
       stage.insertBefore(glb.canvas, canvas);
       glb.resize(window.innerWidth, window.innerHeight);
-      glb.setViewport(layout.cx, layout.cy, layout.scale);
+      glb.setViewport(layout.cx, layout.cy, layout.scale * GLB_FIT);
       if (entered) glb.burst();
       glb.start();
       // Hand the silhouette to the model; the 2D canvas keeps only the
@@ -473,6 +496,12 @@ export function renderBrain(view, route) {
       // reach the live engine through active.renderer.
       renderer.setMode("filaments");
       active.renderer = glb;
+      // v69: the swap above replaced the facade the enter()/settle() handlers
+      // captured, so their burst()/settle() reached only the 3D engine and the
+      // 2D filament canvas stayed at bloom 0 — no lines, no pulses. Re-fire
+      // both engines' ignition so the 8 cobalt-cyan filaments render.
+      if (entered) renderer.burst();
+      renderer.setTargets(layout.targets);
       hint.textContent = hintIdle;
       hint.removeAttribute("data-loading");
       if (entered) {

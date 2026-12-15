@@ -164,7 +164,10 @@
         // Measure the canvas once per state: a 1.2 MP readback every 500 ms
         // would tax the very frame rate this banner reports.
         const sil = silText;
-        if (lastBox && brain?.dataset.state === "idle" && !(idleGap > 0)) {
+        if (lastBox && !(idleGap > 0)) {
+          // Measured in any state: the probe's own drag test puts the brain in
+          // bloom before the second tick, and the clearance is the same either
+          // way — the box comes from the live engine's sample().
           idleGap = Math.round(
             Math.min(
               ...rects.map((r) =>
@@ -187,7 +190,7 @@
         const canvasEl = document.querySelector("[data-brain-canvas]");
         const barEl = document.querySelector(".brain-bar");
         const perfText = sample
-          ? `engine=${sample.engine} points=${sample.particles} links=${sample.links} folds=${sample.folds} ms=${sample.frameMs} motion=${sample.motion} bloom=${(sample.bloom ?? 0).toFixed(2)}`
+          ? `engine=${sample.engine} points=${sample.particles} links=${sample.links} filaments=${sample.filaments} folds=${sample.folds} ms=${sample.frameMs} motion=${sample.motion} bloom=${(sample.bloom ?? 0).toFixed(2)}`
           : "engine=pending";
         const layerText = `pe=${canvasEl ? getComputedStyle(canvasEl).pointerEvents : "-"} zbar=${
           barEl ? getComputedStyle(barEl).zIndex : "-"
