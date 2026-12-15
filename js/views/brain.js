@@ -5,7 +5,7 @@
 import { all, stats, subscribe } from "../store.js";
 import { go } from "../router.js";
 import { esc } from "../util.js";
-import { brainPalette, createBrainRenderer } from "../brain-renderer.js";
+import { brainPalette, createBrainRenderer, createGlbBrainRenderer } from "../brain-renderer.js";
 import { bloomSound, clickSound, hoverSound, isMuted, toggleMute } from "../audio.js";
 
 const ICONS = {
@@ -144,7 +144,7 @@ export function brainSample(options = {}) {
   if (!active || !active.renderer) return null;
   const renderer = active.renderer;
   const base = {
-    engine: "2d",
+    engine: renderer.engineTag || "2d",
     motion: renderer.reduced ? "still" : "drift",
     particles: renderer.cloud.points.length,
     links: renderer.cloud.links.length,
@@ -171,8 +171,13 @@ export function leaveBrain() {
   }
   if (typeof unsub === "function") unsub();
   if (renderer) {
-    renderer.stop();
-    renderer.state.destroyed = true;
+    if (typeof renderer.destroy === "function" && renderer.engineTag === "glb") {
+      // GLB engine: full disposal (geometries, materials, WebGL context).
+      renderer.destroy();
+    } else {
+      renderer.stop();
+      renderer.state.destroyed = true;
+    }
   }
 }
 
@@ -198,9 +203,15 @@ function computeLayout(w, h) {
     const targets = DESTINATIONS.map((_, i) => {
       const col = i % 2;
       const row = Math.floor(i / 2);
+      const cxCard = pad + col * (cardW + gap) + cardW / 2;
+      const cyCard = areaTop + row * (cardH + gap) + cardH / 2;
+      // Filaments anchor on the card's border edge facing the brain; the
+      // card centre stays the layout position.
+      const side = col === 0 ? 1 : -1;
       return {
-        x: pad + col * (cardW + gap) + cardW / 2,
-        y: areaTop + row * (cardH + gap) + cardH / 2,
+        x: cxCard,
+        y: cyCard,
+        anchor: { x: cxCard + side * (cardW / 2), y: cyCard },
       };
     });
     return { narrow, pad, cx: w / 2, cy, scale, targets, cardW, cardH: Math.round(cardH), barH };
@@ -221,11 +232,15 @@ function computeLayout(w, h) {
     const bandTop = barH + 34;
     const bandBottom = h - 44;
     const y = bandTop + ((row + 0.5) * (bandBottom - bandTop)) / 4;
+    const x = left
+      ? Math.max(pad + cardW / 2, inner - cardW / 2)
+      : Math.min(w - pad - cardW / 2, cx * 2 - inner + cardW / 2);
+    // Anchor on the card's border edge facing the brain.
+    const side = left ? 1 : -1;
     return {
-      x: left
-        ? Math.max(pad + cardW / 2, inner - cardW / 2)
-        : Math.min(w - pad - cardW / 2, cx * 2 - inner + cardW / 2),
+      x,
       y: Math.max(barH + 28, Math.min(h - 32, y)),
+      anchor: { x: x + side * (cardW / 2), y: Math.max(barH + 28, Math.min(h - 32, y)) },
     };
   });
   return { narrow, pad, cx, cy, scale, targets, cardW, cardH: 0, barH };
@@ -292,9 +307,10 @@ export function renderBrain(view, route) {
   function applyLayout() {
     const { w, h } = { w: window.innerWidth, h: window.innerHeight };
     layout = computeLayout(w, h);
-    renderer.resize(w, h);
-    renderer.setViewport(layout.cx, layout.cy, layout.scale);
-    renderer.setTargets(layout.targets);
+    const live = active?.renderer || renderer;
+    live.resize(w, h);
+    live.setViewport(layout.cx, layout.cy, layout.scale);
+    if (live === renderer) renderer.setTargets(layout.targets);
     root.style.setProperty("--brain-card-w", `${Math.round(layout.cardW)}px`);
     if (layout.cardH) root.style.setProperty("--brain-card-h", `${layout.cardH}px`);
     nodeEls.forEach((el, i) => {
@@ -313,7 +329,7 @@ export function renderBrain(view, route) {
     if (entered) return;
     entered = true;
     root.dataset.state = "bloom";
-    renderer.burst();
+    active?.renderer?.burst();
     bloomSound();
     hint.setAttribute("aria-hidden", "true");
     hint.tabIndex = -1;
@@ -326,7 +342,7 @@ export function renderBrain(view, route) {
     if (!entered) return;
     entered = false;
     root.dataset.state = "idle";
-    renderer.settle();
+    active?.renderer?.settle();
     hint.removeAttribute("aria-hidden");
     hint.tabIndex = 0;
     status.textContent = "Branches folded back into the brain.";
@@ -360,10 +376,12 @@ export function renderBrain(view, route) {
     const dx = event.clientX - drag.x;
     drag.x = event.clientX;
     drag.moved += Math.abs(dx);
-    renderer.orbit(dx * 0.0055);
+    active?.renderer?.setDragActive?.(true);
+    active?.renderer?.orbit(dx * 0.0055);
   };
   const onDragEnd = () => {
     drag = null;
+    active?.renderer?.setDragActive?.(false);
   };
   window.addEventListener("pointermove", onDragMove, { passive: true });
   window.addEventListener("pointerup", onDragEnd);
@@ -372,20 +390,20 @@ export function renderBrain(view, route) {
   nodeEls.forEach((el, i) => {
     el.addEventListener("pointerenter", () => {
       if (!entered) return;
-      renderer.setHover(i);
+      active?.renderer?.setHover(i);
       el.classList.add("is-lit");
       hoverSound();
     });
     el.addEventListener("pointerleave", () => {
-      renderer.setHover(-1);
+      active?.renderer?.setHover(-1);
       el.classList.remove("is-lit");
     });
     el.addEventListener("focus", () => {
-      renderer.setHover(i);
+      active?.renderer?.setHover(i);
       el.classList.add("is-lit");
     });
     el.addEventListener("blur", () => {
-      renderer.setHover(-1);
+      active?.renderer?.setHover(-1);
       el.classList.remove("is-lit");
     });
     el.addEventListener("click", () => {
@@ -414,7 +432,7 @@ export function renderBrain(view, route) {
   const onMove = (event) => {
     const w = window.innerWidth || 1;
     const h = window.innerHeight || 1;
-    renderer.aim((event.clientX / w) * 2 - 1, (event.clientY / h) * 2 - 1);
+    active?.renderer?.aim((event.clientX / w) * 2 - 1, (event.clientY / h) * 2 - 1);
   };
   const onKey = (event) => {
     if (event.key === "Escape" && entered) settle();
@@ -430,6 +448,43 @@ export function renderBrain(view, route) {
   renderer.start();
 
   active = { renderer, onResize, onMove, onKey, onDragMove, onDragEnd, unsub, settle };
+
+  // Try to upgrade to the real 3D model. The point cloud keeps running until
+  // the GLB engine is ready; on any failure (no WebGL, fetch error, bad file)
+  // it stays as the fallback and the hint element is simply restored.
+  const hintIdle = hint.textContent;
+  hint.textContent = "Loading the Brain…";
+  hint.setAttribute("data-loading", "");
+  createGlbBrainRenderer(stage, { palette })
+    .then((glb) => {
+      if (!glb || !active || active.renderer !== renderer) {
+        glb?.destroy();
+        hint.textContent = hintIdle;
+        hint.removeAttribute("data-loading");
+        return;
+      }
+      stage.insertBefore(glb.canvas, canvas);
+      glb.resize(window.innerWidth, window.innerHeight);
+      glb.setViewport(layout.cx, layout.cy, layout.scale);
+      if (entered) glb.burst();
+      glb.start();
+      // Hand the silhouette to the model; the 2D canvas keeps only the
+      // eight branch filaments. applyLayout() and the pointer handlers now
+      // reach the live engine through active.renderer.
+      renderer.setMode("filaments");
+      active.renderer = glb;
+      hint.textContent = hintIdle;
+      hint.removeAttribute("data-loading");
+      if (entered) {
+        hint.setAttribute("aria-hidden", "true");
+        hint.tabIndex = -1;
+      }
+      applyLayout();
+    })
+    .catch(() => {
+      hint.textContent = hintIdle;
+      hint.removeAttribute("data-loading");
+    });
 
   if (route && route.query.get("open") === "1") enter();
 }

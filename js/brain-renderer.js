@@ -1,6 +1,7 @@
-// Canvas point-cloud brain for the landing view. No dependencies: the geometry
-// is generated from maths, and every colour is read from the CSS custom
-// properties so the canvas and the UI re-theme together.
+// Brain renderers for the landing view. The point cloud is generated from
+// maths with no dependencies; the GLB engine renders assets/models/brain.glb
+// through the vendored three.js behind the same facade. Every colour is read
+// from the CSS custom properties so the canvas and the UI re-theme together.
 
 const TAU = Math.PI * 2;
 
@@ -363,6 +364,9 @@ export function createBrainRenderer(canvas, options = {}) {
     pulseClock: 0,
     dragYaw: 0,
     destroyed: false,
+    // "full" paints the whole cloud; "filaments" only the bloom lines to the
+    // cards, so the GLB model can take over the silhouette underneath.
+    mode: "full",
   };
 
   const n = cloud.points.length;
@@ -402,6 +406,10 @@ export function createBrainRenderer(canvas, options = {}) {
     state.scale = Math.max(24, scale);
   }
 
+  function setMode(mode) {
+    state.mode = mode === "filaments" ? "filaments" : "full";
+  }
+
   function setTargets(targets) {
     state.targets = Array.isArray(targets) ? targets.slice(0, 8) : [];
   }
@@ -435,6 +443,60 @@ export function createBrainRenderer(canvas, options = {}) {
     if (state.pulses.length > 46) state.pulses.splice(0, state.pulses.length - 46);
   }
 
+  // The eight branch filaments: from the cortex rim out to each card's border
+  // edge (target.anchor, set by the view from the real card rects; falls back
+  // to the card centre when no anchor is known).
+  function paintBranches(cx, cy, brainScale, hover, bloom) {
+    if (bloom <= 0.001) return;
+    state.targets.forEach((target, i) => {
+      const end = target.anchor || target;
+      const angle = Math.atan2(end.y - cy, end.x - cx);
+      const startX = cx + Math.cos(angle) * brainScale * 0.94;
+      const startY = cy + Math.sin(angle) * brainScale * 0.94;
+      const lit = hover === i;
+      const midX = (startX + end.x) / 2 - Math.sin(angle) * 34;
+      const midY = (startY + end.y) / 2 + Math.cos(angle) * 34;
+      const steps = 22;
+      const shown = Math.max(2, Math.round(steps * Math.min(1, bloom * 1.1)));
+      ctx.beginPath();
+      ctx.moveTo(startX, startY);
+      for (let s = 1; s <= shown; s += 1) {
+        const t = s / steps;
+        const x = (1 - t) * (1 - t) * startX + 2 * (1 - t) * t * midX + t * t * end.x;
+        const y = (1 - t) * (1 - t) * startY + 2 * (1 - t) * t * midY + t * t * end.y;
+        ctx.lineTo(x, y);
+      }
+      ctx.strokeStyle = rgba(palette.violet, (lit ? 0.42 : 0.2) * bloom);
+      ctx.lineWidth = 3;
+      ctx.stroke();
+      ctx.strokeStyle = rgba(lit ? palette.ivory : palette.cyan, lit ? 0.8 : 0.34 * bloom + 0.12);
+      ctx.lineWidth = lit ? 1.8 : 1.1;
+      ctx.stroke();
+
+      if (bloom > 0.55) {
+        const li = (state.time / 2100 + i * 0.13) % 1;
+        const t = Math.min(1, li);
+        const px = (1 - t) * (1 - t) * startX + 2 * (1 - t) * t * midX + t * t * end.x;
+        const py = (1 - t) * (1 - t) * startY + 2 * (1 - t) * t * midY + t * t * end.y;
+        ctx.beginPath();
+        ctx.arc(px, py, lit ? 7.4 : 5.4, 0, TAU);
+        ctx.fillStyle = rgba(palette.violet, 0.22 * (bloom - 0.55) * 2.2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(px, py, lit ? 3.2 : 2.2, 0, TAU);
+        ctx.fillStyle = rgba(palette.ivory, 0.95 * (bloom - 0.55) * 2.2);
+        ctx.fill();
+      }
+
+      const ringR = 7 + 5 * bloom + (lit ? 4 : 0);
+      ctx.beginPath();
+      ctx.arc(end.x, end.y, ringR, 0, TAU);
+      ctx.strokeStyle = rgba(lit ? palette.ivory : palette.silver, (lit ? 0.55 : 0.28) * bloom);
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    });
+  }
+
   function draw(dt) {
     const { w, h, cx, cy, scale } = state;
     ctx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
@@ -466,19 +528,21 @@ export function createBrainRenderer(canvas, options = {}) {
 
     // PHOTON halo: a wide, soft royal-blue core behind the silhouette on the
     // void, plus the thin rim the eye reads as the surface.
-    const halo = ctx.createRadialGradient(cx, cy, brainScale * 0.1, cx, cy, brainScale * 1.7);
-    halo.addColorStop(0, rgba(palette.bg2, 0.78 * breathe));
-    halo.addColorStop(0.5, rgba(palette.bg2, 0.34 * breathe));
-    halo.addColorStop(1, "rgba(0,0,0,0)");
-    ctx.fillStyle = halo;
-    ctx.fillRect(0, 0, w, h);
-    const ring = ctx.createRadialGradient(cx, cy, brainScale * 0.62, cx, cy, brainScale * 1.45);
-    ring.addColorStop(0, "rgba(0,0,0,0)");
-    ring.addColorStop(0.42, rgba(palette.silver, 0.045 * breathe));
-    ring.addColorStop(0.66, rgba(palette.cyan, 0.03 * breathe));
-    ring.addColorStop(1, "rgba(0,0,0,0)");
-    ctx.fillStyle = ring;
-    ctx.fillRect(0, 0, w, h);
+    if (state.mode === "full") {
+      const halo = ctx.createRadialGradient(cx, cy, brainScale * 0.1, cx, cy, brainScale * 1.7);
+      halo.addColorStop(0, rgba(palette.bg2, 0.78 * breathe));
+      halo.addColorStop(0.5, rgba(palette.bg2, 0.34 * breathe));
+      halo.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.fillStyle = halo;
+      ctx.fillRect(0, 0, w, h);
+      const ring = ctx.createRadialGradient(cx, cy, brainScale * 0.62, cx, cy, brainScale * 1.45);
+      ring.addColorStop(0, "rgba(0,0,0,0)");
+      ring.addColorStop(0.42, rgba(palette.silver, 0.045 * breathe));
+      ring.addColorStop(0.66, rgba(palette.cyan, 0.03 * breathe));
+      ring.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.fillStyle = ring;
+      ctx.fillRect(0, 0, w, h);
+    }
 
     // Project every point once, and carry its key-light response and fresnel.
     for (let i = 0; i < n; i += 1) {
@@ -496,6 +560,14 @@ export function createBrainRenderer(canvas, options = {}) {
       const lam = x2 * KEY_LIGHT[0] + y3 * KEY_LIGHT[1] + z2 * KEY_LIGHT[2];
       light[i] = lam > 0 ? lam : 0;
       rim[i] = (1 - Math.min(1, Math.abs(z2) / 0.92)) ** 2;
+    }
+
+    // GLB mode: the model paints itself on the WebGL canvas underneath; this
+    // canvas only draws the eight branch filaments out to the cards.
+    if (state.mode !== "full") {
+      paintBranches(cx, cy, brainScale, hover, bloom);
+      ctx.globalCompositeOperation = "source-over";
+      return;
     }
 
     // Gyral splines first, thin and low-opacity, so the folded texture reads
@@ -723,54 +795,7 @@ export function createBrainRenderer(canvas, options = {}) {
     }
 
     // Bloom: eight branches growing from the cortex rim to their cards.
-    if (bloom > 0.001) {
-      state.targets.forEach((target, i) => {
-        const angle = Math.atan2(target.y - cy, target.x - cx);
-        const startX = cx + Math.cos(angle) * brainScale * 0.94;
-        const startY = cy + Math.sin(angle) * brainScale * 0.94;
-        const lit = hover === i;
-        const midX = (startX + target.x) / 2 - Math.sin(angle) * 34;
-        const midY = (startY + target.y) / 2 + Math.cos(angle) * 34;
-        const steps = 22;
-        const shown = Math.max(2, Math.round(steps * Math.min(1, bloom * 1.1)));
-        ctx.beginPath();
-        ctx.moveTo(startX, startY);
-        for (let s = 1; s <= shown; s += 1) {
-          const t = s / steps;
-          const x = (1 - t) * (1 - t) * startX + 2 * (1 - t) * t * midX + t * t * target.x;
-          const y = (1 - t) * (1 - t) * startY + 2 * (1 - t) * t * midY + t * t * target.y;
-          ctx.lineTo(x, y);
-        }
-        ctx.strokeStyle = rgba(palette.violet, (lit ? 0.42 : 0.2) * bloom);
-        ctx.lineWidth = 3;
-        ctx.stroke();
-        ctx.strokeStyle = rgba(lit ? palette.ivory : palette.cyan, lit ? 0.8 : 0.34 * bloom + 0.12);
-        ctx.lineWidth = lit ? 1.8 : 1.1;
-        ctx.stroke();
-
-        if (bloom > 0.55) {
-          const li = (state.time / 2100 + i * 0.13) % 1;
-          const t = Math.min(1, li);
-          const px = (1 - t) * (1 - t) * startX + 2 * (1 - t) * t * midX + t * t * target.x;
-          const py = (1 - t) * (1 - t) * startY + 2 * (1 - t) * t * midY + t * t * target.y;
-          ctx.beginPath();
-          ctx.arc(px, py, lit ? 7.4 : 5.4, 0, TAU);
-          ctx.fillStyle = rgba(palette.violet, 0.22 * (bloom - 0.55) * 2.2);
-          ctx.fill();
-          ctx.beginPath();
-          ctx.arc(px, py, lit ? 3.2 : 2.2, 0, TAU);
-          ctx.fillStyle = rgba(palette.ivory, 0.95 * (bloom - 0.55) * 2.2);
-          ctx.fill();
-        }
-
-        const ringR = 7 + 5 * bloom + (lit ? 4 : 0);
-        ctx.beginPath();
-        ctx.arc(target.x, target.y, ringR, 0, TAU);
-        ctx.strokeStyle = rgba(lit ? palette.ivory : palette.silver, (lit ? 0.55 : 0.28) * bloom);
-        ctx.lineWidth = 1;
-        ctx.stroke();
-      });
-    }
+    paintBranches(cx, cy, brainScale, hover, bloom);
     ctx.globalCompositeOperation = "source-over";
   }
 
@@ -872,6 +897,7 @@ export function createBrainRenderer(canvas, options = {}) {
     setTargets,
     setHover,
     setBloom,
+    setMode,
     aim,
     orbit,
     sample,
@@ -881,5 +907,395 @@ export function createBrainRenderer(canvas, options = {}) {
     burst,
     settle,
     state,
+  };
+}
+
+// The GLB brain: assets/models/brain.glb rendered on its own WebGL canvas
+// layered UNDER the point-cloud canvas, which switches to filament-only mode
+// while this engine owns the silhouette. Returns a promise of a facade with
+// the same API as createBrainRenderer; resolves to null (and never touches the
+// point cloud) when WebGL, the loader or the model itself is unavailable, so
+// the v66 point-cloud brain stays the automatic fallback.
+export async function createGlbBrainRenderer(host, options = {}) {
+  let THREE;
+  let GLTFLoader;
+  try {
+    [THREE, { GLTFLoader }] = await Promise.all([
+      import("./vendor/three.module.min.js"),
+      import("./vendor/GLTFLoader.js"),
+    ]);
+  } catch {
+    return null;
+  }
+
+  const root = typeof host === "string" ? document.querySelector(host) : host;
+  if (!root) return null;
+  const reduced = options.reduced ?? window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const palette = options.palette || brainPalette(document.documentElement);
+
+  const glbCanvas = document.createElement("canvas");
+  glbCanvas.className = "brain-canvas brain-canvas-glb";
+  glbCanvas.setAttribute("aria-hidden", "true");
+  let renderer3d = null;
+  try {
+    renderer3d = new THREE.WebGLRenderer({
+      canvas: glbCanvas,
+      alpha: true,
+      antialias: true,
+      // sample() reads the silhouette back after rAF has presented a frame.
+      preserveDrawingBuffer: true,
+      powerPreference: "high-performance",
+    });
+  } catch {
+    return null;
+  }
+  renderer3d.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+  renderer3d.setClearColor(0x000000, 0);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 40);
+  const CAM_DIST = 3.4;
+  camera.position.set(0, 0, CAM_DIST);
+
+  // One warm key so the sulci/gyri read as directional shading, plus a cool
+  // low fill on the shadow side so the dark folds never go fully black.
+  const key = new THREE.DirectionalLight(0xeaf6ff, 2.1);
+  key.position.set(-1.4, 1.1, 1.6);
+  scene.add(key);
+  const fill = new THREE.DirectionalLight(0x1e3a8a, 0.55);
+  fill.position.set(1.6, -0.6, -1.2);
+  scene.add(fill);
+  scene.add(new THREE.AmbientLight(0x223044, 0.9));
+
+  const state = {
+    destroyed: false,
+    loaded: false,
+    failed: false,
+    w: 0,
+    h: 0,
+    dpr: 1,
+    cx: 0,
+    cy: 0,
+    scale: 0,
+    yaw: 0,
+    dragYaw: 0,
+    dragging: false,
+    aimX: 0,
+    aimY: 0,
+    curAimX: 0,
+    curAimY: 0,
+    hover: -1,
+    bloom: 0,
+    bloomTarget: 0,
+    time: 0,
+    last: 0,
+    raf: 0,
+    running: false,
+    fit: 1,
+    triangles: 0,
+  };
+
+  const group = new THREE.Group();
+  scene.add(group);
+  const rimUniforms = { uCobalt: { value: new THREE.Color("#0057FF") }, uCyan: { value: new THREE.Color("#00C8FF") }, uIntensity: { value: 0.85 } };
+
+  function disposeObject(obj) {
+    obj.geometry?.dispose?.();
+    const materials = Array.isArray(obj.material) ? obj.material : obj.material ? [obj.material] : [];
+    for (const material of materials) {
+      for (const value of Object.values(material)) {
+        value?.isTexture && value.dispose?.();
+      }
+      material.dispose?.();
+    }
+  }
+
+  const loader = new GLTFLoader();
+  let model = null;
+  let gltf = null;
+  try {
+    gltf = await new Promise((resolve, reject) => {
+      loader.load("./assets/models/brain.glb", resolve, undefined, reject);
+    });
+  } catch {
+    renderer3d.dispose();
+    return null;
+  }
+  if (state.destroyed) {
+    renderer3d.dispose();
+    return null;
+  }
+
+  model = gltf.scene;
+  // Center on the origin and normalize the bounding sphere to radius 1, so the
+  // fit maths below places it in the exact slot the point cloud occupied.
+  const box = new THREE.Box3().setFromObject(model);
+  const center = box.getCenter(new THREE.Vector3());
+  const size = box.getSize(new THREE.Vector3());
+  const normalize = 1 / (size.length() / 2);
+  model.position.sub(center);
+  model.scale.setScalar(normalize);
+
+  let triangles = 0;
+
+  model.traverse((child) => {
+    if (!child.isMesh) return;
+    const geometry = child.geometry;
+    if (geometry) {
+      if (geometry.index) triangles += geometry.index.count / 3;
+      else if (geometry.attributes?.position) triangles += geometry.attributes.position.count / 3;
+    }
+    const materials = Array.isArray(child.material) ? child.material : [child.material];
+    child.material = materials.map((material) => {
+      // Sculpted folds read only under directional light: give any unlit
+      // material (MeshBasicMaterial, common in exports) a lit replacement.
+      if (material.isMeshStandardMaterial || material.isMeshPhongMaterial) {
+
+        return material;
+      }
+      const lit = new THREE.MeshStandardMaterial({
+        map: material.map || null,
+        color: material.map ? 0xffffff : 0x9fb4c8,
+        roughness: 0.62,
+        metalness: 0.08,
+      });
+
+      material.dispose?.();
+      return lit;
+    });
+  });
+  state.triangles = Math.round(triangles);
+
+  // Soft cobalt→cyan Fresnel rim on a slightly inflated back-face copy of the
+  // model, so the silhouette edges glow against the void without washing out
+  // the folds. One shared ShaderMaterial; the clone shares geometries.
+  group.add(model);
+  const rimMaterial = new THREE.ShaderMaterial({
+    uniforms: rimUniforms,
+    vertexShader: `
+      varying vec3 vNormal;
+      varying vec3 vView;
+      void main() {
+        vec4 world = modelMatrix * vec4(position, 1.0);
+        vNormal = normalize(mat3(modelMatrix) * normal);
+        vView = normalize(cameraPosition - world.xyz);
+        gl_Position = projectionMatrix * viewMatrix * world;
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uCobalt;
+      uniform vec3 uCyan;
+      uniform float uIntensity;
+      varying vec3 vNormal;
+      varying vec3 vView;
+      void main() {
+        float f = pow(1.0 - abs(dot(normalize(vNormal), normalize(vView))), 2.6);
+        gl_FragColor = vec4(mix(uCobalt, uCyan, f), f * uIntensity);
+      }
+    `,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    side: THREE.BackSide,
+    depthWrite: false,
+  });
+  const rimMesh = model.clone(true);
+  rimMesh.traverse((child) => {
+    if (child.isMesh) child.material = rimMaterial;
+  });
+  rimMesh.scale.setScalar(1.035);
+  group.add(rimMesh);
+
+  state.loaded = true;
+
+  function resize(w, h) {
+    state.w = w;
+    state.h = h;
+    state.dpr = Math.min(2, window.devicePixelRatio || 1);
+    renderer3d.setPixelRatio(state.dpr);
+    renderer3d.setSize(w, h, false);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+    fit();
+  }
+
+  // Match the v66 framing: measured against the point cloud's own sample()
+  // silhouette (455x418 at 1280, 266x247 at 390), a straight 1.0 multiplier
+  // puts the model's lit bounding box on the same card clearances.
+  function fit() {
+    if (!state.h) return;
+    const targetR = state.scale;
+    state.fit = (targetR * CAM_DIST * 2 * Math.tan((camera.fov * Math.PI) / 360)) / state.h;
+    group.scale.setScalar(state.fit);
+    group.position.set(0, 0, 0);
+  }
+
+  function setViewport(cx, cy, scale) {
+    state.cx = cx;
+    state.cy = cy;
+    state.scale = scale;
+    fit();
+  }
+
+  function setTargets() {} // Filament endpoints live on the 2D canvas only.
+
+  function setHover(index) {
+    state.hover = Number.isInteger(index) ? index : -1;
+    rimUniforms.uIntensity.value = state.hover >= 0 ? 1.25 : 0.85;
+  }
+
+  function setBloom(value) {
+    state.bloomTarget = Math.max(0, Math.min(1, Number(value) || 0));
+  }
+
+  function aim(x, y) {
+    state.aimX = Math.max(-1, Math.min(1, Number(x) || 0));
+    state.aimY = Math.max(-1, Math.min(1, Number(y) || 0));
+  }
+
+  function orbit(delta) {
+    state.dragYaw = Math.max(-1.2, Math.min(1.2, state.dragYaw + (Number(delta) || 0)));
+  }
+
+  function setDragActive(active) {
+    state.dragging = Boolean(active);
+  }
+
+  function draw(dt) {
+    state.time += dt;
+    // Gentle parallax from the pointer, matching the point cloud's sway.
+    state.curAimX += (state.aimX - state.curAimX) * Math.min(1, dt / 220);
+    state.curAimY += (state.aimY - state.curAimY) * Math.min(1, dt / 220);
+    // Slow automatic rotation; paused while the user drags, resumed after.
+    if (!reduced && !state.dragging) state.yaw += dt * 0.00022;
+
+    group.rotation.y = state.yaw + state.curAimX * 0.34 + state.dragYaw;
+    group.rotation.x = RESTING_PITCH + state.curAimY * 0.16;
+
+    state.bloom += (state.bloomTarget - state.bloom) * Math.min(1, dt / 260);
+
+    const w = state.w;
+    const h = state.h;
+    if (!w || !h) return;
+    // The stage coordinates are CSS pixels with the brain centre at
+    // (cx, cy); the GLB canvas is inset:0 of the stage, so shift the camera
+    // frame rather than moving the canvas.
+    group.position.x = 0;
+    group.position.y = 0;
+    camera.setViewOffset(w, h, w / 2 - state.cx, h / 2 - state.cy, w, h);
+    renderer3d.render(scene, camera);
+  }
+
+  function frame(now) {
+    if (state.destroyed || !state.running) return;
+    state.raf = requestAnimationFrame(frame);
+    const dt = Math.min(64, now - (state.last || now));
+    state.last = now;
+    draw(dt);
+  }
+
+  function start() {
+    if (state.destroyed || state.running) return;
+    state.running = true;
+    state.last = 0;
+    state.raf = requestAnimationFrame(frame);
+  }
+
+  function stop() {
+    state.running = false;
+    cancelAnimationFrame(state.raf);
+  }
+
+  function burst() {
+    state.bloomTarget = 1;
+  }
+
+  function settle() {
+    state.bloomTarget = 0;
+    state.hover = -1;
+  }
+
+  // Probe hook, same contract as the 2D sample(): paint, then read the frame
+  // back and bound the lit pixels (brightness, not alpha — additive rim glow).
+  function sample(options = {}) {
+    const base = {
+      engine: "glb",
+      lit: 0,
+      box: null,
+      w: state.w,
+      h: state.h,
+      rotation: { yaw: group.rotation.y },
+      motion: reduced ? "still" : "drift",
+      particles: state.triangles,
+      links: 0,
+      folds: 0,
+      bloom: state.bloom,
+      triangles: state.triangles,
+    };
+    if (!state.loaded || !state.w) return base;
+    draw(0);
+    if (options.pixels === false) return base;
+    const gl = renderer3d.getContext();
+    const dpr = state.dpr || 1;
+    const bw = gl.drawingBufferWidth;
+    const bh = gl.drawingBufferHeight;
+    const data = new Uint8Array(bw * bh * 4);
+    gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, data);
+    let lit = 0;
+    let x0 = bw;
+    let y0 = bh;
+    let x1 = -1;
+    let y1 = -1;
+    for (let y = 0; y < bh; y += 1) {
+      const row = (bh - 1 - y) * bw; // readPixels is bottom-up; flip back.
+      for (let x = 0; x < bw; x += 1) {
+        const i = (row + x) * 4;
+        if (data[i] + data[i + 1] + data[i + 2] > 220 && data[i + 3] > 24) {
+          lit += 1;
+          if (x < x0) x0 = x;
+          if (x > x1) x1 = x;
+          if (y < y0) y0 = y;
+          if (y > y1) y1 = y;
+        }
+      }
+    }
+    base.lit = lit;
+    base.box = x1 >= 0 ? { x0: x0 / dpr, y0: y0 / dpr, x1: x1 / dpr, y1: y1 / dpr } : null;
+    return base;
+  }
+
+  function destroy() {
+    if (state.destroyed) return;
+    stop();
+    state.destroyed = true;
+    scene.traverse(disposeObject);
+    rimMaterial.dispose();
+    scene.clear();
+    renderer3d.dispose();
+    glbCanvas.remove();
+  }
+
+  return {
+    engineTag: "glb",
+    loaded: true,
+    reduced,
+    canvas: glbCanvas,
+    debug: { scene, camera, renderer3d, group, model, rimMesh },
+    cloud: { points: [], links: [], folds: [] },
+    state,
+    resize,
+    setViewport,
+    setTargets,
+    setHover,
+    setBloom,
+    setMode: () => {},
+    aim,
+    orbit,
+    setDragActive,
+    sample,
+    start,
+    stop,
+    destroy,
+    burst,
+    settle,
   };
 }

@@ -3228,6 +3228,17 @@ body.on-brain .view {
   pointer-events: none;
 }
 
+/* The GLB model's WebGL canvas sits under the 2D filament canvas; both stay
+   pointer-transparent so drag-orbit on .brain-stage keeps working. */
+.brain-canvas-glb {
+  z-index: 0;
+}
+
+[data-brain-enter][data-loading] {
+  opacity: 0.55;
+  pointer-events: none;
+}
+
 .brain-nodes {
   position: absolute;
   inset: 0;
