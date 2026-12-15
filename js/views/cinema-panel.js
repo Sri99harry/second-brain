@@ -1,4 +1,4 @@
-import { all, findByTitle, save } from "../store.js";
+import { all, findByTitle, get, save } from "../store.js";
 import {
   CINEMA_META_FIELDS,
   CINEMA_STATUS,
@@ -51,8 +51,11 @@ function datalist(id, values) {
 }
 
 function statusSelect(id, current, extra = "") {
-  const chosen = CINEMA_STATUS.includes(current) ? current : CINEMA_STATUS_DEFAULT;
-  return `<select class="select" id="${id}"${extra}>${CINEMA_STATUS_GROUPS.map(
+  const chosen = text(current) || CINEMA_STATUS_DEFAULT;
+  const imported = CINEMA_STATUS.includes(chosen)
+    ? ""
+    : `<option value="${esc(chosen)}" selected>${esc(chosen)}</option>`;
+  return `<select class="select" id="${id}"${extra}>${imported}${CINEMA_STATUS_GROUPS.map(
     (group) =>
       `<optgroup label="${esc(group.label)}">${group.statuses
         .map((status) => `<option value="${esc(status)}"${status === chosen ? " selected" : ""}>${esc(status)}</option>`)
@@ -123,7 +126,7 @@ function tmdbMatchBlock(node) {
 export function cinemaPanel(node) {
   if (!isCinemaType(node.type)) return "";
   const meta = node.meta ?? {};
-  const status = CINEMA_STATUS.includes(meta.status) ? meta.status : CINEMA_STATUS_DEFAULT;
+  const status = text(meta.status) || CINEMA_STATUS_DEFAULT;
   const type = (meta.types ?? []).map((value) => text(value)).find(Boolean) ?? (node.type === "series" ? "Series" : "Movie");
   const rows = CINEMA_META_FIELDS.map((field) => {
     const html = renderValue(field, meta);
@@ -196,7 +199,9 @@ function wireTmdbMatch(view, node) {
   const applyPick = async (pick, { replace }) => {
     note(`Fetching ${pick.title}…`);
     const details = await tmdbDetailFull(pick);
-    save(patchFor(node, details, { replace }));
+    const latest = get(node.id);
+    if (!latest) return;
+    save(patchFor(latest, details, { replace }));
     // The node re-renders from the save; the reader shows the filled details.
     toast(`TMDB: ${details.title}`);
   };
@@ -281,7 +286,9 @@ export function wireCinemaPanel(view, node) {
   wireTmdbMatch(view, node);
   const status = view.querySelector("#cinema-status");
   status?.addEventListener("change", () => {
-    save({ id: node.id, meta: { ...node.meta, status: status.value } });
+    const latest = get(node.id);
+    if (!latest) return;
+    save({ id: node.id, meta: { ...latest.meta, status: status.value } });
     const badge = view.querySelector("[data-cinema-badge]");
     if (badge) {
       badge.textContent = status.value;
@@ -293,8 +300,9 @@ export function wireCinemaPanel(view, node) {
   const rating = view.querySelector("#cinema-rating");
   const commitRating = () => {
     const value = rating.value.trim();
-    if (value === text(node.meta?.ratingLabel)) return;
-    save({ id: node.id, meta: { ...node.meta, ratingLabel: value } });
+    const latest = get(node.id);
+    if (!latest || value === text(latest.meta?.ratingLabel)) return;
+    save({ id: node.id, meta: { ...latest.meta, ratingLabel: value } });
     toast(value ? `Rated ${value}` : "Rating cleared");
   };
   rating?.addEventListener("change", commitRating);
@@ -421,11 +429,15 @@ export function editorCinemaSection(node) {
     </div>`;
 }
 
-export function readCinemaMeta(view) {
+export function readCinemaMeta(view, node = null) {
   const field = (id) => view.querySelector(`#${id}`);
   const value = (id) => text(field(id)?.value);
+  const selected = value("ed-c-status");
+  const initial = text(node?.meta?.status) || CINEMA_STATUS_DEFAULT;
+  // A title-only edit must not undo a status change made since the form opened.
+  const unchanged = node && isCinemaType(node.type) && (!selected || selected === initial);
   const fields = {
-    status: value("ed-c-status") || CINEMA_STATUS_DEFAULT,
+    status: unchanged ? (get(node.id) ?? node).meta?.status ?? "" : selected || CINEMA_STATUS_DEFAULT,
     ratingLabel: value("ed-c-rating"),
     types: splitList(value("ed-c-types")),
     genres: splitList(value("ed-c-genres")),

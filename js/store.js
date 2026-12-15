@@ -7,6 +7,7 @@ const NODES_KEY = "sb:v1:nodes";
 const SETTINGS_KEY = "sb:v1:settings";
 const SEEDED_KEY = "sb:v1:seeded";
 const DELETED_KEY = "sb:v1:deleted";
+const RESTORE_IDS_KEY = "sb:v1:restore-ids";
 
 const DEFAULT_SETTINGS = {
   geminiKey: "",
@@ -25,12 +26,18 @@ const subscribers = new Set();
 // next snapshot.
 const tombstones = new Set((readJSON(DELETED_KEY, []) || []).filter((id) => typeof id === "string"));
 
-function persistTombstones() {
+function persistTombstones(queue = tombstones) {
   try {
-    localStorage.setItem(DELETED_KEY, JSON.stringify([...tombstones]));
+    localStorage.setItem(DELETED_KEY, JSON.stringify([...queue]));
+    return true;
   } catch {
     storageState = "error";
+    return false;
   }
+}
+
+export function isPendingDelete(id) {
+  return tombstones.has(id);
 }
 
 export function pendingDeletes() {
@@ -148,10 +155,10 @@ function titleMap(extra) {
   return map;
 }
 
-function reindexAll() {
+function reindexAll(records = nodes) {
   const base = new Map();
   const relaxed = new Map();
-  for (const node of nodes) {
+  for (const node of records) {
     base.set(titleKey(node.title), node);
     relaxed.set(relaxedKey(node.title), node);
   }
@@ -168,7 +175,7 @@ function reindexAll() {
       return node ? `[[${node.title}]]` : full;
     });
 
-  for (const node of nodes) {
+  for (const node of records) {
     const key = titleKey(node.title);
     const previous = base.get(key);
     // The node's own title sits on top of the shared map while it resolves, so a
@@ -183,8 +190,22 @@ function reindexAll() {
   }
 }
 
+// On interruption, the persisted library decides which queue changes committed.
+// Only reconcile IDs whose membership changed during this import.
+function recoverRestore(stored) {
+  const affected = readJSON(RESTORE_IDS_KEY, null);
+  if (!Array.isArray(affected) || !Array.isArray(stored)) return;
+  const live = new Set(stored.map(node => node.id));
+  for (const id of affected) {
+    if (live.has(id)) tombstones.delete(id);
+    else tombstones.add(id);
+  }
+  if (persistTombstones()) localStorage.removeItem(RESTORE_IDS_KEY);
+}
+
 export function boot() {
   const stored = readJSON(NODES_KEY, null);
+  recoverRestore(stored);
   settings = { ...DEFAULT_SETTINGS, ...readJSON(SETTINGS_KEY, {}) };
 
   if (Array.isArray(stored) && stored.length) {
@@ -413,32 +434,63 @@ export function importData(payload, { mode = "replace" } = {}) {
     throw new Error("That file has no nodes array.");
   }
   const clean = incoming.map(normalise);
-
-  if (mode === "replace") {
-    for (const gone of nodes) {
-      if (!clean.some((node) => node.id === gone.id)) tombstones.add(gone.id);
-    }
-    nodes = clean;
-    persistTombstones();
-  } else {
-    const byId = new Map(nodes.map((node) => [node.id, node]));
-    for (const node of clean) {
-      byId.set(node.id, node);
-    }
-    nodes = [...byId.values()];
+  let nextNodes = clean;
+  if (mode !== "replace") {
+    // Reindexing mutates content, links and tags. Leave live records untouched.
+    const byId = new Map(nodes.map(node => [node.id, { ...node }]));
+    for (const node of clean) byId.set(node.id, node);
+    nextNodes = [...byId.values()];
   }
-
-  reindexAll();
-  persistNodes();
-  if (payload?.settings && typeof payload.settings === "object") {
-    settings = { ...settings, ...payload.settings };
-    persistSettings();
+  reindexAll(nextNodes);
+  const live = new Set(nextNodes.map(node => node.id));
+  const nextDeletes = new Set(tombstones);
+  const affected = [];
+  for (const id of live) {
+    if (nextDeletes.delete(id)) affected.push(id);
   }
+  for (const { id } of nodes) {
+    if (!live.has(id) && !nextDeletes.has(id)) {
+      nextDeletes.add(id);
+      affected.push(id);
+    }
+  }
+  const includeSettings = payload?.settings && typeof payload.settings === "object";
+  const nextSettings = includeSettings ? { ...settings, ...payload.settings } : settings;
+
+  // Write nodes last. Never prune backups to make room for an import.
+  const undo = [];
+  const stage = (key, value) => {
+    const previous = localStorage.getItem(key);
+    localStorage.setItem(key, value);
+    undo.push([key, previous]);
+  };
   try {
-    localStorage.setItem(SEEDED_KEY, "1");
+    if (affected.length) stage(RESTORE_IDS_KEY, JSON.stringify(affected));
+    stage(SEEDED_KEY, "1");
+    if (includeSettings) stage(SETTINGS_KEY, JSON.stringify(nextSettings));
+    stage(DELETED_KEY, JSON.stringify([...nextDeletes]));
+    localStorage.setItem(NODES_KEY, JSON.stringify(nextNodes));
   } catch {
-    /* storage full — reported through storageState */
+    storageState = "error";
+    let incomplete = false;
+    for (const [key, previous] of undo.reverse()) {
+      if (key === RESTORE_IDS_KEY && incomplete) break;
+      try {
+        if (previous === null) localStorage.removeItem(key);
+        else localStorage.setItem(key, previous);
+      } catch {
+        incomplete = true;
+      }
+    }
+    if (incomplete) throw new Error("Backup import cancelled. Storage rollback incomplete. Free space and reload before retrying.");
+    throw new Error("Backup import cancelled. Browser storage is full or blocked.");
   }
+  nodes = nextNodes;
+  settings = nextSettings;
+  tombstones.clear();
+  for (const id of nextDeletes) tombstones.add(id);
+  storageState = "ok";
+  if (affected.length) localStorage.removeItem(RESTORE_IDS_KEY);
   emit();
   return nodes.length;
 }

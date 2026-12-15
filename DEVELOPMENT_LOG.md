@@ -1,0 +1,74 @@
+# Second Brain development log
+
+## 2026-12-16 · Cinema Stage 1 local checkpoint
+
+**Baseline** — `main` at v74, `482b2b3c8341b32b97ad6a7d10e968ca9ba5cc7d`. The working tree was clean before Stage 1. The checkpoint subject is `Fix Cinema editing and backup synchronization reliability`. The service worker cache remains `second-brain-v74`. No release, deployment, data migration or Stage 2 work is included.
+
+### Handoff for ML Code, Antigravity and other contributors
+
+Start with `git status --short --branch`, `git log -1 --oneline` and `git diff 482b2b3 HEAD --stat`. Read `.mlai/CONVENTIONS.md` and `.mlai/DECISIONS.md` for repository conventions. The app uses browser ES modules and hash routes. Follow `js/app.js` into `js/views/cinema.js` for navigation and `js/cinema-lib.js` for search and category logic. Movies and series are shared nodes with subtype information in `meta.types`.
+
+The store is shared across Cinema, Literature, PARA and Playlists. `save()` replaces the metadata object supplied by the caller. Read the latest node before patching its metadata. `js/sync-core.js` plans whole-record merges using timestamps. `js/sync.js` sends changes and receives snapshots. A local tombstone is an ID queued for deletion, not a permanent cloud deletion record.
+
+### Fixes and invariants
+
+| Issue | Change and purpose |
+| --- | --- |
+| E01 | `js/views/media-detail.js` reads the current node on each change, changes only status or the rating pair and closes if the record disappeared. This prevents a second edit from undoing the first or recreating a deleted title. `js/views/cinema-panel.js` also reads current metadata before inline edits and manual TMDB updates. |
+| E02 | `js/catalog.js` defaults new titles to **Yet to Watch**. Legacy **Not started** values remain valid in the same shelf. `js/views/cinema-panel.js` preserves custom options. `js/views/node.js` supplies the original record so an unchanged form can preserve a more recent status. |
+| DB02 | `js/store.js` reconciles restored IDs with pending deletions for both merge and replacement. Replacement still queues omitted live records. Merge retains unrelated records. `js/sync.js` rechecks queued IDs before sending each delete. |
+| V01 | Only one flush runs at a time. A pending snapshot, active operation or outstanding local change keeps the status from reporting success. Work arriving during a flush is checked again afterward. |
+| V02 | A session-scoped set tracks expected removal events across delete acknowledgement. The matching removal is consumed once. A confirmed rewrite or confirmed live snapshot ends protection so a subsequent remote deletion takes effect. |
+| V03 | Import prepares and reindexes a separate library, stages auxiliary writes, then writes nodes last. Failure throws and attempts rollback before notifying subscribers. A temporary `sb:v1:restore-ids` list lets boot reconcile affected deletion IDs against the persisted library after interruption. It contains only IDs. |
+
+### Regression results
+
+Run from the repository root with Node 24.19.0. No package installation is needed. The tests use in-memory storage and replace the Firebase module before loading sync.
+
+```sh
+node --test tests/*.test.mjs
+```
+
+**25 passed, 0 failed, 0 skipped** at checkpoint validation. The first eight are in `tests/cinema-stage1.test.mjs`. The other 17 are in `tests/stage1-corrections.test.mjs`.
+
+| Test | Passing behavior |
+| --- | --- |
+| 1 | Sequential detail edits preserve both fields, intervening changes and deletions. |
+| 2 | Reader and editor preserve imported, custom and legacy statuses. |
+| 3 | An unchanged form preserves the latest status. An explicit selection wins. |
+| 4 | New and legacy defaults share the Yet to Watch shelf. |
+| 5 | Replacement reconciles pending deletions in memory and storage. |
+| 6 | Merge reconciles pending deletions in memory and storage. |
+| 7 | Queue write failure aborts replacement before publication. |
+| 8 | Restore during a flush cancels remaining deletes, survives the removal event and allows re-upload. |
+| 9 | Overlapping flushes and snapshot events report pending work correctly. |
+| 10 | An outstanding upload and newer edit prevent early success. |
+| 11 | Restore during deletion survives delayed removal and accepts a later legitimate delete. |
+| 12 | Restore after acknowledgement survives delayed removal and accepts a later legitimate delete. |
+| 13 | Independent remote recreation ends protection even without a removal event. |
+| 14–18 | Merge rolls back and permits retry after failure writing each of five keys, in order — restore IDs, nodes, deleted IDs, settings and seeded flag. |
+| 19–23 | Replacement passes the same five separate write-failure and retry tests. |
+| 24 | Reload repairs interrupted rollback without deleting a retained project. |
+| 25 | Reload after node commit retains restored titles and intended deletions. |
+
+**Browser validation during Stage 1.** Use disposable browser profiles and isolated localhost origins. The HTML fixtures overwrite application storage keys. Never run them against a personal library. The browser checks are separate from the 25 Node tests.
+
+- `cinema-probe.html` and `tmp-sheet-probe.html` covered navigation, search, sorting, status and rating edits, Escape and storage failure followed by retry. At 390 and 1280 pixels, sequential edits and imported statuses survived. Projector checks were intermittent as detailed below.
+- `books-probe.html` covered both portal states and all eight destinations. `para-probe.html` covered projects, editor, contents, literature notes, search and triage. `playlists-probe.html` displayed six sample playlists.
+- `settings-probe.html` imported a synthetic Notion ZIP with five additions and three updates, leaving 14 nodes and preserving the sample movie's TMDB ID. Results matched v74.
+
+### Remaining risks and pending verification
+
+**Live Firebase verification is pending.** No production account, personal backup, security rule or live Firebase data was used. The mock controls event ordering and cannot prove real multi-device behavior. With separate authorization, use two isolated clients and disposable data in a test Firebase project. Exercise offline deletion, restore before and after acknowledgement, reconnect, a subsequent legitimate remote deletion and concurrent edits. Compare both clients and server records after reload. Check that sync stays pending until writes settle.
+
+- Removal tracking ends on session stop or confirmed rewrite. Duplicate or arbitrarily reordered events across sessions remain unverified. Physical deletes still permit stale offline copies to reappear. Timestamp-based whole-record merges can discard unrelated concurrent edits.
+- localStorage has no multi-key transaction. Recovery repairs affected deletion IDs, not arbitrary settings changes after a crash. If rollback reports incomplete storage, free space and reload before retrying. Ordinary saves outside import can still appear successful after a storage failure.
+- Headless projector drag and beam reach varied across runs, including v74 failures. The narrow expanded check failed once and passed on repeat. No visual or projector code changed.
+
+### Recommended Stage 2 order, pending approval
+
+1. Verify the sync scenarios above. Prioritize stale-device resurrection, whole-record conflicts and ordinary save failure reporting before adding features.
+2. Repair All Titles dropdowns, directory search reset, collection routing and counts, and Unicode category links. Add fixtures for each route.
+3. Test intentional clearing of metadata, conflicting numeric and label ratings, TMDB miniseries metadata, Notion sitcom classification and duplicate additions. Defer watch-progress and review expansion until those data paths are stable.
+
+Keep credentials, personal exports and temporary browser artifacts out of commits. Release, cache-version changes and Stage 2 require separate approval.

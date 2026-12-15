@@ -1,5 +1,5 @@
-import { all, backlinksOf, save } from "../store.js";
-import { BOOK_STATUS_GROUPS, CINEMA_STATUS_GROUPS } from "../catalog.js";
+import { backlinksOf, get, save } from "../store.js";
+import { BOOK_STATUS_GROUPS, CINEMA_STATUS_DEFAULT, CINEMA_STATUS_GROUPS, isCinemaType } from "../catalog.js";
 import { TYPE_LABEL } from "../parser.js";
 import { esc, hueOf, posterPair } from "../util.js";
 
@@ -51,7 +51,7 @@ function artHtml(node) {
 }
 
 function statusSelect(node) {
-  const current = String(node.meta?.status ?? "").trim();
+  const current = String(node.meta?.status ?? "").trim() || (isCinemaType(node.type) ? CINEMA_STATUS_DEFAULT : "");
   const groups = statusGroupsFor(node);
   const known = groups.some((group) => group.statuses.includes(current));
   const empty = known
@@ -184,20 +184,23 @@ export function closeDetail() {
   if (trigger?.isConnected) trigger.focus({ preventScroll: true });
 }
 
-function writeField(node, field, value) {
+function writeField(id, field, value) {
+  // The sheet stays open while saves and remote changes replace the stored node.
+  const node = get(id);
+  if (!node) return false;
   const meta = { ...(node.meta ?? {}) };
   if (field === "status") {
     meta.status = value || meta.status || "";
-  }
-  if (field === "rating") {
+  } else if (field === "rating") {
     meta.rating = value ? Number(value) : 0;
     meta.ratingLabel = value ? `${value}/10` : "";
-  }
-  save({ ...node, meta });
+  } else return false;
+  save({ id, meta });
+  return true;
 }
 
 export function openDetail(id, trigger) {
-  const node = all().find((item) => item.id === id);
+  const node = get(id);
   if (!node) return false;
   closeDetail();
 
@@ -233,7 +236,10 @@ export function openDetail(id, trigger) {
   layer.addEventListener("change", (event) => {
     const field = event.target.closest("[data-detail-field]");
     if (!field) return;
-    writeField(node, field.dataset.detailField, field.value);
+    if (!writeField(id, field.dataset.detailField, field.value)) {
+      closeDetail();
+      return;
+    }
     const state = layer.querySelector(".detail-state");
     if (state) {
       state.textContent =

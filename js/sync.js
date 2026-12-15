@@ -11,7 +11,7 @@ import {
   setDoc,
   writeBatch,
 } from "./firebase.js";
-import { all, applyRemote, dropTombstone, nodeMap, pendingDeletes, subscribe } from "./store.js";
+import { all, applyRemote, dropTombstone, get, isPendingDelete, nodeMap, pendingDeletes, subscribe } from "./store.js";
 import { planLocalWrites, planMerge, shouldApplyRemote } from "./sync-core.js";
 
 const OWNER_KEY = "sb:v1:sync-owner";
@@ -24,6 +24,10 @@ let unsubscribeStore = null;
 let remoteUpdatedAt = new Map();
 let timer = 0;
 let applying = false;
+let activeFlush = null;
+let snapshotPending = false;
+// A delete acknowledgement and its listener event can arrive in either order.
+const awaitingRemoval = new Set();
 
 function readOwner() {
   try {
@@ -53,6 +57,16 @@ function setStatus(next) {
   if (status === next) return;
   status = next;
   window.dispatchEvent(new CustomEvent("sb:sync", { detail: { status: next, email } }));
+}
+
+function hasLocalWork() {
+  return pendingDeletes().length > 0 || planLocalWrites(all(), remoteUpdatedAt).length > 0;
+}
+
+function updateStatus(localPending = false) {
+  if (navigator.onLine === false) return setStatus("offline");
+  const pending = activeFlush || snapshotPending || localPending;
+  setStatus(pending ? "syncing" : "synced");
 }
 
 function onOnline() {
@@ -86,7 +100,11 @@ export async function startSync(user) {
     onRemote,
     onRemoteError
   );
-  const stop = subscribe(scheduleFlush);
+  const stop = subscribe(() => {
+    if (applying) return;
+    updateStatus(true);
+    scheduleFlush();
+  });
   unsubscribeStore = typeof stop === "function" ? stop : null;
   window.addEventListener("online", onOnline);
   window.addEventListener("offline", onOffline);
@@ -109,6 +127,9 @@ export function stopSync() {
   uid = null;
   email = "";
   remoteUpdatedAt = new Map();
+  activeFlush = null;
+  snapshotPending = false;
+  awaitingRemoval.clear();
   setStatus("idle");
 }
 
@@ -131,8 +152,17 @@ function onRemote(snapshot) {
       const data = change.doc.data() || {};
       if (change.type === "removed" || data.deleted) {
         remoteUpdatedAt.delete(id);
+        // Consume our own removal once. A confirmed rewrite also ends protection,
+        // even if no removal event was delivered (e.g. an already absent ID).
+        const ownDelete = awaitingRemoval.delete(id);
+        if (change.type === "removed" && ownDelete && local.has(id) && !isPendingDelete(id)) continue;
         batch.push({ id, deleted: true });
         continue;
+      }
+      // A confirmed live document starts a new lifetime for this ID. Its next
+      // removal is legitimate, even if the previous delete never emitted one.
+      if (!snapshot.metadata.fromCache && !change.doc.metadata?.hasPendingWrites && !isPendingDelete(id)) {
+        awaitingRemoval.delete(id);
       }
       remoteUpdatedAt.set(id, data.updatedAt ?? "");
       if (shouldApplyRemote(data, local.get(id))) batch.push({ ...data, id });
@@ -142,8 +172,8 @@ function onRemote(snapshot) {
     applying = false;
   }
 
-  if (snapshot.metadata.fromCache && navigator.onLine === false) setStatus("offline");
-  else setStatus(snapshot.metadata.hasPendingWrites ? "syncing" : "synced");
+  snapshotPending = Boolean(snapshot.metadata.hasPendingWrites);
+  updateStatus(hasLocalWork());
   scheduleFlush();
 }
 
@@ -154,30 +184,45 @@ function scheduleFlush() {
 }
 
 async function flush() {
-  if (!uid || applying || !configured) return;
+  if (!uid || applying || !configured || activeFlush) return;
   const owner = uid;
   const deletes = pendingDeletes();
   const writes = planLocalWrites(all(), remoteUpdatedAt).filter((node) => !deletes.includes(node.id));
 
   if (!deletes.length && !writes.length) {
-    setStatus(navigator.onLine === false ? "offline" : "synced");
+    updateStatus();
     return;
   }
 
+  const token = {};
+  activeFlush = token;
   setStatus("syncing");
   try {
     for (const id of deletes) {
-      await deleteDoc(nodeDocument(owner, id));
+      // Earlier requests may have yielded while a backup cancelled this delete.
+      if (!isPendingDelete(id)) continue;
+      awaitingRemoval.add(id);
+      try {
+        await deleteDoc(nodeDocument(owner, id));
+      } catch (error) {
+        if (activeFlush === token) awaitingRemoval.delete(id);
+        throw error;
+      }
+      if (activeFlush !== token) return;
       remoteUpdatedAt.delete(id);
-      dropTombstone(id);
+      if (isPendingDelete(id)) dropTombstone(id);
     }
     for (const node of writes) {
+      if (get(node.id) !== node) continue;
       const { id, ...fields } = node;
       await setDoc(nodeDocument(owner, id), { ...fields, id, deleted: false });
+      if (activeFlush !== token) return;
+      awaitingRemoval.delete(id);
       remoteUpdatedAt.set(id, node.updatedAt);
     }
-    setStatus(navigator.onLine === false ? "offline" : "synced");
   } catch (error) {
+    if (activeFlush !== token) return;
+    activeFlush = null;
     const code = error?.code ?? "";
     if (code === "permission-denied" || code === "unauthenticated") {
       setStatus("error");
@@ -185,7 +230,13 @@ async function flush() {
     } else {
       setStatus("offline");
     }
+    return;
   }
+  activeFlush = null;
+  const remaining = hasLocalWork();
+  updateStatus(remaining);
+  // A timer may have fired while the previous request was still in flight.
+  if (remaining) scheduleFlush();
 }
 
 // The first sign-in on a device joins the two halves: notes made offline here,

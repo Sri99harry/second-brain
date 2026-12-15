@@ -1614,7 +1614,7 @@ function renderEditor(view, node) {
       meta: {
         ...node.meta,
         ...mediaMeta,
-        ...(isCinemaType(nextType) ? readCinemaMeta(view) : {}),
+        ...(isCinemaType(nextType) ? readCinemaMeta(view, node) : {}),
         ...(nextType === "book" ? readBooksMeta(view) : {}),
         ...readParaMeta(view, nextType),
       },
