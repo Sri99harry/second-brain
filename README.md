@@ -21,7 +21,7 @@ service cloud.firestore {
     function me(uid) {
       return request.auth != null
         && request.auth.uid == uid
-        && request.auth.token.email == "srih3601@gmail.com"
+        && request.auth.token.email == ""
         && request.auth.token.email_verified == true;
     }
     match /users/{uid} {
