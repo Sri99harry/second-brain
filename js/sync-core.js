@@ -1,14 +1,192 @@
 // The merge rules, kept free of Firebase so they can be tested on their own.
 // Conflict rule everywhere: the newer `updatedAt` wins, and a tombstone beats a
 // live node so a delete is not undone by an old copy on the other device.
+// Documents carrying per-field `fm` stamps merge field by field (meta keys
+// included) so independent edits to one record are both kept; documents without
+// `fm` keep the original doc-level last-writer-wins rule.
+
+const SYSTEM_FIELDS = new Set(["id", "updatedAt", "deleted", "fm"]);
 
 function time(value) {
   const ms = new Date(value ?? 0).getTime();
   return Number.isFinite(ms) ? ms : 0;
 }
 
+function clone(value) {
+  return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+}
+
+function same(a, b) {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
 export function isNewer(incoming, current) {
   return time(incoming) > time(current);
+}
+
+export function hasFieldStamps(node) {
+  return Boolean(node && node.fm && typeof node.fm === "object" && !Array.isArray(node.fm)
+    && Object.keys(node.fm).length > 0);
+}
+
+function stampsOf(node) {
+  const stamps = new Map();
+  if (!hasFieldStamps(node)) return stamps;
+  for (const [path, value] of Object.entries(node.fm)) {
+    const ms = time(value);
+    if (ms > 0) stamps.set(path, typeof value === "string" ? value : new Date(ms).toISOString());
+  }
+  return stamps;
+}
+
+// Every mergeable field as a flat path. `meta` is split into `meta.<key>` so
+// a rating edit and a status edit on the same node do not collide.
+function fieldsOf(node) {
+  const fields = new Map();
+  if (!node || typeof node !== "object") return fields;
+  for (const [key, value] of Object.entries(node)) {
+    if (SYSTEM_FIELDS.has(key) || value === undefined) continue;
+    if (key === "meta" && value && typeof value === "object" && !Array.isArray(value)) {
+      for (const [metaKey, metaValue] of Object.entries(value)) {
+        if (metaValue !== undefined) fields.set("meta." + metaKey, clone(metaValue));
+      }
+    } else {
+      fields.set(key, clone(value));
+    }
+  }
+  return fields;
+}
+
+function betterStamp(a, b) {
+  if (a === undefined) return b;
+  if (b === undefined) return a;
+  const diff = time(a) - time(b);
+  if (diff !== 0) return diff > 0 ? a : b;
+  return a >= b ? a : b;
+}
+
+function latestStamp(stamps) {
+  let latest;
+  for (const stamp of Object.values(stamps)) latest = betterStamp(latest, stamp);
+  return latest;
+}
+
+function materialise(template, fields, stamps) {
+  const out = {};
+  if (template?.id !== undefined) out.id = template.id;
+  const meta = {};
+  let hasMeta = Boolean(template && Object.prototype.hasOwnProperty.call(template, "meta"));
+  for (const path of [...fields.keys()].sort()) {
+    const value = clone(fields.get(path));
+    if (path.startsWith("meta.")) {
+      meta[path.slice(5)] = value;
+      hasMeta = true;
+    } else {
+      out[path] = value;
+    }
+  }
+  if (hasMeta) out.meta = meta;
+  if (template && template.deleted !== undefined) out.deleted = template.deleted;
+  out.fm = Object.fromEntries([...stamps.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+  out.updatedAt = latestStamp(out.fm) ?? template?.updatedAt ?? "";
+  return out;
+}
+
+function newerNode(localNode, remoteNode) {
+  if (!localNode) return clone(remoteNode);
+  if (!remoteNode) return clone(localNode);
+  return clone(time(remoteNode.updatedAt) > time(localNode.updatedAt) ? remoteNode : localNode);
+}
+
+// Record which fields an edit changed, carrying every unchanged field's old
+// stamp forward. A legacy record with no `fm` is seeded from its own updatedAt,
+// so the next write upgrades it without inventing history for fields it kept.
+export function stampFields(previous, next, at) {
+  if (!next || typeof next !== "object") return clone(next);
+  const prevFields = fieldsOf(previous);
+  const nextFields = fieldsOf(next);
+  const prevStamps = stampsOf(previous);
+  const prevLegacyStamp = previous && previous.updatedAt ? String(previous.updatedAt) : undefined;
+  const stampAt = at ?? (next.updatedAt ? String(next.updatedAt) : undefined)
+    ?? new Date().toISOString();
+
+  if (previous && !hasFieldStamps(previous) && prevLegacyStamp) {
+    for (const path of prevFields.keys()) {
+      if (!prevStamps.has(path)) prevStamps.set(path, prevLegacyStamp);
+    }
+  }
+
+  const stamps = new Map();
+  const paths = new Set([...prevFields.keys(), ...nextFields.keys(), ...prevStamps.keys()]);
+  for (const path of paths) {
+    const hadValue = prevFields.has(path);
+    const hasValue = nextFields.has(path);
+    if (hasValue) {
+      if (hadValue && same(prevFields.get(path), nextFields.get(path))) {
+        stamps.set(path, prevStamps.get(path) ?? stampAt);
+      } else {
+        stamps.set(path, stampAt);
+      }
+    } else if (hadValue) {
+      // Cleared field: keep a stamped tombstone so an older copy cannot revive it.
+      stamps.set(path, stampAt);
+    } else if (prevStamps.has(path)) {
+      stamps.set(path, prevStamps.get(path));
+    }
+  }
+  return materialise(next, nextFields, stamps);
+}
+
+// Merge two live copies of a node. With `fm` on both, each field keeps the
+// value with the newer per-field stamp; `updatedAt` is the newest stamp.
+// Without `fm` on either side, the newer document wins as before.
+export function mergeNodes(localNode, remoteNode) {
+  if (!localNode) return clone(remoteNode);
+  if (!remoteNode) return clone(localNode);
+  if (localNode.deleted || remoteNode.deleted) return newerNode(localNode, remoteNode);
+  if (!hasFieldStamps(localNode) || !hasFieldStamps(remoteNode)) return newerNode(localNode, remoteNode);
+
+  const localFields = fieldsOf(localNode);
+  const remoteFields = fieldsOf(remoteNode);
+  const localStamps = stampsOf(localNode);
+  const remoteStamps = stampsOf(remoteNode);
+  const paths = new Set([
+    ...localFields.keys(), ...remoteFields.keys(),
+    ...localStamps.keys(), ...remoteStamps.keys(),
+  ]);
+  const fields = new Map();
+  const stamps = new Map();
+
+  for (const path of paths) {
+    const lHas = localFields.has(path);
+    const rHas = remoteFields.has(path);
+    const lStamp = localStamps.get(path);
+    const rStamp = remoteStamps.get(path);
+    const lTime = time(lStamp);
+    const rTime = time(rStamp);
+    let winner;
+
+    if (lHas && rHas) {
+      if (lTime !== rTime) winner = lTime > rTime ? "local" : "remote";
+      else {
+        const lValue = JSON.stringify(localFields.get(path));
+        const rValue = JSON.stringify(remoteFields.get(path));
+        winner = lValue >= rValue ? "local" : "remote";
+      }
+      fields.set(path, clone(winner === "local" ? localFields.get(path) : remoteFields.get(path)));
+      stamps.set(path, betterStamp(lStamp, rStamp) ?? (winner === "local" ? lStamp : rStamp));
+    } else if (lHas || rHas) {
+      const valueTime = lHas ? lTime : rTime;
+      const absentTime = lHas ? rTime : lTime;
+      if (valueTime >= absentTime) fields.set(path, clone(lHas ? localFields.get(path) : remoteFields.get(path)));
+      const stamp = betterStamp(lStamp, rStamp);
+      if (stamp !== undefined) stamps.set(path, stamp);
+    } else {
+      const stamp = betterStamp(lStamp, rStamp);
+      if (stamp !== undefined) stamps.set(path, stamp);
+    }
+  }
+  return materialise(localNode, fields, stamps);
 }
 
 // First sign-in on a device: what to push up, and what to pull down.
@@ -21,7 +199,16 @@ export function planMerge(localNodes, remoteDocs) {
   for (const node of local.values()) {
     const remoteNode = remote.get(node.id);
     if (remoteNode && remoteNode.deleted) continue;
-    if (!remoteNode || isNewer(node.updatedAt, remoteNode.updatedAt)) upserts.push(node);
+    if (!remoteNode) {
+      upserts.push(node);
+      continue;
+    }
+    if (!hasFieldStamps(node) || !hasFieldStamps(remoteNode)) {
+      if (isNewer(node.updatedAt, remoteNode.updatedAt)) upserts.push(node);
+      continue;
+    }
+    const merged = mergeNodes(node, remoteNode);
+    if (!same(merged, remoteNode)) upserts.push({ ...merged, id: node.id });
   }
 
   for (const [id, remoteNode] of remote) {
@@ -30,9 +217,16 @@ export function planMerge(localNodes, remoteDocs) {
       continue;
     }
     const localNode = local.get(id);
-    if (!localNode || isNewer(remoteNode.updatedAt, localNode.updatedAt)) {
+    if (!localNode) {
       incoming.push({ ...remoteNode, id });
+      continue;
     }
+    if (!hasFieldStamps(localNode) || !hasFieldStamps(remoteNode)) {
+      if (isNewer(remoteNode.updatedAt, localNode.updatedAt)) incoming.push({ ...remoteNode, id });
+      continue;
+    }
+    const merged = mergeNodes(localNode, remoteNode);
+    if (!same(merged, localNode)) incoming.push({ ...merged, id });
   }
 
   return { upserts, incoming };
@@ -51,5 +245,8 @@ export function shouldApplyRemote(remoteNode, localNode) {
   if (!remoteNode) return false;
   if (remoteNode.deleted) return Boolean(localNode);
   if (!localNode) return true;
-  return isNewer(remoteNode.updatedAt, localNode.updatedAt);
+  if (!hasFieldStamps(remoteNode) || !hasFieldStamps(localNode)) {
+    return isNewer(remoteNode.updatedAt, localNode.updatedAt);
+  }
+  return !same(mergeNodes(localNode, remoteNode), localNode);
 }

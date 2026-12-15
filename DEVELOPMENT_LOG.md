@@ -121,3 +121,17 @@ node --test tests/*.test.mjs
 3. Test intentional clearing of metadata, conflicting numeric and label ratings, TMDB miniseries metadata, Notion sitcom classification and duplicate additions. Defer watch-progress and review expansion until those data paths are stable.
 
 Keep credentials, personal exports and temporary browser artifacts out of commits. Release, cache-version changes and Stage 2 require separate approval.
+
+### Stage 2B Phase 1 — field-level conflict merge (uncommitted, pending review)
+
+`js/sync-core.js` now exports `hasFieldStamps`, `stampFields`, `mergeNodes`, `planMerge` and field-aware `shouldApplyRemote`/`planLocalWrites`. Nodes carrying per-field `fm` timestamps merge each top-level field and each `meta.<key>` independently; `updatedAt` is the newest stamp, cleared fields keep a tombstone, and equal stamps resolve deterministically. Nodes without `fm` keep doc-level last-writer-wins. `js/sync.js` and `js/store.js` are not wired to write or apply `fm` yet.
+
+Regression coverage is appended to `tests/stage1-corrections.test.mjs` (seven F01 tests). Verify with `node --test tests/*.test.mjs` — 32 passed, 0 failed on 2026-12-15.
+
+Pre-commit edge-case review (2026-12-15, five more F01 tests, 37 passed / 0 failed; emulator baseline unchanged at 15 passed / 4 known failures):
+- Nested metadata: `meta.<key>` merges independently; array and object values inside `meta` are replaced whole, never element-merged, and equal stamps agree even when the two devices built the object with different key order.
+- Clearing vs missing: a cleared field carries a stamped tombstone; a device that never had the field (no value, no stamp) cannot override it. A later add beats an older tombstone; an add stamped before the tombstone does not.
+- Equal timestamps: per-field ties break on the serialized value, symmetric in argument order, so both devices converge (pinned with object values too).
+- Clock skew (known limitation): stamps come from client clocks, so a fast clock wins until skew exceeds the real gap; the guarantee is convergence, not true ordering. Server-side timestamps remain a future option.
+- Legacy compatibility: editing a legacy record seeds stamps from its own `updatedAt`; mixing stamped and legacy nodes falls back to doc-level last-writer-wins.
+- Deletion stays doc-level: `deleted` is never field-merged — a newer tombstone beats a live node, a newer live edit restores, and a tombstone from the cloud is not applied when no local copy exists.
