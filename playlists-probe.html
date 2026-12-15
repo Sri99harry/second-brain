@@ -145,6 +145,9 @@
       boot();
 
       const view = document.getElementById("view");
+      // The shell adds these classes on the real route (js/app.js); the fixture
+      // draws the view module alone, so it wears them itself.
+      document.body.classList.add("on-void", "on-playlists");
       // app.js resets both scrollers after every render (js/app.js:196); below
       // 900px the view is its own scroll pane, so a stale scrollTop makes the
       // header clip against the banner and reads as a false overlap.
@@ -203,7 +206,7 @@
         const mini = document.querySelector("#pl-mini");
         const miniTitle = document.querySelector("#pl-mini-title")?.textContent ?? "";
         const miniFrame = document.querySelector("#pl-mini-frame iframe");
-        detail.textContent = `GEOM detail n=${list.length} width=${width}/${window.innerWidth} grid=${document.querySelectorAll(".playlists-grid .playlist-card").length} cols=${getComputedStyle(document.querySelector(".playlists-grid") ?? document.body).gridTemplateColumns} hero=${hero ? (hero.classList.contains("is-blank") ? "blank" : "art") : "none"} chips=${chips} cta=${cta ? cta.getAttribute("href") : "none"} iframe=${frame ? "yes" : "no"} tracks=${document.querySelectorAll(".pl-track-list .pl-track").length} mini=${mini && !mini.hidden ? `open:${miniTitle}` : "closed"} miniiframe=${miniFrame ? `${miniFrame.getAttribute("allow")}|${miniFrame.getAttribute("referrerpolicy")}` : "none"} minibottom=${mini ? getComputedStyle(mini).bottom : "none"} miniheight=${mini ? mini.offsetHeight : 0} rowh=${[...document.querySelectorAll(".pl-row")].map((row) => Math.round(row.getBoundingClientRect().height)).join(",")} lineh=${[...document.querySelectorAll(".pl-row .pl-track-text")].map((box) => Math.round(box.getBoundingClientRect().height)).join(",")} ${list.slice(0, 3).join(" | ")}`;
+        detail.textContent = `GEOM detail n=${list.length} width=${width}/${window.innerWidth} grid=${document.querySelectorAll(".playlists-grid .playlist-card").length} cols=${getComputedStyle(document.querySelector(".playlists-grid") ?? document.body).gridTemplateColumns} hero=${hero ? (hero.classList.contains("is-blank") ? "blank" : "art") : "none"} chips=${chips} cta=${cta ? cta.getAttribute("href") : "none"} iframe=${frame ? "yes" : "no"} tracks=${document.querySelectorAll(".pl-track-list .pl-track").length} mini=${mini && !mini.hidden ? `open:${miniTitle}` : "closed"} miniiframe=${miniFrame ? `${miniFrame.getAttribute("allow")}|${miniFrame.getAttribute("referrerpolicy")}` : "none"} minibottom=${mini ? getComputedStyle(mini).bottom : "none"} miniheight=${mini ? mini.offsetHeight : 0} rowh=${[...document.querySelectorAll(".pl-row")].map((row) => Math.round(row.getBoundingClientRect().height)).join(",")} lineh=${[...document.querySelectorAll(".pl-row .pl-track-text")].map((box) => Math.round(box.getBoundingClientRect().height)).join(",")} theme=${getComputedStyle(document.body).backgroundColor}/${(() => { const art = document.querySelector(".playlist-art"); return art ? getComputedStyle(art).backgroundColor : "-"; })()} ${list.slice(0, 3).join(" | ")}`;
       };
       measure();
       setInterval(measure, 250);

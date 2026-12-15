@@ -158,6 +158,49 @@ function notesArea(node) {
     </div>`;
 }
 
+// v67: the Music room's own stage. A static constellation hangs the hub grid on
+// glowing filaments — a cobalt under-stroke and a cyan core — inside one
+// stretched viewBox, so it re-aligns from 390 to 1280 with no resize listener
+// and no teardown. Round caps plus non-scaling strokes keep every dot and
+// hairline the same weight at every width; the whole layer takes no pointer
+// event, so the player, the search box and every card stay tappable.
+const CONSTELLATION_NODES = [
+  [70, 90], [300, 40], [560, 110], [830, 55], [1080, 130],
+  [150, 260], [430, 240], [700, 300], [980, 250], [1150, 350],
+  [90, 450], [330, 430], [610, 480], [880, 440], [1120, 520],
+  [180, 620], [470, 640], [760, 660], [1030, 620],
+  [120, 760], [420, 770], [700, 745], [960, 760],
+];
+
+const CONSTELLATION_LINKS = [
+  [0, 1], [1, 2], [2, 3], [3, 4], [0, 5], [1, 6], [2, 7], [3, 8], [4, 9],
+  [5, 10], [6, 11], [7, 12], [8, 13], [9, 14], [5, 6], [6, 7], [7, 8],
+  [10, 15], [11, 16], [12, 17], [13, 18], [14, 18], [15, 19], [16, 20],
+  [17, 21], [18, 22], [15, 16], [16, 17], [17, 18], [12, 16], [11, 15],
+];
+
+function constellationArc([x1, y1], [x2, y2], bend) {
+  const nx = -(y2 - y1);
+  const ny = x2 - x1;
+  const len = Math.hypot(nx, ny) || 1;
+  const cx = (x1 + x2) / 2 + (nx / len) * bend;
+  const cy = (y1 + y2) / 2 + (ny / len) * bend;
+  return `M${x1} ${y1}Q${cx.toFixed(1)} ${cy.toFixed(1)} ${x2} ${y2}`;
+}
+
+function constellation() {
+  const paths = CONSTELLATION_LINKS.map(([a, b], i) =>
+    constellationArc(CONSTELLATION_NODES[a], CONSTELLATION_NODES[b], ((i % 5) - 2) * 26),
+  ).join("");
+  const halo = CONSTELLATION_NODES.map(([x, y]) => `M${x} ${y}l0.01 0`).join("");
+  return `<svg class="pl-constellation" viewBox="0 0 1200 800" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+        <path class="pl-filament-under" d="${paths}" />
+        <path class="pl-filament-core" d="${paths}" />
+        <path class="pl-star-halo" d="${halo}" />
+        <path class="pl-star" d="${halo}" />
+      </svg>`;
+}
+
 function renderHub(view, route) {
   const nodes = all();
   const state = { q: route.query.get("q") ?? "" };
@@ -174,11 +217,14 @@ function renderHub(view, route) {
         <button class="btn btn-primary" type="button" ${ADD_ATTR}>${ADD_LABEL}</button>
       </div>
     </header>
-    <div class="cinema-search">
-      <input id="pl-q" type="search" value="${esc(state.q)}" placeholder="Search playlists, moods, languages or notes"
-        aria-label="Search playlists" autocomplete="off" />
-    </div>
-    <div id="pl-body"></div>`;
+    <div class="playlists-stage">
+      ${constellation()}
+      <div class="cinema-search">
+        <input id="pl-q" type="search" value="${esc(state.q)}" placeholder="Search playlists, moods, languages or notes"
+          aria-label="Search playlists" autocomplete="off" />
+      </div>
+      <div id="pl-body"></div>
+    </div>`;
 
   const body = view.querySelector("#pl-body");
   const count = view.querySelector("#pl-count");

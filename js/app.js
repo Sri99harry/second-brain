@@ -229,6 +229,16 @@ function render() {
   // route takes over, and the shell chrome stays but the FAB steps aside.
   document.body.classList.toggle("on-cinema", route.name === "cinema");
   document.body.classList.toggle("on-books", route.name === "books");
+  // v67: the four ordinary rooms wear the same void-and-glass palette as the
+  // three portals; Music adds its own constellation stage on top of it.
+  document.body.classList.toggle(
+    "on-void",
+    route.name === "playlists" ||
+      route.name === "projects" ||
+      route.name === "search" ||
+      route.name === "triage",
+  );
+  document.body.classList.toggle("on-playlists", route.name === "playlists");
   if (route.name !== "cinema" && cinemaIsLive()) leaveCinema();
   // Both portal rooms run a render loop and a ResizeObserver: leaving the route
   // has to stop them, or the book keeps painting behind another view.

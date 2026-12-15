@@ -100,6 +100,10 @@
         node("x1", "Intro to CS", "resource", "", { url: "https://www.edx.org/course/cs50" }, 3),
         node("n4", "Unfiled thought", "note", "A loose idea with no source of its own.", {}, 4),
         node("n5", "Sonnets reading notes", "note", "The first seventeen sonnets press a young man to marry and breed, arguing that beauty must be preserved in children because time and death erode everything. From sonnet eighteen the sequence turns to the poet's own love, and the beloved becomes the thing that outlasts winter, monuments and the carved stone of tombs. The later sonnets darken: betrayal, a rival poet, and the famous sonnet one hundred and twenty-nine on lust. Read each one twice — the argument is in the turn at line nine.", {}, 3),
+        // The brain's My Book branch searches for these two words; the manuscript
+        // itself is a project whose chapters link back to it.
+        node("mb1", "My Book", "project", "The novel, chapter by chapter.", { status: "In progress" }, 2),
+        node("mb2", "Chapter one draft", "note", "[[My Book]]\n\nA cold morning in the shed.", {}, 4),
       ];
       localStorage.setItem(NODES_KEY, JSON.stringify(nodes));
       localStorage.setItem(SEEDED_KEY, "1");
@@ -110,14 +114,20 @@
       const { renderProjects } = await import("./js/views/projects.js");
       const { renderNode } = await import("./js/views/node.js");
       const { renderTriage } = await import("./js/views/triage.js");
+      const { renderSearch } = await import("./js/views/search.js");
       boot();
       subscribe(() => window.dispatchEvent(new Event("sb:redraw")));
 
       const view = document.getElementById("view");
+      // The app's shell adds body.on-void for these routes; the probe draws the
+      // view module on its own, so it wears the same class itself.
+      const VOID_ROUTES = ["projects", "search", "triage"];
       const draw = () => {
         const route = parseRoute();
+        document.body.classList.toggle("on-void", VOID_ROUTES.includes(route.name));
         if (route.name === "node") renderNode(view, route);
         else if (route.name === "triage") renderTriage(view, route);
+        else if (route.name === "search") renderSearch(view, route);
         else renderProjects(view, route);
         window.scrollTo({ top: 0, behavior: "instant" });
         view.scrollTo({ top: 0, behavior: "instant" });
@@ -145,6 +155,55 @@
         view.addEventListener(name, () => requestAnimationFrame(reportProbe));
       }
       window.addEventListener("sb:redraw", () => requestAnimationFrame(reportProbe));
+
+      // Geometry: no element may cross another sibling's box, and the document
+      // may never grow wider than the viewport. Print as text so the launcher
+      // can assert it instead of eyeballing a screenshot.
+      function overlaps() {
+        const all = [...document.querySelectorAll("body *")].filter((el) => {
+          if (el.id === "geom" || el.id === "geom-detail" || el.id === "probe-layers") return false;
+          if (el.closest("[hidden]")) return false;
+          if (el.closest("[aria-hidden='true']")) return false;
+          const rect = el.getBoundingClientRect();
+          if (rect.bottom < 0 || rect.top > window.innerHeight) return false;
+          return rect.width > 1 && rect.height > 1;
+        });
+        const rects = all.map((el) => [el, el.getBoundingClientRect()]);
+        const hits = [];
+        for (let i = 0; i < rects.length; i += 1) {
+          for (let j = i + 1; j < rects.length; j += 1) {
+            const [a, ra] = rects[i];
+            const [b, rb] = rects[j];
+            if (a.contains(b) || b.contains(a)) continue;
+            const w = Math.min(ra.right, rb.right) - Math.max(ra.left, rb.left);
+            const h = Math.min(ra.bottom, rb.bottom) - Math.max(ra.top, rb.top);
+            if (w > 2 && h > 2) hits.push(`${a.id || a.className || a.tagName} / ${b.id || b.className || b.tagName}`);
+          }
+        }
+        return hits;
+      }
+
+      const report = document.createElement("p");
+      report.id = "geom";
+      const detail = document.createElement("p");
+      detail.id = "geom-detail";
+      document.body.append(report, detail);
+      const measure = () => {
+        const list = overlaps();
+        const width = document.documentElement.scrollWidth;
+        report.textContent = list.length || width > window.innerWidth + 1 ? "GEOM BAD" : "GEOM OK";
+        const route = parseRoute();
+        detail.textContent = `GEOM detail route=${route.name}${route.query.toString() ? `?${route.query}` : ""} n=${
+          list.length
+        } width=${width}/${window.innerWidth} void=${document.body.classList.contains("on-void")} cards=${
+          document.querySelectorAll(".project-card, .link-card, .triage-card, .node-row").length
+        } theme=${getComputedStyle(document.body).backgroundColor}/${(() => {
+          const card = document.querySelector(".project-card, .link-card, .triage-card");
+          return card ? getComputedStyle(card).backgroundColor : "-";
+        })()} ${list.slice(0, 3).join(" | ")}`;
+      };
+      measure();
+      setInterval(measure, 250);
     </script>
   </body>
 </html>

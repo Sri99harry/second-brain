@@ -3868,3 +3868,120 @@ body.on-books .fab {
 .portal-node.is-empty {
   display: none;
 }
+
+/* ---------- v67: Music — the fifth void room ---------- */
+
+/* The stage reaches past the header so the constellation runs under the title
+   and the search bar, the way the projector's beam runs under the cinema
+   cards. Content sits at z-index 1; the layer is inert. */
+body.on-playlists {
+  background:
+    radial-gradient(92rem 48rem at 50% -12%, rgba(0, 87, 255, 0.2), transparent 64%),
+    radial-gradient(54rem 32rem at 88% 6%, rgba(0, 200, 255, 0.1), transparent 72%),
+    var(--void-bg);
+  background-attachment: fixed;
+}
+
+.playlists-stage {
+  position: relative;
+  isolation: isolate;
+}
+
+.playlists-stage > :not(.pl-constellation) {
+  position: relative;
+  z-index: 1;
+}
+
+.pl-constellation {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 0;
+  overflow: visible;
+}
+
+/* Non-scaling strokes are what keep the hairline 1px and the round caps a
+   fixed dot size while the viewBox stretches from 390 to 1280. */
+.pl-filament-under,
+.pl-filament-core,
+.pl-star,
+.pl-star-halo {
+  fill: none;
+  vector-effect: non-scaling-stroke;
+}
+
+.pl-filament-under {
+  stroke: var(--void-cobalt);
+  stroke-width: 3.2;
+  opacity: 0.36;
+}
+
+.pl-filament-core {
+  stroke: var(--void-cyan);
+  stroke-width: 1;
+  opacity: 0.46;
+}
+
+.pl-star-halo {
+  stroke: var(--void-cobalt);
+  stroke-width: 13;
+  stroke-linecap: round;
+  opacity: 0.15;
+}
+
+.pl-star {
+  stroke: var(--void-cyan);
+  stroke-width: 4;
+  stroke-linecap: round;
+  opacity: 0.72;
+}
+
+/* Cards become glass, the same surface as the portal nodes. */
+.playlist-card {
+  border-radius: var(--r-md);
+}
+
+.playlist-art {
+  border: 1px solid var(--void-line);
+  background: var(--void-glass-3);
+  box-shadow: inset 0 1px 0 rgba(230, 247, 255, 0.05), var(--void-glow);
+  transition: border-color var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease),
+    transform var(--t-fast) var(--ease);
+}
+
+.playlist-card:hover .playlist-art,
+.playlist-card:focus-visible .playlist-art {
+  border-color: var(--void-line-strong);
+  transform: translateY(-2px);
+}
+
+.playlist-play {
+  background: linear-gradient(140deg, var(--void-cobalt), #0b6bff);
+  color: var(--void-ice);
+  box-shadow: 0 6px 18px -8px rgba(0, 87, 255, 0.9);
+}
+
+.playlist-card:hover .playlist-play {
+  filter: brightness(1.15);
+}
+
+.playlist-title {
+  color: var(--void-ice);
+}
+
+.chip-mood,
+.chip-lang {
+  border-color: var(--void-line);
+  background: var(--void-glass);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .playlist-art,
+  .playlist-card:hover .playlist-art,
+  .playlist-card:focus-visible .playlist-art {
+    transition-duration: 1ms;
+    transform: none;
+  }
+}
