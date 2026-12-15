@@ -31,6 +31,18 @@ The launcher runs only Auth and Firestore against `demo-second-brain-stage2a`. I
 | F03 | `no stale upload ahead of listener` | Repeat with B's cache intact. Hold its initial listener callbacks for 950 ms after starting sync, longer than the 400 ms flush delay. The deleted document reappeared on the server before callback delivery. |
 | F03 | `stale device respects deletion (delayed)` | Release those callbacks and wait three seconds. The same deleted document remained present on A, B and the server. This is the second assertion on the same race. |
 
+### Linux validation (2026-12-15)
+
+Added `tests/emulator/setup.sh` and `tests/emulator/run.sh`, plus platform-independent Chromium discovery in `suite.mjs`; the Windows PowerShell scripts are unchanged. Same pinned Firebase CLI 15.40.0, Firestore emulator 1.22.0, Temurin 21 and Web SDK 13.4.0.
+
+```bash
+bash tests/emulator/setup.sh
+node --test tests/*.test.mjs
+bash tests/emulator/run.sh
+```
+
+Validated on Linux x64 with Node 24.23.0 and Chrome for Testing 156.0.8078.4 from the Playwright cache. Stage 1 Node suite: **25 passed, 0 failed**. Focused emulator suite: **19 checks, 15 passed, 4 failed** — **40 passing assertions in total** (25 Node tests plus 15 emulator checks) and the same four failures listed above. Exit code 1 is expected. No application source changed; the four failures are untouched pending review.
+
 ### Limits and next decision
 
 The test disables SDK networking, injects a storage fault and delays real callbacks at the adapter boundary. It does not validate real Google OAuth, cloud event ordering, production rules, physical devices, full browser-offline startup or the entire 30-scenario matrix. Live Firebase verification remains pending. No cloud project or personal data is needed to repeat these checks.

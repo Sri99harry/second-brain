@@ -17,6 +17,21 @@ Setup is only needed once. It installs firebase-tools 15.40.0 with npm under `%L
 
 Keep localhost ports 9099, 8080, 9150, 4400 and 4500 free. The runner uses a random additional loopback port. Each run starts new Auth and Firestore emulators under `demo-second-brain-stage2a` and two headless Chrome profiles in a unique directory under the tools folder. It stops the browsers and emulators on normal completion, including assertion failures. The disposable profile folders and emulator logs remain outside Git. They can be discarded after shutdown. Never point the scripts at an existing profile.
 
+## Linux x64
+
+Use Node 24, npm, curl, `sha256sum` and Chrome or Chromium. From the repository root:
+
+```bash
+git switch development
+bash tests/emulator/setup.sh
+node --test tests/*.test.mjs
+bash tests/emulator/run.sh
+```
+
+Setup installs the same pinned tools under `${SB_TEST_LAB:-${XDG_DATA_HOME:-$HOME/.local/share}/second-brain-stage2a}`: firebase-tools 15.40.0, Firestore emulator 1.22.0, a checksum-verified Temurin 21 runtime and Web SDK 13.4.0. Set `SB_TEST_LAB` to use another tools directory. It needs no global install, Firebase login or cloud project. The CLI warns about Java 25 for a future major upgrade.
+
+Chromium discovery checks `CHROME_PATH`, then the platform defaults or `PATH` (`google-chrome`, `chromium`, `chromium-browser`), then Playwright's cached Chromium under `~/.cache/ms-playwright` or `/opt/pw-browsers`. On Linux the runner probes whether Chromium can start with its sandbox; it adds `--no-sandbox` only when that probe fails, such as in containers without user namespaces. The same ports, rules, profiles and stop-on-completion behavior apply as on Windows.
+
 ## What runs
 
 - `local.json` and `local.rules` are copied to a per-run directory. Only the verified synthetic owner can read or write nodes under its own UID. Everything else is denied. This tests a local policy, not the deployed policy.

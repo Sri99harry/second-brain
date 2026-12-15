@@ -1,8 +1,9 @@
 // Run under firebase emulators:exec via run.ps1. All requests are loopback only.
 import { createServer } from "node:http";
-import { readFileSync, mkdtempSync, existsSync } from "node:fs";
-import { spawn } from "node:child_process";
-import { join } from "node:path";
+import { readFileSync, readdirSync, mkdtempSync, existsSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { homedir } from "node:os";
+import { delimiter, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import assert from "node:assert/strict";
 
@@ -11,8 +12,48 @@ const env = process.env;
 assert.equal(env.GCLOUD_PROJECT, project);
 assert.equal(env.FIRESTORE_EMULATOR_HOST, "127.0.0.1:8080");
 assert.equal(env.FIREBASE_AUTH_EMULATOR_HOST, "127.0.0.1:9099");
-const chrome = join(env.ProgramFiles, "Google/Chrome/Application/chrome.exe");
-assert.ok(existsSync(chrome), "Google Chrome required");
+function findChrome() {
+  const candidates = [];
+  if (env.CHROME_PATH) candidates.push(env.CHROME_PATH);
+  if (process.platform === "win32") {
+    for (const key of ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"]) {
+      if (!env[key]) continue;
+      candidates.push(join(env[key], "Google/Chrome/Application/chrome.exe"));
+      candidates.push(join(env[key], "Chromium/Application/chrome.exe"));
+    }
+  } else if (process.platform === "darwin") {
+    candidates.push("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
+    candidates.push("/Applications/Chromium.app/Contents/MacOS/Chromium");
+  } else {
+    for (const name of ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome"]) {
+      for (const dir of (env.PATH || "").split(delimiter)) {
+        if (dir) candidates.push(join(dir, name));
+      }
+    }
+    candidates.push("/snap/bin/chromium", "/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser");
+    for (const base of [join(homedir(), ".cache/ms-playwright"), "/opt/pw-browsers"]) {
+      let entries = [];
+      try { entries = readdirSync(base).filter((name) => name.startsWith("chromium-")); } catch {}
+      for (const entry of entries.sort()) {
+        for (const sub of ["chrome-linux/chrome", "chrome-linux64/chrome"]) {
+          candidates.push(join(base, entry, sub));
+        }
+      }
+    }
+  }
+  const found = candidates.find((path) => existsSync(path));
+  assert.ok(found, "Google Chrome or Chromium required (set CHROME_PATH to override)");
+  return found;
+}
+const chrome = findChrome();
+function sandboxUnavailable(binary) {
+  if (process.platform !== "linux") return false;
+  if (typeof process.getuid === "function" && process.getuid() === 0) return true;
+  const probe = spawnSync(binary, ["--headless", "--no-first-run", "--disable-gpu", "--dump-dom", "about:blank"],
+    { timeout: 5000, encoding: "utf8" });
+  return probe.status !== 0;
+}
+const chromeFlags = sandboxUnavailable(chrome) ? ["--no-sandbox"] : [];
 const files = new Map();
 for (const name of ["store", "sync", "sync-core", "parser", "catalog", "util", "para"]) {
   files.set("/js/" + name + ".js", readFileSync(new URL("../../js/" + name + ".js", import.meta.url)));
@@ -58,7 +99,7 @@ async function launch(name) {
   const path = "/" + name;
   const client = { response: Promise.withResolvers() };
   clients.set(path, client);
-  const proc = spawn(chrome, ["--headless", "--no-first-run", "--no-default-browser-check",
+  const proc = spawn(chrome, [...chromeFlags, "--headless", "--no-first-run", "--no-default-browser-check",
     "--disable-background-networking", "--disable-background-timer-throttling",
     "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
     "--user-data-dir=" + mkdtempSync(join(process.cwd(), "profile-" + name)), origin + path],
