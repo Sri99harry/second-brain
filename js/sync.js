@@ -11,7 +11,7 @@ import {
   setDoc,
   writeBatch,
 } from "./firebase.js";
-import { all, applyRemote, dropTombstone, pendingDeletes, subscribe } from "./store.js";
+import { all, applyRemote, dropTombstone, nodeMap, pendingDeletes, subscribe } from "./store.js";
 import { planLocalWrites, planMerge, shouldApplyRemote } from "./sync-core.js";
 
 const OWNER_KEY = "sb:v1:sync-owner";
@@ -53,12 +53,6 @@ function setStatus(next) {
   if (status === next) return;
   status = next;
   window.dispatchEvent(new CustomEvent("sb:sync", { detail: { status: next, email } }));
-}
-
-function byId() {
-  const map = new Map();
-  for (const node of all()) map.set(node.id, node);
-  return map;
 }
 
 function onOnline() {
@@ -128,18 +122,22 @@ function onRemote(snapshot) {
   if (applying) return;
   applying = true;
   try {
+    // One id -> node map over the snapshot and one batched applyRemote: calling
+    // per document paid a full reindex + persist + emit for every change.
+    const local = nodeMap();
+    const batch = [];
     for (const change of snapshot.docChanges()) {
       const id = change.doc.id;
       const data = change.doc.data() || {};
       if (change.type === "removed" || data.deleted) {
         remoteUpdatedAt.delete(id);
-        applyRemote([{ id, deleted: true }]);
+        batch.push({ id, deleted: true });
         continue;
       }
       remoteUpdatedAt.set(id, data.updatedAt ?? "");
-      const local = byId().get(id);
-      if (shouldApplyRemote(data, local)) applyRemote([{ ...data, id }]);
+      if (shouldApplyRemote(data, local.get(id))) batch.push({ ...data, id });
     }
+    if (batch.length) applyRemote(batch);
   } finally {
     applying = false;
   }

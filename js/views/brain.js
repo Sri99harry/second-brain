@@ -134,8 +134,7 @@ function myBookCount() {
   return found.size;
 }
 
-function countLabel(item) {
-  const byType = stats().byType;
+function countLabel(item, byType = stats().byType) {
   const n = item.count(byType);
   if (n === 0 && item.zero) return item.zero;
   return `${fmt(n)} ${item.unit[n === 1 ? 0 : 1]}`;
@@ -271,6 +270,7 @@ function computeLayout(w, h) {
 
 export function renderBrain(view, route) {
   leaveBrain();
+  const byType = stats().byType; // one pass for all eight cards, not one per card
   const nodes = DESTINATIONS.map((item, i) => `
     <a class="brain-node" href="${esc(item.href)}" data-brain-node="${esc(item.key)}" data-i="${i}" style="--i:${i}">
       <span class="brain-node-orbit" aria-hidden="true"></span>
@@ -279,7 +279,7 @@ export function renderBrain(view, route) {
         <span class="brain-node-num">${esc(item.num)}</span>
         <span class="brain-node-title">${esc(item.title)}</span>
         <span class="brain-node-kicker">${esc(item.kicker)}</span>
-        <span class="brain-node-count">${esc(countLabel(item))}</span>
+        <span class="brain-node-count">${esc(countLabel(item, byType))}</span>
       </span>
     </a>`).join("");
 
@@ -356,8 +356,9 @@ export function renderBrain(view, route) {
   }
 
   function updateCounts() {
+    const byType = stats().byType; // one store pass for all eight cards
     DESTINATIONS.forEach((item, i) => {
-      if (countEls[i]) countEls[i].textContent = countLabel(item);
+      if (countEls[i]) countEls[i].textContent = countLabel(item, byType);
     });
   }
 

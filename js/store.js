@@ -149,9 +149,12 @@ function titleMap(extra) {
 }
 
 function reindexAll() {
+  const base = new Map();
   const relaxed = new Map();
-  for (const node of nodes) relaxed.set(relaxedKey(node.title), node);
-  const titleMapFor = (node) => titleMap(node);
+  for (const node of nodes) {
+    base.set(titleKey(node.title), node);
+    relaxed.set(relaxedKey(node.title), node);
+  }
 
   // A relation exported by Notion arrives as the CSV cell text, so it can be
   // "Health - Fitness" where the node is "Health & Fitness". Left alone the
@@ -166,10 +169,17 @@ function reindexAll() {
     });
 
   for (const node of nodes) {
-    const map = titleMapFor(node);
-    node.content = repair(node.content, map);
-    node.links = resolveLinks(extractLinks(node.content), map);
+    const key = titleKey(node.title);
+    const previous = base.get(key);
+    // The node's own title sits on top of the shared map while it resolves, so a
+    // self-link resolves to itself even when another page holds the same title
+    // (the old per-node map did exactly that, at O(N) instead of O(N²)).
+    base.set(key, node);
+    node.content = repair(node.content, base);
+    node.links = resolveLinks(extractLinks(node.content), base);
     node.tags = [...new Set([...node.tags, ...extractTags(node.content), ...extractTags(node.title)])];
+    if (previous === undefined) base.delete(key);
+    else base.set(key, previous);
   }
 }
 
@@ -193,7 +203,15 @@ export function boot() {
 
   reindexAll();
   if (storageState === "ok") persistNodes();
-  return { nodes: all(), settings: getSettings(), storage: storageState };
+  return { settings: getSettings(), storage: storageState };
+}
+
+// One id -> node map over the current store. Snapshot-sized callers (the sync
+// merge) build it once instead of re-deriving it from `all()` per document.
+export function nodeMap() {
+  const map = new Map();
+  for (const node of nodes) map.set(node.id, node);
+  return map;
 }
 
 export function all() {
@@ -266,30 +284,33 @@ export function remove(id, { silent = false } = {}) {
 // sides, and a soft-deleted document removes the node here too — otherwise the
 // next snapshot would bring back something deleted on the other device.
 export function applyRemote(list) {
+  const docs = Array.isArray(list) ? list : [];
+  if (!docs.length) return false;
+  // One id -> node map for the whole batch: updates keep their position, new
+  // ids append and deletes drop out, so the rebuilt list matches the old
+  // per-document array surgery in exactly one pass.
+  const map = new Map();
+  for (const node of nodes) map.set(node.id, node);
   let changed = false;
-  for (const raw of Array.isArray(list) ? list : []) {
+  for (const raw of docs) {
     const id = String(raw?.id ?? "");
     if (!id) continue;
     if (raw.deleted) {
-      const before = nodes.length;
-      nodes = nodes.filter((node) => node.id !== id);
-      if (nodes.length !== before) changed = true;
+      if (map.delete(id)) changed = true;
       continue;
     }
     // Deleted here but the delete has not reached Firestore yet: a snapshot from
     // before that delete must not put the node back on screen.
     if (tombstones.has(id)) continue;
     const incoming = normalise(raw);
-    const index = nodes.findIndex((node) => node.id === incoming.id);
-    if (index < 0) {
-      nodes.push(incoming);
-      changed = true;
-    } else if (new Date(incoming.updatedAt) > new Date(nodes[index].updatedAt)) {
-      nodes[index] = incoming;
+    const existing = map.get(id);
+    if (!existing || Date.parse(incoming.updatedAt) > Date.parse(existing.updatedAt)) {
+      map.set(id, incoming);
       changed = true;
     }
   }
   if (!changed) return false;
+  nodes = [...map.values()];
   reindexAll();
   persistNodes();
   emit();
