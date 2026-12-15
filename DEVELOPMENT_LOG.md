@@ -1,5 +1,42 @@
 # Second Brain development log
 
+## 2026-12-16 · Stage 2A local Firebase integration tests
+
+**Starting point** — `development` at Stage 1 commit `90bd7ab58445befd9bd94e4af100df5374c2ba8a`. Production remains on v74. This checkpoint adds only the [emulator harness](tests/emulator/README.md) and this log. The application still exhibits F01–F03. Stage 2B has not started.
+
+### Setup and isolation
+
+From the repository root on Windows x64 with Node 24, npm and Chrome, run setup once per machine, then run both suites.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\emulator\setup.ps1
+node --test tests/*.test.mjs
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\emulator\run.ps1
+```
+
+The validated setup uses Firebase CLI 15.40.0, Firestore emulator 1.22.0, Temurin 21 and Web SDK 13.4.0. Tools, run logs and disposable Chrome profiles stay under `%LOCALAPPDATA%\second-brain-stage2a` outside the checkout. The CLI warns that a future major release will require Java 25. Recheck compatibility before upgrading.
+
+The launcher runs only Auth and Firestore against `demo-second-brain-stage2a`. It uses loopback ports 9099 and 8080 and restrictive [local rules](tests/emulator/local.rules). Never deploy these rules. The runner substitutes a local adapter for `/js/firebase.js` and serves the actual store and sync modules without loading the production configuration. Clients A and B share one synthetic identity but have independent localStorage and IndexedDB. Compare both clients with the emulator REST read. The observer uses an emulator-only administrative shortcut, while permission checks run through the unprivileged browser SDK.
+
+### Accepted results and known reproducible failures
+
+- Stage 1 Node suite — **25 passed, 0 failed**.
+- Focused emulator suite — **19 checks, 15 passed, 4 failed**. Exit code 1 after this summary is expected for this checkpoint. A setup error, timeout, missing summary or different failure requires investigation. Keep the four expectations strict.
+- Passing checks included six denied read/write attempts grouped into one check, basic convergence, offline edits and deletion, reconnect, reload, quota failure recovery, restores before/during/after deletion, later legitimate deletions, pending status during overlap and a returning client with its cache intact.
+
+| Finding | Failing assertion in `tests/emulator/suite.mjs` | Reproduction and observed result |
+| --- | --- | --- |
+| F01 | `independent concurrent fields retained` | Begin with Watching and rating 4. Disconnect B and change its rating to 10. Set A to Done online. Reconnect B. Both clients and Firestore converged to Done and **4**, losing B's rating. Whole-record writes and timestamp conflict resolution can discard unrelated edits. |
+| F02 | `stale device respects deletion (cold)` | Stop B's sync and disconnect it. Delete on A and confirm server absence and an empty deletion queue. Clear only B's Firestore cache, retain application storage, reload and reconnect. Both clients and Firestore regained the deleted record. A missing remote timestamp makes an old record eligible for upload. |
+| F03 | `no stale upload ahead of listener` | Repeat with B's cache intact. Hold its initial listener callbacks for 950 ms after starting sync, longer than the 400 ms flush delay. The deleted document reappeared on the server before callback delivery. |
+| F03 | `stale device respects deletion (delayed)` | Release those callbacks and wait three seconds. The same deleted document remained present on A, B and the server. This is the second assertion on the same race. |
+
+### Limits and next decision
+
+The test disables SDK networking, injects a storage fault and delays real callbacks at the adapter boundary. It does not validate real Google OAuth, cloud event ordering, production rules, physical devices, full browser-offline startup or the entire 30-scenario matrix. Live Firebase verification remains pending. No cloud project or personal data is needed to repeat these checks.
+
+For a separately approved design review, evaluate durable deletion history and explicit restoration together with an initial reconciliation barrier. Waiting for the first snapshot alone cannot identify a previously deleted record after cache loss. Evaluate field-level tracking or a three-way merge for concurrent edits. Include legacy-client compatibility and intentional restoration in acceptance tests before changing production code.
+
 ## 2026-12-16 · Cinema Stage 1 local checkpoint
 
 **Baseline** — `main` at v74, `482b2b3c8341b32b97ad6a7d10e968ca9ba5cc7d`. The working tree was clean before Stage 1. The checkpoint subject is `Fix Cinema editing and backup synchronization reliability`. The service worker cache remains `second-brain-v74`. No release, deployment, data migration or Stage 2 work is included.

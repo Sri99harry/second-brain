@@ -1,0 +1,238 @@
+// Run under firebase emulators:exec via run.ps1. All requests are loopback only.
+import { createServer } from "node:http";
+import { readFileSync, mkdtempSync, existsSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import assert from "node:assert/strict";
+
+const project = "demo-second-brain-stage2a";
+const env = process.env;
+assert.equal(env.GCLOUD_PROJECT, project);
+assert.equal(env.FIRESTORE_EMULATOR_HOST, "127.0.0.1:8080");
+assert.equal(env.FIREBASE_AUTH_EMULATOR_HOST, "127.0.0.1:9099");
+const chrome = join(env.ProgramFiles, "Google/Chrome/Application/chrome.exe");
+assert.ok(existsSync(chrome), "Google Chrome required");
+const files = new Map();
+for (const name of ["store", "sync", "sync-core", "parser", "catalog", "util", "para"]) {
+  files.set("/js/" + name + ".js", readFileSync(new URL("../../js/" + name + ".js", import.meta.url)));
+}
+files.set("/js/seed.js", "export function seedNodes(){throw Error('Unexpected seed')}");
+files.set("/js/firebase.js", readFileSync(new URL("adapter.mjs", import.meta.url)));
+files.set("/client.mjs", readFileSync(new URL("client.mjs", import.meta.url)));
+for (const mod of ["app", "auth", "firestore"]) {
+  const path = "/sdk/firebase-" + mod + ".js";
+  files.set(path, readFileSync(join(env.SB_TEST_TOOLS, path), "utf8")
+    .replaceAll("https://www.gstatic.com/firebasejs/13.4.0/", "/sdk/"));
+}
+
+const browsers = [];
+const clients = new Map();
+const server = createServer(async (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("Content-Security-Policy", "default-src 'self'; connect-src 'self' http://127.0.0.1:8080 http://127.0.0.1:9099");
+  if (files.has(req.url)) return res.writeHead(200, { "Content-Type": "text/javascript" }).end(files.get(req.url));
+  const client = clients.get(req.url);
+  if (!client) return res.writeHead(404).end();
+  if (req.method === "GET") return res.writeHead(200, { "Content-Type": "text/html" })
+    .end('<script type="module" src="/client.mjs"></script>');
+  if (req.method !== "POST" || req.headers.origin !== origin) return res.writeHead(403).end();
+  let input = "";
+  for await (const chunk of req) input += chunk;
+  client.socket = res;
+  const reply = JSON.parse(input);
+  if (reply.error) client.response.reject(Error(reply.error));
+  else client.response.resolve(reply.value);
+});
+await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+const origin = "http://127.0.0.1:" + server.address().port;
+async function bounded(promise, label) {
+  let timer;
+  try {
+    return await Promise.race([promise, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(Error("Timeout: " + label)), 20000);
+    })]);
+  } finally { clearTimeout(timer); }
+}
+async function launch(name) {
+  const path = "/" + name;
+  const client = { response: Promise.withResolvers() };
+  clients.set(path, client);
+  const proc = spawn(chrome, ["--headless", "--no-first-run", "--no-default-browser-check",
+    "--disable-background-networking", "--disable-background-timer-throttling",
+    "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+    "--user-data-dir=" + mkdtempSync(join(process.cwd(), "profile-" + name)), origin + path],
+    { windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
+  browsers.push(proc);
+  proc.stderr.on("data", data => {
+    for (const line of String(data).split("\n")) if (/CONSOLE.*(Uncaught|Refused)/.test(line)) console.error(line.slice(0,250));
+  });
+  await bounded(client.response.promise, name + " load");
+  return async (op, ...args) => {
+    client.response = Promise.withResolvers();
+    client.socket.end(JSON.stringify({ op, args }));
+    return bounded(client.response.promise, name + " " + op);
+  };
+}
+
+let uid;
+async function remote(id) {
+  // Independent authoritative read. Never use this emulator-only shortcut for rule tests.
+  const url = "http://127.0.0.1:8080/v1/projects/" + project +
+    "/databases/(default)/documents/users/" + uid + "/nodes/" + id;
+  const r = await fetch(url, { headers: { Authorization: "Bearer owner" }, redirect: "error" });
+  if (r.status === 404) return null;
+  assert.equal(r.status, 200);
+  const fields = (await r.json()).fields.meta.mapValue.fields;
+  return Object.fromEntries(Object.entries(fields).map(([k,v]) => [k, v.stringValue ?? Number(v.integerValue)]));
+}
+async function until(label, fn, limit = 15000) {
+  const end = Date.now() + limit;
+  do { if (await fn()) return; await delay(120); } while (Date.now() < end);
+  throw Error("Timeout waiting for " + label);
+}
+const matches = (meta, expected) => expected === null ? meta === null :
+  Object.entries(expected).every(([k,v]) => meta?.[k] === v);
+let checks = 0;
+let failures = 0;
+function check(label, ok, detail = "") {
+  checks++;
+  console.log(ok ? "PASS" : "FAIL", label, detail);
+  if (!ok) failures++;
+}
+
+try {
+  const A = await launch("A");
+  const B = await launch("B");
+  const access = await A("access");
+  assert.deepEqual(access, Array(6).fill("permission-denied"));
+  check("anonymous, wrong email, wrong UID denied read/write", true);
+  uid = await A("start");
+  assert.ok(uid && uid === await B("start"));
+  async function observe(id) {
+    return Promise.all([A("state", id), B("state", id), remote(id)]);
+  }
+  async function converge(id, expected) {
+    await until(id + " convergence", async () => {
+      const [a,b,r] = await observe(id);
+      return [a,b].every(s => s.sync === "synced" && !s.queue.length && matches(s.meta, expected))
+        && matches(r, expected);
+    });
+  }
+  const initial = { status: "Watching", rating: 4 };
+  await A("edit", "base", initial);
+  await converge("base", initial);
+  check("two independent clients plus Firestore", true);
+  await B("disconnect");
+  await B("edit", "base", { rating: 8 });
+  await delay(950);
+  const offline = await B("state", "base");
+  check("offline change retained without early success", offline.meta.rating === 8 &&
+    offline.sync !== "synced" && (await remote("base")).rating === 4, offline.sync);
+  await B("reconnect");
+  await converge("base", { ...initial, rating: 8 });
+  await B("reload");
+  assert.equal(await B("start"), uid);
+  await converge("base", { ...initial, rating: 8 });
+  check("reconnect and browser reload", true);
+
+  await A("edit", "offline-delete", initial);
+  await converge("offline-delete", initial);
+  await B("disconnect");
+  await B("remove", "offline-delete");
+  await delay(950);
+  const pending = await B("state", "offline-delete");
+  check("offline delete queued and status pending", pending.queue.includes("offline-delete")
+    && pending.sync !== "synced" && !!(await remote("offline-delete")));
+  await B("reconnect");
+  await converge("offline-delete", null);
+  check("offline deletion drains on reconnect", true);
+
+  await A("remember");
+  await A("edit", "base", { rating: 9 });
+  await converge("base", { rating: 9 });
+  const failed = await A("failRestore", "base");
+  await A("reload");
+  assert.equal(await A("start"), uid);
+  await converge("base", { rating: 9 });
+  check("quota error rejects restore, previous state survives reload",
+    failed.rejected && failed.persisted.rating === 9 && failed.queue.length === 0);
+
+  for (const phase of ["before", "during", "after"]) {
+    const id = "restore-" + phase;
+    await A("edit", id, initial);
+    await converge(id, initial);
+    await A("remember");
+    const old = await A("state", id);
+    if (phase === "before") {
+      await A("beforeFlush", id);
+      await delay(850);
+      assert.equal((await A("state", id)).started, old.started);
+    } else {
+      await A("hold");
+      if (phase === "during") await A("pauseDelete");
+      await A("remove", id);
+      await until("cloud delete", async () => (await A("state", id)).finished > old.finished && !(await remote(id)));
+      await until("held removal", async () => (await A("state", id)).waiting > 0);
+      if (phase === "after") await until("queue drained", async () => !(await A("state", id)).queue.length);
+      await A("restore");
+      if (phase === "during") {
+        await delay(650);
+        check("overlap never reports synced during held delete", (await A("state", id)).sync !== "synced");
+        await A("releaseDelete");
+      }
+      await A("release");
+    }
+    await converge(id, initial);
+    check("restore " + phase + " deletion", true);
+    await B("remove", id);
+    await converge(id, null);
+    check("subsequent independent deletion " + phase, true);
+  }
+  await A("edit", "race", initial);
+  await converge("race", initial);
+  await B("disconnect");
+  await B("edit", "race", { rating: 10 });
+  await delay(950);
+  await A("edit", "race", { status: "Done" });
+  await until("online edit", async () => (await remote("race")).status === "Done");
+  await B("reconnect");
+  await until("both settled", async () => (await observe("race")).slice(0,2).every(s => s.sync === "synced"));
+  await delay(1600);
+  const [a,b,r] = await observe("race");
+  check("independent concurrent fields retained", [a.meta,b.meta,r].every(m => matches(m,{ rating:10,status:"Done" })),
+    JSON.stringify({A:a.meta,B:b.meta,server:r}));
+
+  for (const scenario of ["warm", "cold", "delayed"]) {
+    const id = "stale-" + scenario;
+    await A("edit", id, initial);
+    await converge(id, initial);
+    await B("sleep");
+    await A("remove", id);
+    await until("server absence", async () => !(await remote(id)) && !(await A("state",id)).queue.length);
+    assert.ok((await B("state", id)).meta);
+    if (scenario === "cold") {
+      await B("evict");
+      assert.equal(await B("start"), uid);
+    } else {
+      if (scenario === "delayed") await B("hold");
+      await B("wake");
+      if (scenario === "delayed") {
+        await until("delayed initial snapshot", async () => (await B("state", id)).waiting > 0);
+        await delay(950);
+        check("no stale upload ahead of listener", !(await remote(id)));
+        await B("release");
+      }
+    }
+    await delay(3000);
+    const [x,y,z] = await observe(id);
+    check("stale device respects deletion (" + scenario + ")", !x.meta && !y.meta && !z,
+      JSON.stringify({A:x.meta,B:y.meta,server:z}));
+  }
+  console.log("Checks:", checks, "Passed:", checks - failures, "Failed:", failures);
+  if (failures) process.exitCode = 1;
+} finally {
+  for (const proc of browsers) proc.kill();
+  server.closeAllConnections();
+  server.close();
+}

@@ -1,0 +1,86 @@
+import * as store from "/js/store.js";
+import * as sync from "/js/sync.js";
+import { db, gate, login, nodeDocument, setDoc } from "/js/firebase.js";
+import { disableNetwork, enableNetwork, getDocFromServer, terminate,
+  clearIndexedDbPersistence } from "/sdk/firebase-firestore.js";
+
+if (location.hostname !== "127.0.0.1" || !["/A", "/B"].includes(location.pathname)) {
+  throw Error("Requires the isolated Stage 2A runner");
+}
+const api = location.pathname;
+let user;
+let backup;
+const local = id => store.get(id);
+const edit = (id, patch) => store.save({ id, type: "movie", title: id,
+  meta: { ...local(id)?.meta, ...patch } });
+async function denied(ref) {
+  const results = [];
+  for (const attempt of [() => getDocFromServer(ref), () => setDoc(ref, { title: "forbidden" })]) {
+    try { await attempt(); results.push("allowed"); }
+    catch (e) { results.push(e.code); }
+  }
+  return results;
+}
+const actions = {
+  async access() {
+    const anon = await denied(nodeDocument("unowned", "probe"));
+    const other = await login("other");
+    const wrongEmail = await denied(nodeDocument(other.uid, "probe"));
+    user = await login("owner");
+    const wrongPath = await denied(nodeDocument(other.uid, "probe"));
+    return [...anon, ...wrongEmail, ...wrongPath];
+  },
+  async start(hold = false) {
+    user ??= await login("owner");
+    localStorage.setItem("sb:v1:seeded", "1");
+    store.boot();
+    gate.hold = hold;
+    await sync.startSync(user);
+    return user.uid;
+  },
+  async disconnect() { await disableNetwork(db); },
+  async reconnect() { await enableNetwork(db); },
+  async sleep() { sync.stopSync(); await disableNetwork(db); },
+  async evict() {
+    // Simulate loss of only the SDK cache in this disposable profile.
+    sync.stopSync();
+    await terminate(db);
+    await clearIndexedDbPersistence(db);
+  },
+  async wake() { await enableNetwork(db); await sync.startSync(user); },
+  edit,
+  remove(id) { store.remove(id); },
+  remember() { backup = JSON.parse(JSON.stringify(store.exportData())); },
+  restore() { store.importData(backup); },
+  beforeFlush(id) { store.remove(id); store.importData(backup); },
+  pauseDelete() { gate.ack = Promise.withResolvers(); },
+  releaseDelete() { gate.ack.resolve(); gate.ack = null; },
+  hold() { gate.hold = true; },
+  release() { gate.hold = false; for (const send of gate.queue.splice(0)) send(); },
+  state(id) {
+    return { meta: local(id)?.meta ?? null, queue: store.pendingDeletes(), sync: sync.syncStatus(),
+      started: gate.started, finished: gate.finished, waiting: gate.queue.length };
+  },
+  failRestore(id) {
+    const original = Storage.prototype.setItem;
+    let rejected = false;
+    Storage.prototype.setItem = function (key, value) {
+      if (key === "sb:v1:nodes") throw new DOMException("Synthetic quota", "QuotaExceededError");
+      return original.call(this, key, value);
+    };
+    try { store.importData(backup); }
+    catch (e) { rejected = /import cancelled/i.test(e.message); }
+    finally { Storage.prototype.setItem = original; }
+    return { rejected, persisted: JSON.parse(localStorage.getItem("sb:v1:nodes")).find(n => n.id === id)?.meta,
+      queue: JSON.parse(localStorage.getItem("sb:v1:deleted") || "[]") };
+  },
+  reload() { sync.stopSync(); },
+};
+let result = { ready: true };
+for (;;) {
+  const response = await fetch(api, { method: "POST", body: JSON.stringify(result) });
+  const { op, args } = await response.json();
+  try { result = { value: await actions[op](...args) }; }
+  catch (e) { result = { error: String(e.code || e.message) }; }
+  if ((op === "reload" || op === "evict") && !result.error) { location.reload(); break; }
+}
