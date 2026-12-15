@@ -208,7 +208,7 @@ export function planMerge(localNodes, remoteDocs) {
       continue;
     }
     const merged = mergeNodes(node, remoteNode);
-    if (!same(merged, remoteNode)) upserts.push({ ...merged, id: node.id });
+    if (!same(merged, mergeNodes(remoteNode, remoteNode))) upserts.push({ ...merged, id: node.id });
   }
 
   for (const [id, remoteNode] of remote) {
@@ -226,18 +226,98 @@ export function planMerge(localNodes, remoteDocs) {
       continue;
     }
     const merged = mergeNodes(localNode, remoteNode);
-    if (!same(merged, localNode)) incoming.push({ ...merged, id });
+    if (!same(merged, mergeNodes(localNode, localNode))) incoming.push({ ...merged, id });
   }
 
   return { upserts, incoming };
 }
 
-// Local nodes the cloud has never seen, or that are newer than what it holds.
-export function planLocalWrites(localNodes, remoteUpdatedAt) {
+// Durable deletion markers live outside the node document so an old copy of a
+// node cannot undo a deletion simply by being uploaded with a newer clock.
+// Markers are never removed: restoration keeps the marker and appends a
+// revision, so the deletion and restoration history stays auditable.
+export function isMarkerActive(marker) {
+  if (!marker || typeof marker !== "object") return false;
+  if (marker.state === "superseded" || marker.supersededAt) return false;
+  return marker.deletedAt !== undefined && marker.deletedAt !== null;
+}
+
+function markerRevisions(previous) {
+  if (!previous || typeof previous !== "object") return [];
+  if (Array.isArray(previous.revisions)) return clone(previous.revisions);
+  if (previous.deletedAt) return [{ action: "deleted", at: String(previous.deletedAt) }];
+  return [];
+}
+
+export function nextDeletionMarker(id, previous, at) {
+  const when = String(at ?? new Date().toISOString());
+  const revisions = markerRevisions(previous);
+  revisions.push({ action: "deleted", at: when });
+  return {
+    id: String(id),
+    state: "deleted",
+    deletedAt: when,
+    supersededAt: null,
+    updatedAt: when,
+    revisions,
+  };
+}
+
+export function nextRestorationMarker(id, previous, at) {
+  if (!previous || typeof previous !== "object") return null;
+  if (!isMarkerActive(previous)) return clone(previous);
+  const when = String(at ?? new Date().toISOString());
+  const revisions = markerRevisions(previous);
+  revisions.push({ action: "restored", at: when });
+  return {
+    id: String(id),
+    state: "superseded",
+    deletedAt: previous.deletedAt ?? null,
+    supersededAt: when,
+    updatedAt: when,
+    revisions,
+  };
+}
+
+export function reconcileDeletions(markers, localNodes, restorations = null) {
+  const active = new Map();
+  for (const marker of markers || []) {
+    const id = String(marker?.id ?? "");
+    if (id && isMarkerActive(marker)) active.set(id, marker);
+  }
+  const restoring = restorations instanceof Map
+    ? id => restorations.has(id)
+    : restorations && typeof restorations === "object"
+      ? id => Object.prototype.hasOwnProperty.call(restorations, id)
+      : () => false;
+  const removals = [];
+  for (const node of localNodes || []) {
+    const id = String(node?.id ?? "");
+    if (active.has(id) && !restoring(id)) removals.push(id);
+  }
+  return { active, removals };
+}
+
+// Local nodes the cloud has never seen, or whose fields the cloud does not hold
+// yet. `remoteState` may be a Map of id -> updatedAt (legacy callers) or a Map
+// of id -> remote node, in which case field stamps decide whether anything is
+// still pending.
+export function planLocalWrites(localNodes, remoteState, { blocked = null, restorations = null } = {}) {
+  const restoring = restorations instanceof Map
+    ? id => restorations.has(id)
+    : restorations && typeof restorations === "object"
+      ? id => Object.prototype.hasOwnProperty.call(restorations, id)
+      : () => false;
   return (localNodes || []).filter((node) => {
-    const seen = remoteUpdatedAt.get(node.id);
+    if (blocked && blocked.has(node.id) && !restoring(node.id)) return false;
+    const seen = remoteState.get(node.id);
     if (seen === undefined) return true;
-    return isNewer(node.updatedAt, seen);
+    if (typeof seen === "string") return isNewer(node.updatedAt, seen);
+    if (!seen || seen.deleted) return true;
+    if (!hasFieldStamps(node) || !hasFieldStamps(seen)) {
+      return isNewer(node.updatedAt, seen.updatedAt);
+    }
+    return !same(mergeNodes(node, seen), mergeNodes(seen, seen));
   });
 }
 
@@ -248,5 +328,5 @@ export function shouldApplyRemote(remoteNode, localNode) {
   if (!hasFieldStamps(remoteNode) || !hasFieldStamps(localNode)) {
     return isNewer(remoteNode.updatedAt, localNode.updatedAt);
   }
-  return !same(mergeNodes(localNode, remoteNode), localNode);
+  return !same(mergeNodes(localNode, remoteNode), mergeNodes(localNode, localNode));
 }

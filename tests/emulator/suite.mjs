@@ -270,6 +270,52 @@ try {
     check("stale device respects deletion (" + scenario + ")", !x.meta && !y.meta && !z,
       JSON.stringify({A:x.meta,B:y.meta,server:z}));
   }
+  const markerId = "marker-probe";
+  await A("edit", markerId, initial);
+  await converge(markerId, initial);
+  await A("remember");
+  await A("remove", markerId);
+  await converge(markerId, null);
+  const deletedMarker = await A("marker", markerId);
+  check("deletion marker retained with delete revision",
+    deletedMarker?.state === "deleted" && deletedMarker?.revisions?.length === 1
+      && deletedMarker.revisions[0].action === "deleted");
+  const blockedWrite = await A("directWrite", markerId);
+  check("ordinary node write denied under active marker", blockedWrite === "permission-denied", blockedWrite);
+  const blockedMarkerDelete = await A("deleteMarker", markerId);
+  check("durable deletion marker cannot be deleted", blockedMarkerDelete === "permission-denied", blockedMarkerDelete);
+  await A("restore");
+  await converge(markerId, initial);
+  const restoredMarker = await A("marker", markerId);
+  check("intentional restoration supersedes marker with history",
+    restoredMarker?.state === "superseded" && Boolean(restoredMarker?.supersededAt)
+      && restoredMarker?.revisions?.length === 2 && restoredMarker.revisions[1].action === "restored");
+  await B("remove", markerId);
+  await converge(markerId, null);
+  const secondMarker = await A("marker", markerId);
+  check("subsequent deletion appends revision to marker",
+    secondMarker?.state === "deleted" && secondMarker?.revisions?.length === 3
+      && secondMarker.revisions[2].action === "deleted");
+
+  const timeoutId = "timeout-probe";
+  await A("edit", timeoutId, initial);
+  await converge(timeoutId, initial);
+  await B("sleep");
+  await A("remove", timeoutId);
+  await until("timeout server absence", async () => !(await remote(timeoutId)) && !(await A("state", timeoutId)).queue.length);
+  await B("hold");
+  await B("wake");
+  await until("timeout held snapshot", async () => (await B("state", timeoutId)).waiting > 0);
+  await delay(10500);
+  const timedOut = await B("state", timeoutId);
+  check("initialization timeout does not open upload barrier",
+    timedOut.sync === "error" && !(await remote(timeoutId)), timedOut.sync);
+  await B("release");
+  await delay(2500);
+  const [tA, tB, tServer] = await observe(timeoutId);
+  check("delayed authoritative snapshot reconciles after timeout",
+    !tA.meta && !tB.meta && !tServer && tB.sync === "synced",
+    JSON.stringify({ A: tA.meta, B: tB.meta, server: tServer, sync: tB.sync }));
   console.log("Checks:", checks, "Passed:", checks - failures, "Failed:", failures);
   if (failures) process.exitCode = 1;
 } finally {

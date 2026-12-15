@@ -121,11 +121,41 @@ test("restore during a sync flush cancels queued deletes and survives the local 
     load(url, context, next) {
       if (url !== new URL("../js/firebase.js", import.meta.url).href) return next(url, context);
       return { shortCircuit: true, format: "module", source: `
-        export const configured=true, db={}, getDocs=null, writeBatch=null;
+        export const configured=true, db={}, getDocs=null, getDocsFromServer=null, writeBatch=null;
         export const nodesCollection=u=>u, nodeDocument=(u,id)=>id;
-        export const onSnapshot=(ref,opts,fn)=>{ globalThis.snapshot=fn; return ()=>{} };
+        export const deletionsCollection=u=>({ kind:"deletions", uid:u });
+        export const deletionDocument=(u,id)=>({ kind:"deletion", id });
+        export const onSnapshot=(ref,opts,fn)=>{
+          const empty={ metadata:{fromCache:false,hasPendingWrites:false}, docs:[], docChanges:()=>[] };
+          if(ref && ref.kind==="deletions"){ globalThis.deletionSnapshot=fn; fn(empty); }
+          else { globalThis.snapshot=fn; fn(empty); }
+          return ()=>{};
+        };
         export const deleteDoc=id=>globalThis.fakeDelete(id);
         export const setDoc=async(id,data)=>globalThis.writes.set(id,data);
+        export const runTransaction=async (_db, fn)=>{
+          const pending=[];
+          const tx={
+            async get(ref){
+              if(ref && ref.kind==="deletion"){
+                const marker=globalThis.__markers.get(ref.id) ?? null;
+                return { exists:()=>Boolean(marker), data:()=>marker };
+              }
+              return { exists:()=>false, data:()=>undefined };
+            },
+            set(ref,data){
+              if(ref && ref.kind==="deletion"){ globalThis.__markers.set(ref.id,data); return; }
+              pending.push(globalThis.writes.set(ref,data));
+            },
+            delete(ref){
+              if(ref && ref.kind==="deletion"){ globalThis.__markers.delete(ref.id); return; }
+              pending.push(globalThis.fakeDelete(ref));
+            },
+          };
+          const result=await fn(tx);
+          await Promise.all(pending);
+          return result;
+        };
       ` };
     },
   });
@@ -138,6 +168,7 @@ test("restore during a sync flush cancels queued deletes and survives the local 
   const restored = [film("first"), film("second")];
   for (const node of restored) { store.save(node); store.remove(node.id); }
   const calls = [];
+  globalThis.__markers = new Map();
   globalThis.writes = new Map();
   globalThis.fakeDelete = async id => {
     calls.push(id);

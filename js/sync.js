@@ -3,29 +3,60 @@
 import {
   configured,
   db,
-  deleteDoc,
-  getDocs,
+  deletionDocument,
+  deletionsCollection,
+  getDocsFromServer,
   nodeDocument,
   nodesCollection,
   onSnapshot,
-  setDoc,
-  writeBatch,
+  runTransaction,
 } from "./firebase.js";
-import { all, applyRemote, dropTombstone, get, isPendingDelete, nodeMap, pendingDeletes, subscribe } from "./store.js";
-import { planLocalWrites, planMerge, shouldApplyRemote } from "./sync-core.js";
+import {
+  all,
+  applyDeletionMarkers,
+  applyRemote,
+  clearRestoration,
+  dropTombstone,
+  get,
+  isPendingDelete,
+  nodeMap,
+  pendingDeletes,
+  restorationIntent,
+  restorationIntents,
+  subscribe,
+} from "./store.js";
+import {
+  isMarkerActive,
+  nextDeletionMarker,
+  nextRestorationMarker,
+  planLocalWrites,
+  planMerge,
+  shouldApplyRemote,
+} from "./sync-core.js";
 
 const OWNER_KEY = "sb:v1:sync-owner";
+const BARRIER_TIMEOUT_MS = 10000;
+// Kept separate from the flush scheduler timer used by deterministic tests.
+const barrierSetTimeout = globalThis.setTimeout.bind(globalThis);
+const barrierClearTimeout = globalThis.clearTimeout.bind(globalThis);
 
 let uid = null;
 let email = "";
 let status = "idle";
 let unsubscribeRemote = null;
+let unsubscribeDeletions = null;
 let unsubscribeStore = null;
-let remoteUpdatedAt = new Map();
+let remoteState = new Map();
+let deletionMarkers = new Map();
 let timer = 0;
+let barrierTimer = 0;
 let applying = false;
 let activeFlush = null;
 let snapshotPending = false;
+let nodesReady = false;
+let deletionsReady = false;
+let barrierOpen = false;
+let barrierTimedOut = false;
 // A delete acknowledgement and its listener event can arrive in either order.
 const awaitingRemoval = new Set();
 
@@ -59,23 +90,58 @@ function setStatus(next) {
   window.dispatchEvent(new CustomEvent("sb:sync", { detail: { status: next, email } }));
 }
 
+function asRemoteState(doc) {
+  const copy = { ...doc };
+  if (!copy.deleted) delete copy.deleted;
+  return copy;
+}
+
+function activeMarkerIds() {
+  const active = new Set();
+  for (const [id, marker] of deletionMarkers) {
+    if (isMarkerActive(marker)) active.add(id);
+  }
+  return active;
+}
+
 function hasLocalWork() {
-  return pendingDeletes().length > 0 || planLocalWrites(all(), remoteUpdatedAt).length > 0;
+  if (pendingDeletes().length > 0) return true;
+  return planLocalWrites(all(), remoteState, {
+    blocked: activeMarkerIds(),
+    restorations: restorationIntents(),
+  }).length > 0;
 }
 
 function updateStatus(localPending = false) {
   if (navigator.onLine === false) return setStatus("offline");
+  if (!barrierOpen) return setStatus(barrierTimedOut ? "error" : "connecting");
   const pending = activeFlush || snapshotPending || localPending;
   setStatus(pending ? "syncing" : "synced");
 }
 
 function onOnline() {
-  setStatus("syncing");
+  if (barrierOpen) setStatus("syncing");
+  else updateStatus();
   scheduleFlush();
 }
 
 function onOffline() {
   setStatus("offline");
+}
+
+function openBarrierIfReady() {
+  if (!uid || barrierOpen || !nodesReady || !deletionsReady) return;
+  barrierOpen = true;
+  barrierTimedOut = false;
+  if (barrierTimer) {
+    barrierClearTimeout(barrierTimer);
+    barrierTimer = 0;
+  }
+  // Both authoritative listeners have delivered and reconciled. A first merge
+  // that could not reach the server offline can now safely record ownership.
+  if (readOwner() !== uid) writeOwner(uid);
+  updateStatus(hasLocalWork());
+  scheduleFlush();
 }
 
 export async function startSync(user) {
@@ -85,19 +151,42 @@ export async function startSync(user) {
 
   uid = user.uid;
   email = String(user.email ?? "");
+  nodesReady = false;
+  deletionsReady = false;
+  barrierOpen = false;
+  barrierTimedOut = false;
   setStatus("connecting");
+  // The timeout only reports trouble: it never opens the upload barrier.
+  barrierTimer = barrierSetTimeout(() => {
+    barrierTimer = 0;
+    if (!barrierOpen && uid) {
+      barrierTimedOut = true;
+      updateStatus();
+      console.warn("[sync] authoritative state not ready; uploads stay paused");
+    }
+  }, BARRIER_TIMEOUT_MS);
 
   try {
     if (readOwner() !== uid) await firstMerge(uid);
   } catch (error) {
     console.warn("[sync] first merge skipped:", error?.code ?? error?.message ?? error);
   }
-  if (!uid) return;
+  if (!uid) {
+    if (barrierTimer) barrierClearTimeout(barrierTimer);
+    barrierTimer = 0;
+    return;
+  }
 
   unsubscribeRemote = onSnapshot(
     nodesCollection(uid),
     { includeMetadataChanges: true },
     onRemote,
+    onRemoteError
+  );
+  unsubscribeDeletions = onSnapshot(
+    deletionsCollection(uid),
+    { includeMetadataChanges: true },
+    onDeletionSnapshot,
     onRemoteError
   );
   const stop = subscribe(() => {
@@ -116,6 +205,10 @@ export function stopSync() {
     unsubscribeRemote();
     unsubscribeRemote = null;
   }
+  if (unsubscribeDeletions) {
+    unsubscribeDeletions();
+    unsubscribeDeletions = null;
+  }
   if (unsubscribeStore) {
     unsubscribeStore();
     unsubscribeStore = null;
@@ -124,9 +217,16 @@ export function stopSync() {
   window.removeEventListener("offline", onOffline);
   clearTimeout(timer);
   timer = 0;
+  if (barrierTimer) barrierClearTimeout(barrierTimer);
+  barrierTimer = 0;
   uid = null;
   email = "";
-  remoteUpdatedAt = new Map();
+  remoteState = new Map();
+  deletionMarkers = new Map();
+  nodesReady = false;
+  deletionsReady = false;
+  barrierOpen = false;
+  barrierTimedOut = false;
   activeFlush = null;
   snapshotPending = false;
   awaitingRemoval.clear();
@@ -141,38 +241,102 @@ function onRemoteError(error) {
 
 function onRemote(snapshot) {
   if (applying) return;
+  const fromCache = snapshot.metadata?.fromCache === true;
+  // A cached snapshot is not authoritative: it neither reconciles nor opens
+  // the upload barrier. The server snapshot that follows will do both.
+  if (fromCache) {
+    updateStatus(hasLocalWork());
+    return;
+  }
   applying = true;
   try {
     // One id -> node map over the snapshot and one batched applyRemote: calling
     // per document paid a full reindex + persist + emit for every change.
     const local = nodeMap();
     const batch = [];
-    for (const change of snapshot.docChanges()) {
-      const id = change.doc.id;
-      const data = change.doc.data() || {};
-      if (change.type === "removed" || data.deleted) {
-        remoteUpdatedAt.delete(id);
-        // Consume our own removal once. A confirmed rewrite also ends protection,
-        // even if no removal event was delivered (e.g. an already absent ID).
-        const ownDelete = awaitingRemoval.delete(id);
-        if (change.type === "removed" && ownDelete && local.has(id) && !isPendingDelete(id)) continue;
-        batch.push({ id, deleted: true });
-        continue;
-      }
+    const handleRemoved = (id, removedEvent) => {
+      remoteState.delete(id);
+      // Consume our own removal once. A confirmed rewrite also ends protection,
+      // even if no removal event was delivered (e.g. an already absent ID).
+      const ownDelete = awaitingRemoval.delete(id);
+      if (removedEvent && ownDelete && local.has(id) && !isPendingDelete(id)) return;
+      batch.push({ id, deleted: true });
+    };
+    const handleLive = (id, data, pendingWrites = false) => {
       // A confirmed live document starts a new lifetime for this ID. Its next
       // removal is legitimate, even if the previous delete never emitted one.
-      if (!snapshot.metadata.fromCache && !change.doc.metadata?.hasPendingWrites && !isPendingDelete(id)) {
-        awaitingRemoval.delete(id);
+      if (!pendingWrites && !isPendingDelete(id)) awaitingRemoval.delete(id);
+      remoteState.set(id, asRemoteState({ ...data, id }));
+      const incoming = { ...data, id };
+      if (shouldApplyRemote(incoming, local.get(id))) batch.push(incoming);
+    };
+
+    const changes = typeof snapshot.docChanges === "function" ? snapshot.docChanges() : [];
+    if (!nodesReady && Array.isArray(snapshot.docs)) {
+      // First authoritative snapshot: reconcile the full server document set,
+      // not only delta events that may have been calculated against cache.
+      for (const entry of snapshot.docs) {
+        const id = entry.id;
+        const data = entry.data() || {};
+        if (data.deleted) {
+          handleRemoved(id, false);
+          continue;
+        }
+        handleLive(id, data, Boolean(entry.metadata?.hasPendingWrites));
       }
-      remoteUpdatedAt.set(id, data.updatedAt ?? "");
-      if (shouldApplyRemote(data, local.get(id))) batch.push({ ...data, id });
+      for (const change of changes) {
+        if (change.type !== "removed") continue;
+        const id = change.doc.id;
+        handleRemoved(id, true);
+      }
+    } else {
+      for (const change of changes) {
+        const id = change.doc.id;
+        const data = change.doc.data() || {};
+        if (change.type === "removed" || data.deleted) {
+          handleRemoved(id, change.type === "removed");
+          continue;
+        }
+        handleLive(id, data, Boolean(change.doc.metadata?.hasPendingWrites));
+      }
     }
     if (batch.length) applyRemote(batch);
   } finally {
     applying = false;
   }
 
-  snapshotPending = Boolean(snapshot.metadata.hasPendingWrites);
+  nodesReady = true;
+  openBarrierIfReady();
+  snapshotPending = Boolean(snapshot.metadata?.hasPendingWrites);
+  updateStatus(hasLocalWork());
+  scheduleFlush();
+}
+
+function onDeletionSnapshot(snapshot) {
+  if (applying) return;
+  if (snapshot.metadata?.fromCache === true) return;
+  applying = true;
+  try {
+    let list = [];
+    if (Array.isArray(snapshot.docs)) {
+      list = snapshot.docs.map((entry) => ({ ...(entry.data() || {}), id: entry.id }));
+    } else if (typeof snapshot.docChanges === "function") {
+      const map = new Map(deletionMarkers);
+      for (const change of snapshot.docChanges()) {
+        const id = change.doc.id;
+        const data = change.doc.data() || {};
+        if (change.type === "removed") map.delete(id);
+        else map.set(id, { ...data, id });
+      }
+      list = [...map.values()];
+    }
+    deletionMarkers = new Map(list.map((marker) => [String(marker.id), marker]));
+    applyDeletionMarkers(list);
+  } finally {
+    applying = false;
+  }
+  deletionsReady = true;
+  openBarrierIfReady();
   updateStatus(hasLocalWork());
   scheduleFlush();
 }
@@ -183,13 +347,64 @@ function scheduleFlush() {
   timer = setTimeout(flush, 400);
 }
 
+function clearSettledRestorations() {
+  const intents = restorationIntents();
+  for (const id of intents.keys()) {
+    const local = get(id);
+    if (!local) {
+      clearRestoration(id);
+      continue;
+    }
+    const marker = deletionMarkers.get(id);
+    if (isMarkerActive(marker)) continue;
+    const remote = remoteState.get(id);
+    if (remote && !remote.deleted
+      && planLocalWrites([local], new Map([[id, remote]])).length === 0) {
+      clearRestoration(id);
+    }
+  }
+}
+
+async function safeWriteNode(owner, node, intent) {
+  const id = node.id;
+  const { id: _ignored, ...fields } = node;
+  const at = new Date().toISOString();
+  return runTransaction(db, async (transaction) => {
+    const markerRef = deletionDocument(owner, id);
+    const snap = await transaction.get(markerRef);
+    const exists = typeof snap?.exists === "function" ? snap.exists() : Boolean(snap?.exists);
+    const marker = exists ? snap.data() : null;
+    if (isMarkerActive(marker) && !intent) {
+      return { written: false, blocked: true, marker };
+    }
+    let nextMarker = marker;
+    if (isMarkerActive(marker) && intent) {
+      nextMarker = nextRestorationMarker(id, marker, at);
+      if (nextMarker) transaction.set(markerRef, nextMarker);
+    }
+    transaction.set(nodeDocument(owner, id), { ...fields, id, deleted: false });
+    return { written: true, blocked: false, marker: nextMarker };
+  });
+}
+
 async function flush() {
   if (!uid || applying || !configured || activeFlush) return;
+  // No upload may start until both authoritative listeners have reconciled.
+  if (!barrierOpen) {
+    updateStatus();
+    return;
+  }
   const owner = uid;
   const deletes = pendingDeletes();
-  const writes = planLocalWrites(all(), remoteUpdatedAt).filter((node) => !deletes.includes(node.id));
+  const restorations = restorationIntents();
+  const active = activeMarkerIds();
+  const writes = planLocalWrites(all(), remoteState, {
+    blocked: active,
+    restorations,
+  }).filter((node) => !deletes.includes(node.id));
 
   if (!deletes.length && !writes.length) {
+    clearSettledRestorations();
     updateStatus();
     return;
   }
@@ -202,23 +417,47 @@ async function flush() {
       // Earlier requests may have yielded while a backup cancelled this delete.
       if (!isPendingDelete(id)) continue;
       awaitingRemoval.add(id);
+      const at = new Date().toISOString();
+      let marker;
       try {
-        await deleteDoc(nodeDocument(owner, id));
+        marker = await runTransaction(db, async (transaction) => {
+          const markerRef = deletionDocument(owner, id);
+          const snap = await transaction.get(markerRef);
+          const exists = typeof snap?.exists === "function" ? snap.exists() : Boolean(snap?.exists);
+          const previous = exists ? snap.data() : (deletionMarkers.get(id) ?? null);
+          const next = nextDeletionMarker(id, previous, at);
+          transaction.delete(nodeDocument(owner, id));
+          transaction.set(markerRef, next);
+          return next;
+        });
       } catch (error) {
         if (activeFlush === token) awaitingRemoval.delete(id);
         throw error;
       }
       if (activeFlush !== token) return;
-      remoteUpdatedAt.delete(id);
+      remoteState.delete(id);
+      if (marker) deletionMarkers.set(id, marker);
+      applyDeletionMarkers([...deletionMarkers.values()]);
       if (isPendingDelete(id)) dropTombstone(id);
     }
     for (const node of writes) {
       if (get(node.id) !== node) continue;
-      const { id, ...fields } = node;
-      await setDoc(nodeDocument(owner, id), { ...fields, id, deleted: false });
+      const result = await safeWriteNode(owner, node, restorationIntent(node.id));
       if (activeFlush !== token) return;
-      awaitingRemoval.delete(id);
-      remoteUpdatedAt.set(id, node.updatedAt);
+      if (result?.blocked) {
+        if (result.marker) deletionMarkers.set(node.id, result.marker);
+        remoteState.delete(node.id);
+        applyDeletionMarkers([...deletionMarkers.values()]);
+        if (isPendingDelete(node.id)) dropTombstone(node.id);
+        continue;
+      }
+      awaitingRemoval.delete(node.id);
+      remoteState.set(node.id, asRemoteState({ ...node, id: node.id }));
+      if (result?.marker) {
+        deletionMarkers.set(node.id, result.marker);
+        applyDeletionMarkers([...deletionMarkers.values()]);
+      }
+      clearRestoration(node.id);
     }
   } catch (error) {
     if (activeFlush !== token) return;
@@ -233,6 +472,7 @@ async function flush() {
     return;
   }
   activeFlush = null;
+  clearSettledRestorations();
   const remaining = hasLocalWork();
   updateStatus(remaining);
   // A timer may have fired while the previous request was still in flight.
@@ -242,22 +482,65 @@ async function flush() {
 // The first sign-in on a device joins the two halves: notes made offline here,
 // and notes made on the other device. Nothing is thrown away.
 async function firstMerge(owner) {
-  const snapshot = await getDocs(nodesCollection(owner));
-  const remoteDocs = snapshot.docs.map((entry) => ({ ...(entry.data() || {}), id: entry.id }));
+  const [snapshot, markerSnapshot] = await Promise.all([
+    getDocsFromServer(nodesCollection(owner)),
+    getDocsFromServer(deletionsCollection(owner)),
+  ]);
+  const markers = markerSnapshot.docs.map((entry) => ({
+    ...(entry.data() || {}),
+    id: entry.id,
+  }));
+  deletionMarkers = new Map(markers.map((marker) => [String(marker.id), marker]));
+  applying = true;
+  try {
+    applyDeletionMarkers(markers);
+  } finally {
+    applying = false;
+  }
+  const remoteDocsAll = snapshot.docs.map((entry) => ({
+    ...(entry.data() || {}),
+    id: entry.id,
+  }));
+  const remoteDocs = remoteDocsAll.filter((doc) =>
+    !(isMarkerActive(deletionMarkers.get(doc.id)) && !restorationIntent(doc.id)),
+  );
   const { upserts, incoming } = planMerge(all(), remoteDocs);
 
-  if (upserts.length) {
-    const batch = writeBatch(db);
-    for (const node of upserts) {
-      const { id, ...fields } = node;
-      batch.set(nodeDocument(owner, id), { ...fields, id, deleted: false });
+  remoteState = new Map(remoteDocsAll.map((doc) => [doc.id, asRemoteState(doc)]));
+  for (const node of upserts) {
+    if (!get(node.id)) continue;
+    const result = await safeWriteNode(owner, node, Boolean(restorationIntent(node.id)));
+    if (result?.blocked) {
+      if (result.marker) deletionMarkers.set(node.id, result.marker);
+      remoteState.delete(node.id);
+      applying = true;
+      try {
+        applyDeletionMarkers([...deletionMarkers.values()]);
+      } finally {
+        applying = false;
+      }
+      continue;
     }
-    await batch.commit();
+    remoteState.set(node.id, asRemoteState({ ...node, id: node.id }));
+    if (result?.marker) {
+      deletionMarkers.set(node.id, result.marker);
+      applying = true;
+      try {
+        applyDeletionMarkers([...deletionMarkers.values()]);
+      } finally {
+        applying = false;
+      }
+    }
+    clearRestoration(node.id);
   }
 
-  for (const doc of remoteDocs) remoteUpdatedAt.set(doc.id, doc.updatedAt ?? "");
-  for (const node of upserts) remoteUpdatedAt.set(node.id, node.updatedAt);
-
-  if (incoming.length) applyRemote(incoming);
+  if (incoming.length) {
+    applying = true;
+    try {
+      applyRemote(incoming);
+    } finally {
+      applying = false;
+    }
+  }
   writeOwner(owner);
 }

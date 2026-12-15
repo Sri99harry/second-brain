@@ -15,10 +15,41 @@ registerHooks({
   load(url, context, next) {
     if (url !== new URL("../js/firebase.js", import.meta.url).href) return next(url, context);
     return { shortCircuit: true, format: "module", source: `
-      export const configured=true, db={}, getDocs=null, writeBatch=null;
-      export const nodesCollection=u=>u, nodeDocument=(u,id)=>id;
-      export const onSnapshot=(ref,opts,fn)=>{ globalThis.snapshot=fn; return ()=>{} };
+      export const configured=true, db={}, getDocs=null, getDocsFromServer=null, writeBatch=null;
+      export const nodesCollection=u=>u;
+      export const nodeDocument=(u,id)=>id;
+      export const deletionsCollection=u=>({ kind:"deletions", uid:u });
+      export const deletionDocument=(u,id)=>({ kind:"deletion", id });
+      export const onSnapshot=(ref,opts,fn)=>{
+        const empty={ metadata:{fromCache:false,hasPendingWrites:false}, docs:[], docChanges:()=>[] };
+        if(ref && ref.kind==="deletions"){ globalThis.deletionSnapshot=fn; fn(empty); }
+        else { globalThis.snapshot=fn; fn(empty); }
+        return ()=>{};
+      };
       export const deleteDoc=id=>globalThis.del(id), setDoc=(id,data)=>globalThis.put(id,data);
+      export const runTransaction=async (_db, fn)=>{
+        const pending=[];
+        const tx={
+          async get(ref){
+            if(ref && ref.kind==="deletion"){
+              const marker=globalThis.__markers.get(ref.id) ?? null;
+              return { exists:()=>Boolean(marker), data:()=>marker };
+            }
+            return { exists:()=>false, data:()=>undefined };
+          },
+          set(ref,data){
+            if(ref && ref.kind==="deletion"){ globalThis.__markers.set(ref.id,data); return; }
+            pending.push(globalThis.put(ref,data));
+          },
+          delete(ref){
+            if(ref && ref.kind==="deletion"){ globalThis.__markers.delete(ref.id); return; }
+            pending.push(globalThis.del(ref));
+          },
+        };
+        const result=await fn(tx);
+        await Promise.all(pending);
+        return result;
+      };
     ` };
   },
 });
@@ -46,6 +77,7 @@ async function start(t) {
   const gate = Promise.withResolvers();
   const writes = [];
   const deletes = [];
+  globalThis.__markers = new Map();
   globalThis.del = id => { deletes.push(id); return gate.promise; };
   globalThis.put = async id => { writes.push(id); };
   let flush;

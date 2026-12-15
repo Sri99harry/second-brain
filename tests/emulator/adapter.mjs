@@ -3,8 +3,10 @@ import { initializeApp } from "/sdk/firebase-app.js";
 import { initializeAuth, inMemoryPersistence, connectAuthEmulator, GoogleAuthProvider,
   signInWithCredential } from "/sdk/firebase-auth.js";
 import { collection, doc, initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
-  connectFirestoreEmulator, deleteDoc as remove, onSnapshot as listen } from "/sdk/firebase-firestore.js";
-export { getDocs, setDoc, writeBatch } from "/sdk/firebase-firestore.js";
+  connectFirestoreEmulator, deleteDoc as remove, onSnapshot as listen,
+  disableNetwork as sdkDisableNetwork, enableNetwork as sdkEnableNetwork,
+  runTransaction as runSdkTransaction } from "/sdk/firebase-firestore.js";
+export { getDoc, getDocs, getDocsFromServer, setDoc, writeBatch } from "/sdk/firebase-firestore.js";
 
 if (location.hostname !== "127.0.0.1") throw Error("Local test server required");
 export const configured = true;
@@ -18,6 +20,8 @@ export const db = initializeFirestore(app, {
 connectFirestoreEmulator(db, "127.0.0.1", 8080);
 export const nodesCollection = uid => collection(db, "users", uid, "nodes");
 export const nodeDocument = (uid, id) => doc(nodesCollection(uid), id);
+export const deletionsCollection = uid => collection(db, "users", uid, "deletions");
+export const deletionDocument = (uid, id) => doc(deletionsCollection(uid), id);
 export async function login(name) {
   const credential = GoogleAuthProvider.credential(JSON.stringify({
     sub: name, email: name + "@example.invalid", email_verified: true,
@@ -26,7 +30,16 @@ export async function login(name) {
 }
 
 // Hold actual SDK callbacks at the application boundary for deterministic races.
-export const gate = { hold: false, queue: [], ack: null, started: 0, finished: 0 };
+export const gate = { hold: false, queue: [], ack: null, started: 0, finished: 0, network: true };
+export async function disableNetwork(firestore) {
+  gate.network = false;
+  await sdkDisableNetwork(firestore);
+}
+export async function enableNetwork(firestore) {
+  await sdkEnableNetwork(firestore);
+  gate.network = true;
+  window.dispatchEvent(new Event("online"));
+}
 export function onSnapshot(ref, options, next, error) {
   return listen(ref, options, snap => {
     if (gate.hold) gate.queue.push(() => next(snap));
@@ -38,4 +51,16 @@ export async function deleteDoc(ref) {
   await remove(ref);
   gate.finished++;
   if (gate.ack) await gate.ack.promise;
+}
+export async function runTransaction(firestore, updateFunction) {
+  if (!gate.network) {
+    const error = new Error("offline");
+    error.code = "unavailable";
+    throw error;
+  }
+  gate.started++;
+  const result = await runSdkTransaction(firestore, updateFunction);
+  gate.finished++;
+  if (gate.ack) await gate.ack.promise;
+  return result;
 }

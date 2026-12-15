@@ -2,11 +2,42 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    match /users/{uid}/nodes/{id} {
-      allow read, write: if request.auth != null
+    function isOwner(uid) {
+      return request.auth != null
         && request.auth.uid == uid
         && request.auth.token.email == "owner@example.invalid"
         && request.auth.token.email_verified == true;
+    }
+    function markerPath(uid, id) {
+      return /databases/$(database)/documents/users/$(uid)/deletions/$(id);
+    }
+    function markerActiveAfter(uid, id) {
+      return existsAfter(markerPath(uid, id))
+        && getAfter(markerPath(uid, id)).data.state != "superseded";
+    }
+    function markerSupersededAfter(uid, id) {
+      return existsAfter(markerPath(uid, id))
+        && getAfter(markerPath(uid, id)).data.state == "superseded";
+    }
+    match /users/{uid}/nodes/{id} {
+      allow read: if isOwner(uid);
+      // An ordinary node write is allowed only when no deletion marker exists or
+      // the marker is superseded in the same atomic transaction (restoration).
+      allow create, update: if isOwner(uid) && (
+        !existsAfter(markerPath(uid, id))
+        || markerSupersededAfter(uid, id)
+      );
+      // A node delete must leave an active deletion marker in the same commit.
+      allow delete: if isOwner(uid) && markerActiveAfter(uid, id);
+    }
+    match /users/{uid}/deletions/{id} {
+      allow read: if isOwner(uid);
+      allow create, update: if isOwner(uid)
+        && request.resource.data.id == id
+        && request.resource.data.revisions is list
+        && request.resource.data.revisions.size() > 0;
+      // Markers are retained indefinitely; clients may only mark them superseded.
+      allow delete: if false;
     }
   }
 }

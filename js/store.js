@@ -2,12 +2,14 @@ import { extractLinks, extractTags, resolveLinks, TYPES } from "./parser.js";
 import { linkedWithIn, progressIn } from "./para.js";
 import { seedNodes } from "./seed.js";
 import { titleKey, relaxedKey } from "./util.js";
+import { isMarkerActive, mergeNodes, shouldApplyRemote, stampFields } from "./sync-core.js";
 
 const NODES_KEY = "sb:v1:nodes";
 const SETTINGS_KEY = "sb:v1:settings";
 const SEEDED_KEY = "sb:v1:seeded";
 const DELETED_KEY = "sb:v1:deleted";
 const RESTORE_IDS_KEY = "sb:v1:restore-ids";
+const RESTORATIONS_KEY = "sb:v1:restorations";
 
 const DEFAULT_SETTINGS = {
   geminiKey: "",
@@ -25,6 +27,85 @@ const subscribers = new Set();
 // Firestore confirms the delete, so an offline delete is not re-added by the
 // next snapshot.
 const tombstones = new Set((readJSON(DELETED_KEY, []) || []).filter((id) => typeof id === "string"));
+// Intentional restorations are durable local intent until the cloud transaction
+// supersedes the deletion marker. Ordinary edits and saves never add to this.
+const restorations = new Map(
+  Object.entries(readJSON(RESTORATIONS_KEY, {}) || {})
+    .filter(([id, at]) => typeof id === "string" && typeof at === "string"),
+);
+// Latest deletion marker per id, refreshed from the authoritative listener.
+let deletionMarkers = new Map();
+
+export function isRestoring(id) {
+  return restorations.has(id);
+}
+
+export function restorationIntent(id) {
+  return restorations.get(id) ?? null;
+}
+
+export function restorationIntents() {
+  return new Map(restorations);
+}
+
+export function clearRestoration(id) {
+  if (!restorations.delete(id)) return false;
+  persistRestorations();
+  return true;
+}
+
+function persistRestorations(queue = restorations) {
+  try {
+    if (!queue.size) localStorage.removeItem(RESTORATIONS_KEY);
+    else localStorage.setItem(RESTORATIONS_KEY, JSON.stringify(Object.fromEntries(queue)));
+    return true;
+  } catch {
+    storageState = "error";
+    return false;
+  }
+}
+
+// Active deletion markers are authoritative over stale live copies. An
+// intentional restoration keeps its local node so the transactional upload can
+// supersede the marker; every other local copy is removed without queuing a
+// fresh delete (the cloud record is already gone).
+export function applyDeletionMarkers(list) {
+  const markers = new Map();
+  for (const marker of Array.isArray(list) ? list : []) {
+    const id = String(marker?.id ?? "");
+    if (id) markers.set(id, marker);
+  }
+  deletionMarkers = markers;
+  const active = new Set();
+  for (const [id, marker] of markers) {
+    if (isMarkerActive(marker)) active.add(id);
+  }
+  let changed = false;
+  const keep = [];
+  for (const node of nodes) {
+    if (active.has(node.id) && !restorations.has(node.id)) {
+      changed = true;
+      continue;
+    }
+    keep.push(node);
+  }
+  if (changed) {
+    nodes = keep;
+    reindexAll();
+    persistNodes();
+    emit();
+  }
+  let queueChanged = false;
+  for (const id of active) {
+    if (tombstones.delete(id)) queueChanged = true;
+  }
+  if (queueChanged) persistTombstones();
+  return changed;
+}
+
+export function knownMarker(id) {
+  return deletionMarkers.get(id) ?? null;
+}
 
 function persistTombstones(queue = tombstones) {
   try {
@@ -125,10 +206,18 @@ export function newId() {
   return `n_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
 }
 
+function cleanStamps(fm) {
+  if (!fm || typeof fm !== "object" || Array.isArray(fm)) return null;
+  const entries = Object.entries(fm).filter(([key, value]) =>
+    key && typeof value === "string" && Number.isFinite(Date.parse(value)),
+  );
+  return entries.length ? Object.fromEntries(entries) : null;
+}
+
 function normalise(raw) {
   const now = new Date().toISOString();
   const type = TYPES.includes(raw.type) ? raw.type : "thought";
-  return {
+  const node = {
     id: String(raw.id || newId()),
     title: String(raw.title || "Untitled").trim() || "Untitled",
     type,
@@ -139,6 +228,9 @@ function normalise(raw) {
     links: Array.isArray(raw.links) ? raw.links : [],
     meta: cleanMeta(raw.meta),
   };
+  const fm = cleanStamps(raw.fm);
+  if (fm) node.fm = fm;
+  return node;
 }
 
 // Firestore refuses a document holding `undefined`, so a field cleared in the
@@ -196,11 +288,22 @@ function recoverRestore(stored) {
   const affected = readJSON(RESTORE_IDS_KEY, null);
   if (!Array.isArray(affected) || !Array.isArray(stored)) return;
   const live = new Set(stored.map(node => node.id));
+  let restored = false;
   for (const id of affected) {
-    if (live.has(id)) tombstones.delete(id);
-    else tombstones.add(id);
+    if (live.has(id)) {
+      tombstones.delete(id);
+      if (!restorations.has(id)) {
+        restorations.set(id, new Date().toISOString());
+        restored = true;
+      }
+    } else {
+      tombstones.add(id);
+      if (restorations.delete(id)) restored = true;
+    }
   }
-  if (persistTombstones()) localStorage.removeItem(RESTORE_IDS_KEY);
+  const tombOk = persistTombstones();
+  const restoreOk = restored ? persistRestorations() : true;
+  if (tombOk && restoreOk) localStorage.removeItem(RESTORE_IDS_KEY);
 }
 
 export function boot() {
@@ -256,17 +359,24 @@ export function findByTitle(title) {
 export function save(input, { silent = false } = {}) {
   const now = new Date().toISOString();
   const existing = input.id ? get(input.id) : null;
-  const base = normalise({
+  const clean = normalise({
     ...(existing ?? {}),
     ...input,
     id: existing ? existing.id : input.id || newId(),
     createdAt: existing ? existing.createdAt : input.createdAt || now,
     updatedAt: now,
   });
+  // Ordinary edits never restore a record with an active durable deletion
+  // marker. Only an explicit import (restoration intent) may supersede it.
+  const marker = deletionMarkers.get(clean.id);
+  if (!restorations.has(clean.id) && isMarkerActive(marker)) {
+    return null;
+  }
 
-  const map = titleMap(base);
-  base.links = resolveLinks(extractLinks(base.content), map);
-  base.tags = [...new Set([...base.tags, ...extractTags(base.content), ...extractTags(base.title)])];
+  const map = titleMap(clean);
+  clean.links = resolveLinks(extractLinks(clean.content), map);
+  clean.tags = [...new Set([...clean.tags, ...extractTags(clean.content), ...extractTags(clean.title)])];
+  const base = stampFields(existing, clean, now);
 
   const index = nodes.findIndex((node) => node.id === base.id);
   if (index >= 0) nodes[index] = base;
@@ -293,6 +403,7 @@ export function remove(id, { silent = false } = {}) {
   nodes = nodes.filter((node) => node.id !== id);
   if (nodes.length !== before) {
     tombstones.add(id);
+    if (restorations.delete(id)) persistRestorations();
     persistTombstones();
     if (!silent) {
       persistNodes();
@@ -325,8 +436,13 @@ export function applyRemote(list) {
     if (tombstones.has(id)) continue;
     const incoming = normalise(raw);
     const existing = map.get(id);
-    if (!existing || Date.parse(incoming.updatedAt) > Date.parse(existing.updatedAt)) {
+    if (!existing) {
       map.set(id, incoming);
+      changed = true;
+    } else if (shouldApplyRemote(incoming, existing)) {
+      const merged = mergeNodes(existing, incoming);
+      merged.id = id;
+      map.set(id, merged);
       changed = true;
     }
   }
@@ -433,6 +549,7 @@ export function importData(payload, { mode = "replace" } = {}) {
   if (!Array.isArray(incoming)) {
     throw new Error("That file has no nodes array.");
   }
+  const existingIds = new Set(nodes.map(node => node.id));
   const clean = incoming.map(normalise);
   let nextNodes = clean;
   if (mode !== "replace") {
@@ -454,6 +571,21 @@ export function importData(payload, { mode = "replace" } = {}) {
       affected.push(id);
     }
   }
+  const now = new Date().toISOString();
+  const nextRestorations = new Map(restorations);
+  for (const id of [...nextRestorations.keys()]) {
+    if (!live.has(id)) nextRestorations.delete(id);
+  }
+  // Bringing back a node that was not live here (or was pending delete) is an
+  // explicit restoration. New ids from an import are recorded too, and sync
+  // clears the intent once no cloud marker is active for them.
+  for (const id of live) {
+    if ((affected.includes(id) || !existingIds.has(id)) && !nextRestorations.has(id)) {
+      nextRestorations.set(id, now);
+    }
+  }
+  const restorationsChanged = nextRestorations.size !== restorations.size
+    || [...nextRestorations].some(([id, at]) => restorations.get(id) !== at);
   const includeSettings = payload?.settings && typeof payload.settings === "object";
   const nextSettings = includeSettings ? { ...settings, ...payload.settings } : settings;
 
@@ -469,6 +601,9 @@ export function importData(payload, { mode = "replace" } = {}) {
     stage(SEEDED_KEY, "1");
     if (includeSettings) stage(SETTINGS_KEY, JSON.stringify(nextSettings));
     stage(DELETED_KEY, JSON.stringify([...nextDeletes]));
+    if (restorationsChanged) {
+      stage(RESTORATIONS_KEY, nextRestorations.size ? JSON.stringify(Object.fromEntries(nextRestorations)) : "{}");
+    }
     localStorage.setItem(NODES_KEY, JSON.stringify(nextNodes));
   } catch {
     storageState = "error";
@@ -489,6 +624,9 @@ export function importData(payload, { mode = "replace" } = {}) {
   settings = nextSettings;
   tombstones.clear();
   for (const id of nextDeletes) tombstones.add(id);
+  restorations.clear();
+  for (const [id, at] of nextRestorations) restorations.set(id, at);
+  if (restorationsChanged && !restorations.size) persistRestorations();
   storageState = "ok";
   if (affected.length) localStorage.removeItem(RESTORE_IDS_KEY);
   emit();
@@ -498,6 +636,10 @@ export function importData(payload, { mode = "replace" } = {}) {
 export function clearAll() {
   for (const node of nodes) tombstones.add(node.id);
   nodes = [];
+  if (restorations.size) {
+    restorations.clear();
+    persistRestorations();
+  }
   persistTombstones();
   persistNodes();
   try {

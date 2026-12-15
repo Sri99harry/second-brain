@@ -17,11 +17,14 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
+  getDocsFromServer,
   initializeFirestore,
   onSnapshot,
   persistentLocalCache,
   persistentMultipleTabManager,
+  runTransaction,
   setDoc,
   writeBatch,
 } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
@@ -61,6 +64,14 @@ export function nodeDocument(uid, id) {
   return doc(db, "users", uid, "nodes", id);
 }
 
+export function deletionsCollection(uid) {
+  return collection(db, "users", uid, "deletions");
+}
+
+export function deletionDocument(uid, id) {
+  return doc(db, "users", uid, "deletions", id);
+}
+
 export function userDocument(uid) {
   return doc(db, "users", uid);
 }
@@ -68,10 +79,13 @@ export function userDocument(uid) {
 export {
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
+  getDocsFromServer,
   onAuthStateChanged,
   onSnapshot,
   getRedirectResult,
+  runTransaction,
   setDoc,
   signInWithPopup,
   signInWithRedirect,

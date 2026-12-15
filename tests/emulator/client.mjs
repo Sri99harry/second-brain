@@ -1,8 +1,7 @@
 import * as store from "/js/store.js";
 import * as sync from "/js/sync.js";
-import { db, gate, login, nodeDocument, setDoc } from "/js/firebase.js";
-import { disableNetwork, enableNetwork, getDocFromServer, terminate,
-  clearIndexedDbPersistence } from "/sdk/firebase-firestore.js";
+import { db, deletionDocument, disableNetwork, enableNetwork, gate, login, nodeDocument, setDoc } from "/js/firebase.js";
+import { deleteDoc, getDocFromServer, terminate, clearIndexedDbPersistence } from "/sdk/firebase-firestore.js";
 
 if (location.hostname !== "127.0.0.1" || !["/A", "/B"].includes(location.pathname)) {
   throw Error("Requires the isolated Stage 2A runner");
@@ -60,6 +59,25 @@ const actions = {
   state(id) {
     return { meta: local(id)?.meta ?? null, queue: store.pendingDeletes(), sync: sync.syncStatus(),
       started: gate.started, finished: gate.finished, waiting: gate.queue.length };
+  },
+  async marker(id) {
+    const snap = await getDocFromServer(deletionDocument(user.uid, id));
+    return snap.exists() ? snap.data() : null;
+  },
+  async directWrite(id) {
+    try {
+      await setDoc(nodeDocument(user.uid, id), {
+        id, title: id, type: "movie", content: "", createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(), tags: [], links: [], meta: { status: "Watching", rating: 4 },
+      });
+      return "allowed";
+    } catch (e) { return e.code ?? String(e); }
+  },
+  async deleteMarker(id) {
+    try {
+      await deleteDoc(deletionDocument(user.uid, id));
+      return "allowed";
+    } catch (e) { return e.code ?? String(e); }
   },
   failRestore(id) {
     const original = Storage.prototype.setItem;
