@@ -369,7 +369,10 @@ export function createBrainRenderer(canvas, options = {}) {
     blank: true,
     // "full" paints the whole cloud; "filaments" only the bloom lines to the
     // cards, so the GLB model can take over the silhouette underneath.
-    mode: "full",
+    // v72: brain.js starts the engine in "filaments" (no 2,200-point cloud
+    // flash while the model loads) and only drops to "full" if the GLB chain
+    // fails — the v66 fallback path calls setMode("full").
+    mode: "filaments",
   };
 
   const n = cloud.points.length;
@@ -542,9 +545,18 @@ export function createBrainRenderer(canvas, options = {}) {
     const breathe = reduced ? 1 : 0.78 + 0.22 * Math.sin(state.time / 1600);
     const hover = state.hover;
 
+    // GLB mode: the model paints itself on the WebGL canvas underneath; this
+    // canvas only draws the eight branch filaments out to the cards. Checked
+    // BEFORE the 2,200-point projection loop, which filament mode never uses.
+    if (state.mode !== "full") {
+      paintBranches(cx, cy, brainScale, hover, bloom);
+      ctx.globalCompositeOperation = "source-over";
+      return;
+    }
+
     // PHOTON halo: a wide, soft royal-blue core behind the silhouette on the
     // void, plus the thin rim the eye reads as the surface.
-    if (state.mode === "full") {
+    {
       const halo = ctx.createRadialGradient(cx, cy, brainScale * 0.1, cx, cy, brainScale * 1.7);
       halo.addColorStop(0, rgba(palette.bg2, 0.78 * breathe));
       halo.addColorStop(0.5, rgba(palette.bg2, 0.34 * breathe));
@@ -577,15 +589,6 @@ export function createBrainRenderer(canvas, options = {}) {
       const lam = x2 * KEY_LIGHT[0] + y3 * KEY_LIGHT[1] + z2 * KEY_LIGHT[2];
       light[i] = lam > 0 ? lam : 0;
       rim[i] = (1 - Math.min(1, Math.abs(z2) / 0.92)) ** 2;
-    }
-
-    // GLB mode: the model paints itself on the WebGL canvas underneath; this
-    // canvas only draws the eight branch filaments out to the cards. Checked
-    // BEFORE the 2,200-point projection loop, which filament mode never uses.
-    if (state.mode !== "full") {
-      paintBranches(cx, cy, brainScale, hover, bloom);
-      ctx.globalCompositeOperation = "source-over";
-      return;
     }
 
     // Gyral splines first, thin and low-opacity, so the folded texture reads
@@ -934,14 +937,42 @@ export function createBrainRenderer(canvas, options = {}) {
 // the same API as createBrainRenderer; resolves to null (and never touches the
 // point cloud) when WebGL, the loader or the model itself is unavailable, so
 // the v66 point-cloud brain stays the automatic fallback.
+// v72: one module-level warm-up for the three GLB assets — Three.js, the
+// loader and the parsed model buffer. Kicked off at boot (see brain.js), it
+// fetches during the lock screen and caches the result, so every later entry
+// into the route reuses the in-memory promise instead of re-reading and
+// re-parsing the 1.31 MB file. A rejection (offline, bad file) clears the
+// cache so a later call retries; createGlbBrainRenderer returns null and the
+// v66 point cloud stays the fallback.
+let glbAssetsPromise = null;
+
+function loadGlbBuffer() {
+  return fetch("./assets/models/brain.glb").then((response) => {
+    if (!response.ok) throw new Error(`brain.glb ${response.status}`);
+    return response.arrayBuffer();
+  });
+}
+
+export function preloadGlbBrainAssets() {
+  if (!glbAssetsPromise) {
+    glbAssetsPromise = Promise.all([
+      import("./vendor/three.module.min.js"),
+      import("./vendor/GLTFLoader.js"),
+      loadGlbBuffer(),
+    ]);
+    glbAssetsPromise.catch(() => {
+      glbAssetsPromise = null;
+    });
+  }
+  return glbAssetsPromise;
+}
+
 export async function createGlbBrainRenderer(host, options = {}) {
   let THREE;
   let GLTFLoader;
+  let glbBuffer;
   try {
-    [THREE, { GLTFLoader }] = await Promise.all([
-      import("./vendor/three.module.min.js"),
-      import("./vendor/GLTFLoader.js"),
-    ]);
+    [THREE, { GLTFLoader }, glbBuffer] = await preloadGlbBrainAssets();
   } catch {
     return null;
   }
@@ -1033,8 +1064,10 @@ export async function createGlbBrainRenderer(host, options = {}) {
   let model = null;
   let gltf = null;
   try {
+    // Parse the already-cached buffer (fetch happens once per session in
+    // preloadGlbBrainAssets); parse itself is a fresh, cheap pass per entry.
     gltf = await new Promise((resolve, reject) => {
-      loader.load("./assets/models/brain.glb", resolve, undefined, reject);
+      loader.parse(glbBuffer, "", resolve, reject);
     });
   } catch {
     renderer3d.dispose();

@@ -5,7 +5,12 @@
 import { all, stats, subscribe } from "../store.js";
 import { go } from "../router.js";
 import { esc } from "../util.js";
-import { brainPalette, createBrainRenderer, createGlbBrainRenderer } from "../brain-renderer.js";
+import { brainPalette, createBrainRenderer, createGlbBrainRenderer, preloadGlbBrainAssets } from "../brain-renderer.js";
+
+// v72: warm the GLB chain at boot — this module is statically imported by
+// app.js, so the model fetches during the lock screen and the promise is
+// cached for every later entry into the route.
+preloadGlbBrainAssets();
 import { bloomSound, clickSound, hoverSound, isMuted, toggleMute } from "../audio.js";
 
 const ICONS = {
@@ -168,11 +173,12 @@ export function brainSample(options = {}) {
 
 export function leaveBrain() {
   if (!active) return;
-  const { renderer, onResize, onMove, onKey, onDragMove, onDragEnd, unsub } = active;
+  const { renderer, onResize, onMove, onKey, onVisibility, onDragMove, onDragEnd, unsub } = active;
   active = null;
   window.removeEventListener("resize", onResize);
   window.removeEventListener("pointermove", onMove);
   window.removeEventListener("keydown", onKey);
+  document.removeEventListener("visibilitychange", onVisibility);
   if (onDragMove) window.removeEventListener("pointermove", onDragMove);
   if (onDragEnd) {
     window.removeEventListener("pointerup", onDragEnd);
@@ -471,17 +477,38 @@ export function renderBrain(view, route) {
   const onKey = (event) => {
     if (event.key === "Escape" && entered) settle();
   };
+  // v72: park both engines' rAF loops while the tab is hidden and resume when
+  // it comes back; start()/stop() reset their own last-timestamp, so the
+  // resumed frame's dt is clamped by the frame() caps (48/64 ms).
+  const onVisibility = () => {
+    if (!active) return;
+    const current = active.renderer;
+    const cloud2d = cloudRenderer;
+    if (document.hidden) {
+      if (current) current.stop();
+      if (cloud2d && cloud2d !== current) cloud2d.stop();
+    } else {
+      if (current) current.start();
+      if (cloud2d && cloud2d !== current) cloud2d.start();
+    }
+  };
 
   window.addEventListener("resize", onResize);
   window.addEventListener("pointermove", onMove, { passive: true });
   window.addEventListener("keydown", onKey);
+  document.addEventListener("visibilitychange", onVisibility);
   const unsub = subscribe(updateCounts);
 
   paintSound();
   applyLayout();
+  // v72: the 2D canvas starts in "filaments" mode (set by the renderer), so
+  // the 2,200-point silhouette never flashes while the model loads; the GLB
+  // crossfade below hands it the silhouette. If the GLB chain fails, the
+  // fallback paths below restore "full".
   renderer.start();
 
-  active = { renderer, onResize, onMove, onKey, onDragMove, onDragEnd, unsub, settle };
+  active = { renderer, onResize, onMove, onKey, onVisibility, onDragMove, onDragEnd, unsub, settle };
+  if (document.hidden) onVisibility();
 
   // Try to upgrade to the real 3D model. The point cloud keeps running until
   // the GLB engine is ready; on any failure (no WebGL, fetch error, bad file)
@@ -493,6 +520,8 @@ export function renderBrain(view, route) {
     .then((glb) => {
       if (!glb || !active || active.renderer !== renderer) {
         glb?.destroy();
+        // Fallback: the v66 point cloud becomes the visible brain again.
+        renderer.setMode("full");
         hint.textContent = hintIdle;
         hint.removeAttribute("data-loading");
         return;
@@ -537,6 +566,8 @@ export function renderBrain(view, route) {
       applyLayout();
     })
     .catch(() => {
+      // Fallback: the v66 point cloud becomes the visible brain again.
+      renderer.setMode("full");
       hint.textContent = hintIdle;
       hint.removeAttribute("data-loading");
     });
