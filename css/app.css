@@ -3235,9 +3235,12 @@ body.on-brain .view {
 }
 
 /* The GLB model's WebGL canvas sits under the 2D filament canvas; both stay
-   pointer-transparent so drag-orbit on .brain-stage keeps working. */
+   pointer-transparent so drag-orbit on .brain-stage keeps working. The
+   crossfade in JS drives opacity; the layer promotion keeps it on the GPU. */
 .brain-canvas-glb {
   z-index: 0;
+  opacity: 1;
+  will-change: opacity;
 }
 
 [data-brain-enter][data-loading] {
@@ -3270,6 +3273,10 @@ body.on-brain .view {
   color: inherit;
   text-decoration: none;
   pointer-events: auto;
+  /* Each card promotes to its own compositor layer so the staggered bloom
+     transform/opacity runs without repainting the stage behind it. */
+  will-change: transform, opacity;
+  contain: layout style;
   transition:
     opacity 280ms var(--ease),
     visibility 280ms,

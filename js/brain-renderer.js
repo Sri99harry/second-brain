@@ -364,6 +364,9 @@ export function createBrainRenderer(canvas, options = {}) {
     pulseClock: 0,
     dragYaw: 0,
     destroyed: false,
+    // True while the canvas holds nothing visible (filaments mode, bloom 0),
+    // so draw() can skip the clear+repaint entirely until something ignites.
+    blank: true,
     // "full" paints the whole cloud; "filaments" only the bloom lines to the
     // cards, so the GLB model can take over the silhouette underneath.
     mode: "full",
@@ -499,6 +502,20 @@ export function createBrainRenderer(canvas, options = {}) {
 
   function draw(dt) {
     const { w, h, cx, cy, scale } = state;
+    state.bloom += (state.bloomTarget - state.bloom) * Math.min(1, dt / 190);
+    // Idle-cost gate: in filaments mode with nothing lit there is nothing to
+    // paint (the canvas already holds a blank), so skip the clear, the 2,200
+    // point projections and the branch pass entirely. Any bloom/interaction
+    // flips blank back to false and painting resumes.
+    if (state.mode === "filaments" && state.bloom <= 0.001) {
+      if (!state.blank) {
+        ctx.clearRect(0, 0, w, h);
+        state.blank = true;
+      }
+      state.time += dt;
+      return;
+    }
+    state.blank = false;
     ctx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
     if (!w || !h) return;
@@ -520,7 +537,6 @@ export function createBrainRenderer(canvas, options = {}) {
     const cr = Math.cos(state.roll);
     const sr = Math.sin(state.roll);
 
-    state.bloom += (state.bloomTarget - state.bloom) * Math.min(1, dt / 190);
     const bloom = state.bloom;
     const brainScale = scale * (1 - 0.1 * bloom);
     const breathe = reduced ? 1 : 0.78 + 0.22 * Math.sin(state.time / 1600);
@@ -545,6 +561,7 @@ export function createBrainRenderer(canvas, options = {}) {
     }
 
     // Project every point once, and carry its key-light response and fresnel.
+    // (Full mode only — filament mode returned above.)
     for (let i = 0; i < n; i += 1) {
       const p = cloud.points[i];
       const x1 = p.x * cy1 - p.z * sy;
@@ -563,7 +580,8 @@ export function createBrainRenderer(canvas, options = {}) {
     }
 
     // GLB mode: the model paints itself on the WebGL canvas underneath; this
-    // canvas only draws the eight branch filaments out to the cards.
+    // canvas only draws the eight branch filaments out to the cards. Checked
+    // BEFORE the 2,200-point projection loop, which filament mode never uses.
     if (state.mode !== "full") {
       paintBranches(cx, cy, brainScale, hover, bloom);
       ctx.globalCompositeOperation = "source-over";
@@ -942,8 +960,9 @@ export async function createGlbBrainRenderer(host, options = {}) {
       canvas: glbCanvas,
       alpha: true,
       antialias: true,
-      // sample() reads the silhouette back after rAF has presented a frame.
-      preserveDrawingBuffer: true,
+      // Standard swap-chain presentation (no preserveDrawingBuffer) so frames
+      // composite without a full back-buffer copy every frame; sample() reads
+      // the buffer synchronously right after draw(0), which stays valid.
       powerPreference: "high-performance",
     });
   } catch {
@@ -1106,15 +1125,33 @@ export async function createGlbBrainRenderer(host, options = {}) {
   group.add(rimMesh);
 
   state.loaded = true;
+  // Pre-compile the model + rim shaders so the first animation frame doesn't
+  // hitch on shader compilation.
+  try {
+    renderer3d.compile(scene, camera);
+  } catch {
+    /* a failed pre-compile only costs the normal first-frame warm-up */
+  }
+
+  function applyView() {
+    // The stage coordinates are CSS pixels with the brain centre at
+    // (cx, cy); the GLB canvas is inset:0 of the stage, so shift the camera
+    // frame rather than moving the canvas. Only recomputed when the viewport
+    // or stage geometry actually changes — never per frame.
+    if (!state.w || !state.h) return;
+    camera.setViewOffset(state.w, state.h, state.w / 2 - state.cx, state.h / 2 - state.cy, state.w, state.h);
+  }
 
   function resize(w, h) {
     state.w = w;
     state.h = h;
-    state.dpr = Math.min(2, window.devicePixelRatio || 1);
+    const small = typeof window.matchMedia === "function" && window.matchMedia("(max-width: 480px)").matches;
+    state.dpr = Math.min(small ? 1.5 : 2, window.devicePixelRatio || 1);
     renderer3d.setPixelRatio(state.dpr);
     renderer3d.setSize(w, h, false);
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
+    applyView();
     fit();
   }
 
@@ -1133,6 +1170,7 @@ export async function createGlbBrainRenderer(host, options = {}) {
     state.cx = cx;
     state.cy = cy;
     state.scale = scale;
+    applyView();
     fit();
   }
 
@@ -1176,12 +1214,8 @@ export async function createGlbBrainRenderer(host, options = {}) {
     const w = state.w;
     const h = state.h;
     if (!w || !h) return;
-    // The stage coordinates are CSS pixels with the brain centre at
-    // (cx, cy); the GLB canvas is inset:0 of the stage, so shift the camera
-    // frame rather than moving the canvas.
     group.position.x = 0;
     group.position.y = 0;
-    camera.setViewOffset(w, h, w / 2 - state.cx, h / 2 - state.cy, w, h);
     renderer3d.render(scene, camera);
   }
 

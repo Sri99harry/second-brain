@@ -25,6 +25,12 @@
     <link rel="stylesheet" href="css/app.css" />
     <link rel="stylesheet" href="css/media.css" />
     <link rel="stylesheet" href="css/lock.css" />
+    <!-- Warm the 3D brain pipeline during the lock screen: the vendored Three
+         build, the GLB loader and the model itself start fetching now instead
+         of after auth, so the GLB swap happens in seconds, not after them. -->
+    <link rel="modulepreload" href="js/vendor/three.module.min.js" />
+    <link rel="modulepreload" href="js/vendor/GLTFLoader.js" />
+    <link rel="preload" href="assets/models/brain.glb" as="fetch" crossorigin />
     <meta name="sb-build" content="day-5-2026-12-14" />
   </head>
   <body>

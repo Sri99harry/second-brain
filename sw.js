@@ -1,4 +1,4 @@
-const CACHE = "second-brain-v70";
+const CACHE = "second-brain-v71";
 
 const PRECACHE = [
   "./",
@@ -114,27 +114,44 @@ self.addEventListener("fetch", (event) => {
 
   if (url.origin !== self.location.origin) return;
 
-  const fresh = new Request(request.url, {
-    cache: "no-cache",
-    credentials: "same-origin",
-    mode: request.mode === "navigate" ? "same-origin" : request.mode,
-    headers: request.headers,
-  });
+  // Navigations stay network-first (with the cache as offline fallback) so a
+  // deploy is picked up on the next visit. Everything static — the vendored
+  // Three build, the brain model, CSS/JS, icons — is served cache-first and
+  // revalidated in the background: repeat loads never wait on the network.
+  if (request.mode === "navigate") {
+    event.respondWith(
+      fetch(request)
+        .then((response) => {
+          if (response.ok) revalidate(event, request, response);
+          return response;
+        })
+        .catch(() =>
+          caches
+            .match(request)
+            .then((hit) => hit || caches.match("./index.html"))
+            .then((hit) => hit || Response.error()),
+        ),
+    );
+    return;
+  }
 
   event.respondWith(
-    fetch(fresh)
-      .then((response) => {
-        if (response.ok) {
-          const copy = response.clone();
-          caches.open(CACHE).then((cache) => cache.put(request, copy)).catch(() => {});
-        }
-        return response;
-      })
-      .catch(() =>
-        caches
-          .match(request)
-          .then((hit) => hit || (request.mode === "navigate" ? caches.match("./index.html") : undefined))
-          .then((hit) => hit || Response.error()),
-      ),
+    caches.match(request).then((hit) => {
+      const network = fetch(request)
+        .then((response) => {
+          if (response.ok) revalidate(event, request, response);
+          return response;
+        })
+        .catch(() => hit || Response.error());
+      return hit || network;
+    }),
   );
 });
+
+function revalidate(event, request, response) {
+  const put = caches
+    .open(CACHE)
+    .then((cache) => cache.put(request, response.clone()))
+    .catch(() => {});
+  if (event && typeof event.waitUntil === "function") event.waitUntil(put);
+}

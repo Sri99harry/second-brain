@@ -179,6 +179,14 @@ export function leaveBrain() {
     window.removeEventListener("pointercancel", onDragEnd);
   }
   if (typeof unsub === "function") unsub();
+  if (cloudRenderer && cloudRenderer !== renderer) {
+    // The 2D filament canvas outlives the GLB swap (active.renderer points at
+    // the 3D engine), so without this its rAF loop kept running on every other
+    // route — the leak.
+    cloudRenderer.stop();
+    cloudRenderer.state.destroyed = true;
+    cloudRenderer = null;
+  }
   if (renderer) {
     if (typeof renderer.destroy === "function" && renderer.engineTag === "glb") {
       // GLB engine: full disposal (geometries, materials, WebGL context).
@@ -313,9 +321,12 @@ export function renderBrain(view, route) {
   let layout = computeLayout(window.innerWidth, window.innerHeight);
   let entered = false;
   let drag = null;
+  let lastViewport = null; // Skip applyLayout when the viewport hasn't moved.
 
   function applyLayout() {
     const { w, h } = { w: window.innerWidth, h: window.innerHeight };
+    if (lastViewport && lastViewport.w === w && lastViewport.h === h) return;
+    lastViewport = { w, h };
     layout = computeLayout(w, h);
     const live = active?.renderer || renderer;
     live.resize(w, h);
@@ -487,6 +498,21 @@ export function renderBrain(view, route) {
         return;
       }
       stage.insertBefore(glb.canvas, canvas);
+      // Crossfade: the 2D point cloud has been the visible brain until now;
+      // fade the model in over one beat instead of hard-swapping the frame.
+      // A forced reflow makes the transition reliably run even on the same
+      // task that inserted the canvas.
+      glb.canvas.style.opacity = "0";
+      glb.canvas.style.transition = "opacity 260ms ease-out";
+      void glb.canvas.offsetWidth;
+      glb.canvas.style.opacity = "1";
+      glb.canvas.addEventListener(
+        "transitionend",
+        () => {
+          glb.canvas.style.transition = "";
+        },
+        { once: true },
+      );
       glb.resize(window.innerWidth, window.innerHeight);
       glb.setViewport(layout.cx, layout.cy, layout.scale * GLB_FIT);
       if (entered) glb.burst();

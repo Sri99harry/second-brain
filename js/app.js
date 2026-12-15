@@ -511,7 +511,14 @@ if ("serviceWorker" in navigator && location.protocol === "https:") {
   navigator.serviceWorker.addEventListener("controllerchange", () => {
     if (reloading) return;
     reloading = true;
-    if (sessionStorage.getItem("sb:sw-ready")) location.reload();
-    else sessionStorage.setItem("sb:sw-ready", "1");
+    if (sessionStorage.getItem("sb:sw-ready")) {
+      // A deploy that lands while the Brain home screen is live must not cut
+      // it down with a mid-session reload: the new worker already claims the
+      // page's fetches, so the next navigation serves the fresh build.
+      const onBrain = !location.hash || location.hash === "#/home";
+      if (!onBrain) location.reload();
+    } else {
+      sessionStorage.setItem("sb:sw-ready", "1");
+    }
   });
 }
