@@ -76,6 +76,8 @@ registerHooks({
           if(op.type === "set") store.set(op.ref.id, JSON.parse(JSON.stringify(op.data)));
           else store.delete(op.ref.id);
         }
+        const ackGate=globalThis.__ackGate;
+        if(ackGate){ globalThis.__ackReached?.resolve(); await ackGate.promise; }
         return result;
       };
     ` };
@@ -118,10 +120,12 @@ async function startSyncTest(t, { autoSnapshot = true } = {}) {
   globalThis.__autoSnapshot = autoSnapshot;
   globalThis.__txGate = null;
   globalThis.__txReached = null;
+  globalThis.__ackGate = null;
+  globalThis.__ackReached = null;
   store.boot();
   let flush = null;
   t.mock.method(globalThis, "setTimeout", fn => { flush = fn; return 1; });
-  t.after(() => { sync.stopSync(); globalThis.__txGate?.resolve?.(); });
+  t.after(() => { sync.stopSync(); globalThis.__txGate?.resolve?.(); globalThis.__ackGate?.resolve?.(); });
   await sync.startSync({ uid: "fixture" });
   return { run: async () => { if (flush) await flush(); } };
 }
@@ -319,4 +323,322 @@ test("H03 active markers apply consistently in either node and marker callback o
   const r1s = core.nextRestorationMarker("book", r1, "2026-01-01T02:00:00.000Z");
   markerSnapshot([["book", r1s]]);
   assert.ok(store.get("book"));
+});
+
+function delayAck() {
+  const gate = Promise.withResolvers();
+  globalThis.__ackGate = gate;
+  globalThis.__ackReached = Promise.withResolvers();
+  return gate;
+}
+
+function releaseAck(gate) {
+  globalThis.__ackGate = null;
+  gate.resolve();
+}
+
+const conflictInfo = {
+  at: "2026-01-04T00:00:00.000Z",
+  intentAt: "2026-01-02T00:00:00.000Z",
+  boundRevision: "0:2026-01-01T00:00:00.000Z",
+  markerRevision: "2:2026-01-03T00:00:00.000Z",
+};
+
+async function interruptedImport(action, stopAfterWrites, { crashOnJournalRemove = false } = {}) {
+  const setItem = localStorage.setItem;
+  const removeItem = localStorage.removeItem;
+  let writes = 0;
+  let crashed = false;
+  localStorage.setItem = (key, value) => {
+    if (crashed) return;
+    if (writes >= stopAfterWrites) {
+      crashed = true;
+      throw new Error("power lost");
+    }
+    disk.set(key, value);
+    writes += 1;
+  };
+  localStorage.removeItem = (key) => {
+    if (crashed) return;
+    if (crashOnJournalRemove && key === prefix + "restore-ids") {
+      crashed = true;
+      throw new Error("power lost");
+    }
+    disk.delete(key);
+  };
+  try {
+    action();
+  } catch (error) {
+    if (!crashed && !/rollback incomplete/.test(error.message)) throw error;
+  } finally {
+    localStorage.setItem = setItem;
+    localStorage.removeItem = removeItem;
+  }
+  return writes;
+}
+
+const restoredDoc = (id, title) => ({
+  id, type: "book", title, content: "",
+  createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",
+  tags: [], links: [], meta: {},
+});
+
+async function seedPriorState() {
+  disk.clear();
+  disk.set(prefix + "seeded", "1");
+  const first = core.nextDeletionMarker("x", null, "2026-01-01T00:00:00.000Z");
+  const second = core.nextDeletionMarker("y", null, "2026-01-01T00:00:00.000Z");
+  const yRestored = core.nextRestorationMarker("y", second, "2026-01-02T00:00:00.000Z");
+  const yDeleted = core.nextDeletionMarker("y", yRestored, "2026-01-03T00:00:00.000Z");
+  disk.set(prefix + "nodes", JSON.stringify([restoredDoc("x", "X"), restoredDoc("y", "Y")]));
+  disk.set(prefix + "restorations", JSON.stringify({ x: "2026-01-02T00:00:00.000Z" }));
+  disk.set(prefix + "restoration-revisions", JSON.stringify({ x: core.activeDeletionRevision(first) }));
+  disk.set(prefix + "restoration-conflicts", JSON.stringify({ y: conflictInfo }));
+  const s = await reloadStore();
+  s.applyDeletionMarkers([first, yDeleted]);
+  return { store: s, first, yDeleted };
+}
+
+test("H03 stale write acknowledgment cannot override a newer authoritative deletion revision", async t => {
+  const { run } = await startSyncTest(t);
+  store.save(item("book"));
+  await run();
+  const backup = JSON.parse(JSON.stringify(store.exportData()));
+
+  const r1 = core.nextDeletionMarker("book", null, "2026-01-01T00:00:00.000Z");
+  globalThis.__markers.set("book", r1);
+  globalThis.__serverNodes.delete("book");
+  markerSnapshot([["book", r1]]);
+  notifyChange("removed", "book");
+  assert.equal(store.get("book"), null);
+
+  store.importData({ nodes: backup.nodes }, { mode: "merge" });
+  assert.equal(store.isRestoring("book"), true);
+
+  const gate = delayAck();
+  const pending = run();
+  await globalThis.__ackReached.promise;
+
+  const r1s = core.nextRestorationMarker("book", r1, "2026-01-02T00:00:00.000Z");
+  const r2 = core.nextDeletionMarker("book", r1s, "2026-01-03T00:00:00.000Z");
+  globalThis.__markers.set("book", r2);
+  globalThis.__serverNodes.delete("book");
+  markerSnapshot([["book", r2]]);
+  releaseAck(gate);
+  await pending;
+
+  const known = store.knownMarker("book");
+  assert.equal(known.state, "deleted");
+  assert.deepEqual(known.revisions.map(r => r.action), ["deleted", "restored", "deleted"]);
+  assert.equal(store.isRestoring("book"), false);
+  assert.ok(store.restorationConflict("book"));
+  assert.equal(store.restorationConflict("book").markerRevision, core.activeDeletionRevision(r2));
+  assert.ok(store.get("book"));
+});
+
+test("H03 stale write acknowledgment cannot clear a newer restoration intent", async t => {
+  const { run } = await startSyncTest(t);
+  store.save(item("book"));
+  await run();
+  const backup = JSON.parse(JSON.stringify(store.exportData()));
+
+  const r1 = core.nextDeletionMarker("book", null, "2026-01-01T00:00:00.000Z");
+  globalThis.__markers.set("book", r1);
+  globalThis.__serverNodes.delete("book");
+  markerSnapshot([["book", r1]]);
+  notifyChange("removed", "book");
+  store.importData({ nodes: backup.nodes }, { mode: "merge" });
+  assert.equal(store.isRestoring("book"), true);
+
+  const gate = delayAck();
+  const pending = run();
+  await globalThis.__ackReached.promise;
+
+  const r1s = core.nextRestorationMarker("book", r1, "2026-01-02T00:00:00.000Z");
+  const r2 = core.nextDeletionMarker("book", r1s, "2026-01-03T00:00:00.000Z");
+  globalThis.__markers.set("book", r2);
+  globalThis.__serverNodes.delete("book");
+  markerSnapshot([["book", r2]]);
+  assert.ok(store.restorationConflict("book"));
+
+  store.importData({ nodes: [store.get("book")] }, { mode: "merge" });
+  assert.equal(store.restorationConflict("book"), null);
+  assert.equal(store.isRestoring("book"), true);
+  const newerIntent = store.restorationIntentRecord("book");
+  const newerRevision = store.restorationRevision("book");
+
+  releaseAck(gate);
+  await pending;
+
+  assert.deepEqual(store.restorationIntentRecord("book"), newerIntent);
+  assert.equal(store.restorationRevision("book"), newerRevision);
+  assert.equal(store.isRestoring("book"), true);
+  assert.equal(store.restorationConflict("book"), null);
+  assert.ok(store.get("book"));
+});
+
+test("H03 stale delete acknowledgment cannot override a newer restoration revision", async t => {
+  const { run } = await startSyncTest(t);
+  store.save(item("book"));
+  await run();
+
+  store.remove("book");
+  const gate = delayAck();
+  const pending = run();
+  await globalThis.__ackReached.promise;
+
+  const r1 = globalThis.__markers.get("book");
+  assert.equal(r1.state, "deleted");
+  const r1s = core.nextRestorationMarker("book", r1, "2026-01-02T00:00:00.000Z");
+  globalThis.__markers.set("book", r1s);
+  markerSnapshot([["book", r1s]]);
+  releaseAck(gate);
+  await pending;
+
+  const known = store.knownMarker("book");
+  assert.equal(known.state, "superseded");
+  assert.deepEqual(known.revisions.map(r => r.action), ["deleted", "restored"]);
+  assert.equal(store.isPendingDelete("book"), false);
+});
+
+test("H02 unrelated merge import preserves an older conflict and grants no restoration", async t => {
+  const { run } = await startSyncTest(t);
+  store.save(item("book"));
+  await run();
+  const backup = JSON.parse(JSON.stringify(store.exportData()));
+
+  const r1 = core.nextDeletionMarker("book", null, "2026-01-01T00:00:00.000Z");
+  globalThis.__markers.set("book", r1);
+  globalThis.__serverNodes.delete("book");
+  markerSnapshot([["book", r1]]);
+  store.importData({ nodes: backup.nodes }, { mode: "merge" });
+  assert.equal(store.isRestoring("book"), true);
+
+  const r1s = core.nextRestorationMarker("book", r1, "2026-01-02T00:00:00.000Z");
+  const r2 = core.nextDeletionMarker("book", r1s, "2026-01-03T00:00:00.000Z");
+  globalThis.__markers.set("book", r2);
+  globalThis.__serverNodes.delete("book");
+  markerSnapshot([["book", r2]]);
+  const conflict = store.restorationConflict("book");
+  assert.ok(conflict);
+  assert.equal(store.isRestoring("book"), false);
+
+  store.importData({ nodes: [item("other")] }, { mode: "merge" });
+  assert.ok(store.get("other"));
+  assert.ok(store.get("book"));
+  assert.deepEqual(store.restorationConflict("book"), conflict);
+  assert.equal(store.isRestoring("book"), false);
+  assert.equal(store.restorationIntent("book"), null);
+  assert.equal(store.restorationRevision("book"), null);
+});
+
+test("H03 session start resets reconciled markers from a previous session", async t => {
+  const { run } = await startSyncTest(t);
+  store.save(item("book"));
+  await run();
+  store.remove("book");
+  await run();
+  assert.ok(store.knownMarker("book"));
+
+  sync.stopSync();
+  globalThis.__serverNodes = new Map();
+  globalThis.__markers = new Map();
+  await sync.startSync({ uid: "fixture" });
+
+  assert.equal(store.knownMarker("book"), null);
+  assert.equal(store.isPendingDelete("book"), false);
+});
+
+test("C02 interrupted replacement preserves prior restoration intent, bound revision and conflict state", async t => {
+  const { store: s, first } = await seedPriorState();
+  await interruptedImport(
+    () => s.importData({ nodes: [item("z")] }, { mode: "replace" }),
+    2,
+  );
+  const fresh = await reloadStore();
+  assert.equal(disk.has(prefix + "restore-ids"), false);
+  assert.ok(fresh.get("x"));
+  assert.equal(fresh.isPendingDelete("x"), false);
+  assert.equal(fresh.restorationIntent("x"), "2026-01-02T00:00:00.000Z");
+  assert.equal(fresh.restorationRevision("x"), core.activeDeletionRevision(first));
+  assert.deepEqual(fresh.restorationConflict("y"), conflictInfo);
+  assert.equal(fresh.isPendingDelete("y"), false);
+});
+
+test("C02 interruption at every persistence boundary converges on load", async t => {
+  for (let boundary = 0; boundary <= 7; boundary += 1) {
+    await t.test("boundary " + boundary, async () => {
+      const { store: s, first } = await seedPriorState();
+      const initialNodes = JSON.parse(disk.get(prefix + "nodes"));
+      s.applyDeletionMarkers([first]);
+      await interruptedImport(
+        () => s.importData({ nodes: [item("z")] }, { mode: "replace" }),
+        boundary,
+        { crashOnJournalRemove: boundary === 7 },
+      );
+      const fresh = await reloadStore();
+      assert.equal(disk.has(prefix + "restore-ids"), false);
+      if (boundary < 7) {
+        assert.deepEqual(
+          fresh.exportData().nodes.map(node => node.id).sort(),
+          initialNodes.map(node => node.id).sort(),
+        );
+        assert.ok(fresh.get("x"));
+        assert.equal(fresh.isPendingDelete("x"), false);
+        assert.equal(fresh.restorationIntent("x"), "2026-01-02T00:00:00.000Z");
+        assert.equal(fresh.restorationRevision("x"), core.activeDeletionRevision(first));
+        assert.deepEqual(fresh.restorationConflict("y"), conflictInfo);
+        assert.equal(fresh.isPendingDelete("y"), false);
+      } else {
+        assert.deepEqual(fresh.exportData().nodes.map(node => node.id), ["z"]);
+        assert.equal(fresh.get("x"), null);
+        assert.equal(fresh.get("y"), null);
+        assert.equal(fresh.isPendingDelete("x"), true);
+        assert.equal(fresh.isPendingDelete("y"), true);
+        assert.equal(fresh.isRestoring("x"), false);
+        assert.equal(fresh.restorationRevision("x"), null);
+        assert.equal(fresh.restorationConflict("y"), null);
+      }
+    });
+  }
+});
+
+test("C02 repeated recovery after a failed recovery write is idempotent", async t => {
+  const { store: s, first } = await seedPriorState();
+  await interruptedImport(
+    () => s.importData({ nodes: [item("z")] }, { mode: "replace" }),
+    6,
+  );
+  assert.ok(disk.has(prefix + "restore-ids"));
+
+  const setItem = localStorage.setItem;
+  let failed = false;
+  localStorage.setItem = (key, value) => {
+    if (!failed && key === prefix + "restoration-conflicts") {
+      failed = true;
+      throw new Error("quota");
+    }
+    disk.set(key, value);
+  };
+  try {
+    await reloadStore();
+  } finally {
+    localStorage.setItem = setItem;
+  }
+  assert.ok(disk.has(prefix + "restore-ids"));
+  assert.equal(JSON.parse(disk.get(prefix + "restoration-conflicts") || "{}").y, undefined);
+
+  const firstRecovery = await reloadStore();
+  assert.equal(disk.has(prefix + "restore-ids"), false);
+  const recovered = await reloadStore();
+  assert.equal(disk.has(prefix + "restore-ids"), false);
+  for (const fresh of [firstRecovery, recovered]) {
+    assert.ok(fresh.get("x"));
+    assert.equal(fresh.restorationIntent("x"), "2026-01-02T00:00:00.000Z");
+    assert.equal(fresh.restorationRevision("x"), core.activeDeletionRevision(first));
+    assert.deepEqual(fresh.restorationConflict("y"), conflictInfo);
+    assert.equal(fresh.isPendingDelete("x"), false);
+    assert.equal(fresh.isPendingDelete("y"), false);
+  }
+  assert.deepEqual(firstRecovery.restorationConflict("y"), recovered.restorationConflict("y"));
 });

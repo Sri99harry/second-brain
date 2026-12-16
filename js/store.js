@@ -4,6 +4,7 @@ import { seedNodes } from "./seed.js";
 import { titleKey, relaxedKey } from "./util.js";
 import {
   activeDeletionRevision,
+  compareMarkers,
   isMarkerActive,
   mergeNodes,
   restorationAuthorized,
@@ -147,35 +148,55 @@ function persistConflicts(queue = conflicts) {
 // callback order (H03); locally transacted markers let a newer remote
 // recreation through as before (V02).
 const authoritativeActive = new Set();
+const markerSource = new Map();
 
 // Active deletion markers are authoritative over stale live copies. An
 // intentional restoration keeps its local node so the transactional upload can
 // supersede the marker; every other local copy is removed without queuing a
 // fresh delete (the cloud record is already gone).
-export function applyDeletionMarkers(list, { authoritative = true } = {}) {
-  const markers = new Map();
+// One revision-aware reconciliation point for authoritative snapshots and
+// transaction acknowledgements: incoming markers never replace a newer known
+// revision; equal revisions keep provenance; local acknowledgements a snapshot
+// has not caught up with survive a preserveLocal snapshot.
+export function applyDeletionMarkers(list, { authoritative = true, preserveLocal = false } = {}) {
+  const incoming = new Map();
   for (const marker of Array.isArray(list) ? list : []) {
     const id = String(marker?.id ?? "");
-    if (id) markers.set(id, marker);
+    if (id) incoming.set(id, marker);
   }
-  deletionMarkers = markers;
+  const accepted = new Set();
+  const stale = new Set();
+  if (authoritative) {
+    for (const id of [...deletionMarkers.keys()]) {
+      if (incoming.has(id)) continue;
+      if (preserveLocal && markerSource.get(id) !== "authoritative") continue;
+      deletionMarkers.delete(id);
+      markerSource.delete(id);
+    }
+  }
+  for (const [id, marker] of incoming) {
+    const current = deletionMarkers.get(id) ?? null;
+    const order = compareMarkers(marker, current);
+    if (current && order < 0) {
+      stale.add(id);
+      continue;
+    }
+    deletionMarkers.set(id, marker);
+    if (!current || order > 0) markerSource.set(id, authoritative ? "authoritative" : "local");
+    else if (order === 0 && authoritative) markerSource.set(id, "authoritative");
+    accepted.add(id);
+  }
   const active = new Set();
+  authoritativeActive.clear();
+  for (const [id, marker] of deletionMarkers) {
+    if (!isMarkerActive(marker)) continue;
+    active.add(id);
+    if (markerSource.get(id) === "authoritative") authoritativeActive.add(id);
+  }
   let conflictChanged = false;
   let restorationChanged = false;
   let revisionChanged = false;
-  for (const [id, marker] of markers) {
-    if (!isMarkerActive(marker)) continue;
-    active.add(id);
-  }
-  if (authoritative) {
-    authoritativeActive.clear();
-    for (const id of active) authoritativeActive.add(id);
-  } else {
-    for (const id of [...authoritativeActive]) {
-      if (!active.has(id)) authoritativeActive.delete(id);
-    }
-  }
-  for (const [id, marker] of markers) {
+  for (const [id, marker] of deletionMarkers) {
     if (!isMarkerActive(marker)) continue;
     if (!restorations.has(id)) continue;
     const intent = {
@@ -220,7 +241,13 @@ export function applyDeletionMarkers(list, { authoritative = true } = {}) {
     if (tombstones.delete(id)) queueChanged = true;
   }
   if (queueChanged) persistTombstones();
-  return changed;
+  return {
+    changed: changed || queueChanged || conflictChanged || restorationChanged || revisionChanged,
+    markers: new Map(deletionMarkers),
+    active,
+    accepted,
+    stale,
+  };
 }
 
 export function knownMarker(id) {
@@ -288,6 +315,15 @@ function pruneSnapshots() {
 
 function isQuotaError(error) {
   return error?.name === "QuotaExceededError" || /quota|exceeded/i.test(error?.message ?? "");
+}
+
+function digestText(text) {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return `${text.length}:${(hash >>> 0).toString(16)}`;
 }
 
 // Writes the whole list, and says whether the browser accepted it. A full
@@ -405,7 +441,9 @@ function reindexAll(records = nodes) {
 // On interruption, the persisted library decides which queue changes committed.
 // The journal records direction: restored ids are explicit restorations; ids
 // removed by a replacement import never gain restoration intent just because
-// the old node is still present when the journal is replayed.
+// the old node is still present when the journal is replayed. Version 3 also
+// records prior restoration, revision and conflict state plus a digest of the
+// node payload; when the node write did not commit, that metadata is put back.
 function recoverRestore(stored) {
   const journal = readJSON(RESTORE_IDS_KEY, null);
   if (!journal || !Array.isArray(stored)) return;
@@ -417,9 +455,13 @@ function recoverRestore(stored) {
   const removedIds = structured
     ? (Array.isArray(journal.removed) ? journal.removed.filter(id => typeof id === "string") : [])
     : [];
+  const hasDigest = structured && typeof journal.nodes === "string";
+  const rawNodes = hasDigest ? localStorage.getItem(NODES_KEY) : null;
+  const nodesCommitted = hasDigest ? rawNodes !== null && digestText(rawNodes) === journal.nodes : null;
   let tombChanged = false;
   let restoredChanged = false;
   let revisionChanged = false;
+  let conflictChanged = false;
   const reconcile = (id, intentional) => {
     if (live.has(id)) {
       if (tombstones.delete(id)) tombChanged = true;
@@ -439,10 +481,34 @@ function recoverRestore(stored) {
   // Legacy array journals did not record direction; reconcile membership only.
   for (const id of restoredIds) reconcile(id, structured);
   for (const id of removedIds) reconcile(id, false);
+  if (nodesCommitted === false && journal.prior && typeof journal.prior === "object") {
+    for (const [id, entry] of Object.entries(journal.prior)) {
+      if (!entry || typeof entry !== "object") continue;
+      const restoration = live.has(id) && typeof entry.restoration === "string" ? entry.restoration : null;
+      const revision = restoration && typeof entry.revision === "string" ? entry.revision : null;
+      const conflict = live.has(id) && entry.conflict && typeof entry.conflict === "object" ? entry.conflict : null;
+      if ((restorations.get(id) ?? null) !== restoration) {
+        if (restoration === null) restorations.delete(id);
+        else restorations.set(id, restoration);
+        restoredChanged = true;
+      }
+      if ((restorationRevisions.get(id) ?? null) !== revision) {
+        if (revision === null) restorationRevisions.delete(id);
+        else restorationRevisions.set(id, revision);
+        revisionChanged = true;
+      }
+      if (JSON.stringify(conflicts.get(id) ?? null) !== JSON.stringify(conflict)) {
+        if (conflict === null) conflicts.delete(id);
+        else conflicts.set(id, conflict);
+        conflictChanged = true;
+      }
+    }
+  }
   const tombOk = tombChanged ? persistTombstones() : true;
   const restoreOk = restoredChanged ? persistRestorations() : true;
   const revisionOk = revisionChanged ? persistRestorationRevisions() : true;
-  if (tombOk && restoreOk && revisionOk) localStorage.removeItem(RESTORE_IDS_KEY);
+  const conflictOk = conflictChanged ? persistConflicts() : true;
+  if (tombOk && restoreOk && revisionOk && conflictOk) localStorage.removeItem(RESTORE_IDS_KEY);
 }
 
 export function boot() {
@@ -739,8 +805,10 @@ export function importData(payload, { mode = "replace" } = {}) {
   // restoration. New ids from an import are recorded too, and sync clears the
   // intent once no cloud marker is active for them.
   const restoredSet = new Set(restoredIds);
+  const importedSet = new Set(clean.map(node => node.id));
   for (const id of live) {
-    const explicit = restoredSet.has(id) || !existingIds.has(id) || conflicts.has(id);
+    const explicit = importedSet.has(id)
+      && (restoredSet.has(id) || !existingIds.has(id) || conflicts.has(id));
     if (!explicit) continue;
     nextConflicts.delete(id);
     if (nextRestorations.has(id)) continue;
@@ -757,7 +825,25 @@ export function importData(payload, { mode = "replace" } = {}) {
     || [...nextConflicts].some(([id, info]) => JSON.stringify(conflicts.get(id)) !== JSON.stringify(info));
   const includeSettings = payload?.settings && typeof payload.settings === "object";
   const nextSettings = includeSettings ? { ...settings, ...payload.settings } : settings;
-  const hasJournal = restoredIds.length > 0 || removedIds.length > 0;
+  const changedMeta = new Set();
+  const noteChanges = (current, next, same = (a, b) => (a ?? null) === (b ?? null)) => {
+    for (const id of new Set([...current.keys(), ...next.keys()])) {
+      if (!same(current.get(id), next.get(id))) changedMeta.add(id);
+    }
+  };
+  noteChanges(restorations, nextRestorations);
+  noteChanges(restorationRevisions, nextRevisions);
+  noteChanges(conflicts, nextConflicts, (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null));
+  const priorMeta = {};
+  for (const id of changedMeta) {
+    priorMeta[id] = {
+      restoration: restorations.get(id) ?? null,
+      revision: restorationRevisions.get(id) ?? null,
+      conflict: conflicts.get(id) ?? null,
+    };
+  }
+  const hasJournal = restoredIds.length > 0 || removedIds.length > 0 || changedMeta.size > 0;
+  const targetNodes = JSON.stringify(nextNodes);
 
   // Write nodes last. Never prune backups to make room for an import.
   const undo = [];
@@ -768,9 +854,15 @@ export function importData(payload, { mode = "replace" } = {}) {
   };
   try {
     if (hasJournal) {
-      // Direction-aware journal: replacement removals are never replayed as
-      // intentional restorations.
-      stage(RESTORE_IDS_KEY, JSON.stringify({ version: 2, restored: restoredIds, removed: removedIds }));
+      // Direction-aware journal with prior restoration, revision and conflict
+      // state so an interruption before the node write rolls metadata back.
+      stage(RESTORE_IDS_KEY, JSON.stringify({
+        version: 3,
+        restored: restoredIds,
+        removed: removedIds,
+        nodes: digestText(targetNodes),
+        prior: priorMeta,
+      }));
     }
     stage(SEEDED_KEY, "1");
     if (includeSettings) stage(SETTINGS_KEY, JSON.stringify(nextSettings));
@@ -784,7 +876,7 @@ export function importData(payload, { mode = "replace" } = {}) {
     if (conflictsChanged) {
       stage(CONFLICTS_KEY, nextConflicts.size ? JSON.stringify(Object.fromEntries(nextConflicts)) : "{}");
     }
-    localStorage.setItem(NODES_KEY, JSON.stringify(nextNodes));
+    localStorage.setItem(NODES_KEY, targetNodes);
   } catch {
     storageState = "error";
     let incomplete = false;

@@ -243,6 +243,39 @@ export function activeDeletionRevision(marker) {
   return marker.deletedAt ? `legacy:${String(marker.deletedAt)}` : null;
 }
 
+function markerHistory(marker) {
+  if (!marker || typeof marker !== "object") return [];
+  if (Array.isArray(marker.revisions)) return marker.revisions;
+  const history = [];
+  if (marker.deletedAt) history.push({ action: "deleted", at: String(marker.deletedAt) });
+  if (marker.state === "superseded" || marker.supersededAt) {
+    history.push({ action: "restored", at: String(marker.supersededAt ?? marker.updatedAt ?? marker.deletedAt ?? "") });
+  }
+  return history;
+}
+
+// Markers are append-only histories, so a longer history is newer. Equal
+// lengths are ordered by the last revision's timestamp, then action, then the
+// serialized marker so ties resolve identically on every device.
+export function compareMarkers(a, b) {
+  if (!a) return b ? -1 : 0;
+  if (!b) return 1;
+  const left = markerHistory(a);
+  const right = markerHistory(b);
+  if (left.length !== right.length) return left.length > right.length ? 1 : -1;
+  const lastLeft = left[left.length - 1] ?? {};
+  const lastRight = right[right.length - 1] ?? {};
+  const atLeft = String(lastLeft.at ?? "");
+  const atRight = String(lastRight.at ?? "");
+  if (atLeft !== atRight) return atLeft > atRight ? 1 : -1;
+  const actionLeft = String(lastLeft.action ?? "");
+  const actionRight = String(lastRight.action ?? "");
+  if (actionLeft !== actionRight) return actionLeft > actionRight ? 1 : -1;
+  const textLeft = JSON.stringify(a);
+  const textRight = JSON.stringify(b);
+  return textLeft === textRight ? 0 : textLeft > textRight ? 1 : -1;
+}
+
 export function activeDeletionAt(marker) {
   if (!isMarkerActive(marker)) return null;
   const revisions = Array.isArray(marker.revisions) ? marker.revisions : [];

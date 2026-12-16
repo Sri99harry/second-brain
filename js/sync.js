@@ -19,6 +19,7 @@ import {
   dropTombstone,
   get,
   isPendingDelete,
+  knownMarker,
   markRestorationConflict,
   nodeMap,
   pendingDeletes,
@@ -108,6 +109,29 @@ function activeMarkerIds() {
   return active;
 }
 
+function reconcileMarkers(list, options) {
+  const result = applyDeletionMarkers(list, options);
+  deletionMarkers = new Map(result.markers);
+  return result;
+}
+
+function reconcileAckMarker(id, marker) {
+  if (!marker) {
+    return { stale: isMarkerActive(deletionMarkers.get(id)), marker: deletionMarkers.get(id) ?? null };
+  }
+  const result = reconcileMarkers([marker], { authoritative: false });
+  return { stale: result.stale.has(id), marker: deletionMarkers.get(id) ?? null };
+}
+
+function sameIntent(a, b) {
+  if (!a || !b) return !a && !b;
+  return a.at === b.at && (a.revision ?? null) === (b.revision ?? null);
+}
+
+function markerForConflict(decision, marker) {
+  return decision.stale ? (decision.marker ?? marker) : marker;
+}
+
 function hasLocalWork() {
   if (pendingDeletes().length > 0) return true;
   return planLocalWrites(all(), remoteState, {
@@ -152,6 +176,7 @@ export async function startSync(user) {
   if (!configured || !db || !user) return;
   if (uid === user.uid && unsubscribeRemote) return;
   stopSync();
+  reconcileMarkers([], { authoritative: true });
 
   uid = user.uid;
   email = String(user.email ?? "");
@@ -334,8 +359,7 @@ function onDeletionSnapshot(snapshot) {
       }
       list = [...map.values()];
     }
-    deletionMarkers = new Map(list.map((marker) => [String(marker.id), marker]));
-    applyDeletionMarkers(list);
+    reconcileMarkers(list, { authoritative: true, preserveLocal: true });
     // A live node document may have arrived while this marker was still active.
     // Once the marker is gone or superseded, re-apply the held server copy so
     // the final state does not depend on listener callback order.
@@ -460,33 +484,32 @@ async function flush() {
       }
       if (activeFlush !== token) return;
       remoteState.delete(id);
-      if (marker) deletionMarkers.set(id, marker);
-      applyDeletionMarkers([...deletionMarkers.values()], { authoritative: false });
+      reconcileAckMarker(id, marker);
       if (isPendingDelete(id)) dropTombstone(id);
     }
     for (const node of writes) {
       if (get(node.id) !== node) continue;
-      const result = await safeWriteNode(owner, node, restorationIntentRecord(node.id));
+      const intent = restorationIntentRecord(node.id);
+      const result = await safeWriteNode(owner, node, intent);
       if (activeFlush !== token) return;
       if (result?.blocked) {
-        if (result.marker) deletionMarkers.set(node.id, result.marker);
+        const decision = reconcileAckMarker(node.id, result.marker);
         remoteState.delete(node.id);
-        if (result.conflict) markRestorationConflict(node.id, result.marker);
-        applyDeletionMarkers([...deletionMarkers.values()], { authoritative: false });
+        if (result.conflict && sameIntent(restorationIntentRecord(node.id), intent)) {
+          markRestorationConflict(node.id, markerForConflict(decision, result.marker));
+        }
         if (isPendingDelete(node.id)) dropTombstone(node.id);
         continue;
       }
       awaitingRemoval.delete(node.id);
+      const decision = reconcileAckMarker(node.id, result?.marker);
+      if (decision.stale) continue;
       const committed = result?.node ? { ...result.node, id: node.id } : { ...node, id: node.id };
       remoteState.set(node.id, asRemoteState(committed));
-      if (result?.marker) {
-        deletionMarkers.set(node.id, result.marker);
-        applyDeletionMarkers([...deletionMarkers.values()], { authoritative: false });
-      }
       // Reconcile the committed merge locally without discarding edits made
       // while this transaction was pending; applyRemote keeps newer field stamps.
       applyRemote([committed]);
-      clearRestoration(node.id);
+      if (sameIntent(restorationIntentRecord(node.id), intent)) clearRestoration(node.id);
     }
   } catch (error) {
     if (activeFlush !== token) return;
@@ -519,10 +542,9 @@ async function firstMerge(owner) {
     ...(entry.data() || {}),
     id: entry.id,
   }));
-  deletionMarkers = new Map(markers.map((marker) => [String(marker.id), marker]));
   applying = true;
   try {
-    applyDeletionMarkers(markers);
+    reconcileMarkers(markers, { authoritative: true });
   } finally {
     applying = false;
   }
@@ -538,32 +560,34 @@ async function firstMerge(owner) {
   remoteState = new Map(remoteDocsAll.map((doc) => [doc.id, asRemoteState(doc)]));
   for (const node of upserts) {
     if (!get(node.id)) continue;
-    const result = await safeWriteNode(owner, node, restorationIntentRecord(node.id));
+    const intent = restorationIntentRecord(node.id);
+    const result = await safeWriteNode(owner, node, intent);
     if (result?.blocked) {
-      if (result.marker) deletionMarkers.set(node.id, result.marker);
-      remoteState.delete(node.id);
-      if (result.conflict) markRestorationConflict(node.id, result.marker);
       applying = true;
       try {
-        applyDeletionMarkers([...deletionMarkers.values()], { authoritative: false });
+        const decision = reconcileAckMarker(node.id, result.marker);
+        remoteState.delete(node.id);
+        if (result.conflict && sameIntent(restorationIntentRecord(node.id), intent)) {
+          markRestorationConflict(node.id, markerForConflict(decision, result.marker));
+        }
       } finally {
         applying = false;
       }
       continue;
     }
-    const committed = result?.node ? { ...result.node, id: node.id } : { ...node, id: node.id };
-    remoteState.set(node.id, asRemoteState(committed));
-    if (result?.marker) {
-      deletionMarkers.set(node.id, result.marker);
-    }
+    let decision = { stale: false };
     applying = true;
     try {
-      if (result?.marker) applyDeletionMarkers([...deletionMarkers.values()], { authoritative: false });
-      applyRemote([committed]);
+      decision = reconcileAckMarker(node.id, result?.marker);
+      if (!decision.stale) {
+        const committed = result?.node ? { ...result.node, id: node.id } : { ...node, id: node.id };
+        remoteState.set(node.id, asRemoteState(committed));
+        applyRemote([committed]);
+      }
     } finally {
       applying = false;
     }
-    clearRestoration(node.id);
+    if (!decision.stale && sameIntent(restorationIntentRecord(node.id), intent)) clearRestoration(node.id);
   }
 
   if (incoming.length) {
