@@ -1755,3 +1755,236 @@ test("B02 equal-millisecond retry after failed retirement keeps the newer conten
   assert.equal(sync.syncStatus(), "synced");
   assert.equal(globalThis.__markers.get("book"), undefined);
 });
+
+test("B03 failed restoration persistence refuses a save over a pending deletion", async t => {
+  const { run } = await startSyncTest(t);
+  store.save({ id: "book", type: "book", title: "Old Book", content: "old" });
+  await run();
+  store.remove("book");
+  const op = store.deletionOperation("book");
+  assert.ok(op?.opId);
+
+  globalThis.__ackGate = Promise.withResolvers();
+  globalThis.__ackReached = Promise.withResolvers();
+  const flushPromise = run();
+  await globalThis.__ackReached.promise;
+  assert.equal(globalThis.__markers.get("book")?.state, "deleted");
+
+  const original = localStorage.setItem;
+  const mock = t.mock.method(localStorage, "setItem", (key, value) => {
+    if (key === prefix + "restorations") throw new Error("quota");
+    return original(key, value);
+  });
+  const refused = store.save({ id: "book", type: "book", title: "New Book", content: "new" });
+  assert.equal(refused, null, "save must fail when durable restoration intent cannot be written");
+  assert.equal(store.storageStatus(), "error");
+  assert.equal(store.get("book"), null);
+  assert.equal(store.isPendingDelete("book"), true);
+  assert.equal(store.deletionOperation("book")?.opId, op.opId);
+  assert.equal(JSON.parse(disk.get(prefix + "deleted") || "[]").includes("book"), true);
+  assert.equal(JSON.parse(disk.get(prefix + "deletion-ops") || "{}").book?.opId, op.opId);
+  assert.equal(disk.has(prefix + "restorations"), false);
+  assert.equal(store.restorationIntent("book"), null);
+  mock.mock.restore();
+
+  globalThis.__ackGate.resolve();
+  globalThis.__ackGate = null;
+  await flushPromise;
+
+  assert.equal(store.get("book"), null);
+  sync.stopSync();
+  const reloaded = await reloadStore();
+  assert.equal(reloaded.get("book"), null);
+  assert.equal(reloaded.restorationIntent("book"), null);
+  await reloaded.boot();
+  await sync.startSync({ uid: "fixture" });
+  await run();
+  assert.equal(reloaded.get("book"), null, "refused save must not resurrect after reload and sync");
+  assert.equal(globalThis.__markers.get("book")?.state, "deleted");
+  assert.equal(globalThis.__serverNodes.has("book"), false);
+  assert.equal(reloaded.restorationIntent("book"), null);
+});
+
+test("B04 equal-stamp independent field edits use per-field revisions", () => {
+  const at = "2026-01-01T00:00:00.000Z";
+  const base = core.stampFields(null, {
+    id: "movie", type: "movie", title: "Movie", content: "", createdAt: at, updatedAt: at,
+    tags: [], links: [], rev: 1, meta: { status: "Done", rating: 4 },
+  }, at);
+  const ratingEdit = core.stampFields(base, {
+    ...base, rev: 2, meta: { ...base.meta, rating: 8 },
+  }, at);
+  const statusEdit = core.stampFields(base, {
+    ...base, rev: 3, meta: { ...base.meta, status: "Watching" },
+  }, at);
+  const ab = core.mergeNodes(ratingEdit, statusEdit);
+  const ba = core.mergeNodes(statusEdit, ratingEdit);
+  assert.equal(ab.meta.rating, 8);
+  assert.equal(ab.meta.status, "Watching");
+  assert.deepEqual(ab, ba);
+  assert.equal(ab.rev, 3);
+
+  const sameFieldNewer = core.stampFields(ratingEdit, {
+    ...ratingEdit, rev: 4, meta: { ...ratingEdit.meta, rating: 9 },
+  }, at);
+  const conflict = core.mergeNodes(ratingEdit, sameFieldNewer);
+  assert.equal(conflict.meta.rating, 9);
+  assert.deepEqual(core.mergeNodes(sameFieldNewer, ratingEdit), conflict);
+  assert.equal(conflict.meta.status, "Done");
+});
+
+function makeEditorView() {
+  const doc = { activeElement: null };
+  const view = {
+    ownerDocument: doc,
+    generation: 0,
+    elements: new Map(),
+    generic: new Map(),
+    html: "",
+    set innerHTML(value) {
+      this.html = value;
+      this.generation += 1;
+      this.elements.clear();
+      this.generic.clear();
+      const tagRe = /<(form|input|select|textarea|button|span|div|section|p|label|a)\b([^>]*)>/gi;
+      let match;
+      while ((match = tagRe.exec(value))) {
+        const tag = match[1].toLowerCase();
+        const attrs = match[2];
+        const id = /\bid="([^"]*)"/.exec(attrs)?.[1];
+        if (!id) continue;
+        this.elements.set(id, makeEl(tag, id, attrs));
+      }
+    },
+    get innerHTML() {
+      return this.html;
+    },
+    querySelector(selector) {
+      if (selector.startsWith("#") && !/[\s>]/.test(selector)) {
+        return this.elements.get(selector.slice(1)) ?? null;
+      }
+      if (!this.generic.has(selector)) this.generic.set(selector, makeEl("div", "", ""));
+      return this.generic.get(selector);
+    },
+    querySelectorAll() {
+      return [];
+    },
+  };
+  function makeEl(tag, id, attrs) {
+    const listeners = new Map();
+    const attributes = new Map();
+    const attrRe = /([a-zA-Z0-9_-]+)="([^"]*)"/g;
+    let m;
+    while ((m = attrRe.exec(attrs))) attributes.set(m[1], m[2]);
+    const el = {
+      tagName: tag.toUpperCase(),
+      id,
+      type: attributes.get("type") ?? "",
+      value: "",
+      checked: false,
+      hidden: attributes.has("hidden"),
+      disabled: false,
+      textContent: "",
+      dataset: {},
+      style: {},
+      options: [],
+      selectionStart: 0,
+      selectionEnd: 0,
+      listeners,
+      ownerDocument: doc,
+      __view: view,
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      dispatchEvent(event) {
+        for (const fn of listeners.get(event?.type ?? "") ?? []) fn(event);
+        return true;
+      },
+      setAttribute(name, value) {
+        attributes.set(name, String(value));
+      },
+      getAttribute(name) {
+        return attributes.get(name) ?? null;
+      },
+      removeAttribute(name) {
+        attributes.delete(name);
+      },
+      focus() {
+        doc.activeElement = el;
+      },
+      setSelectionRange(start, end) {
+        this.selectionStart = start;
+        this.selectionEnd = end;
+      },
+      contains(child) {
+        return Boolean(child && child.__view === view);
+      },
+      closest() {
+        return null;
+      },
+      querySelector(selector) {
+        return view.querySelector(selector);
+      },
+      querySelectorAll(selector) {
+        if (selector === "input, select, textarea") {
+          return [...view.elements.values()].filter((item) =>
+            ["INPUT", "SELECT", "TEXTAREA"].includes(item.tagName),
+          );
+        }
+        return [];
+      },
+      remove() {},
+    };
+    return el;
+  }
+  return view;
+}
+
+test("U01 failed save keeps the draft and error visible on the current editor", async t => {
+  await resetSyncHarness(t);
+  store.save({ id: "note1", type: "note", title: "Original", content: "old" });
+  const { renderNode } = await import("../js/views/node.js");
+  const view = makeEditorView();
+  const route = { param: "note1", query: new URLSearchParams("edit=1") };
+  const unsubscribe = store.subscribe(() => renderNode(view, route));
+  t.after(unsubscribe);
+  renderNode(view, route);
+
+  const title = view.querySelector("#ed-title");
+  const tags = view.querySelector("#ed-tags");
+  const content = view.querySelector("#ed-content");
+  const type = view.querySelector("#ed-type");
+  assert.ok(title && tags && content && type);
+  title.value = "Changed Draft";
+  tags.value = "alpha, beta";
+  content.value = "unsaved body";
+  type.value = "note";
+  title.focus();
+  title.setSelectionRange(2, 5);
+  assert.equal(view.ownerDocument.activeElement, title);
+
+  const original = localStorage.setItem;
+  const mock = t.mock.method(localStorage, "setItem", (key, value) => {
+    if (key === prefix + "nodes") throw new Error("quota");
+    return original(key, value);
+  });
+  const form = view.querySelector("#node-editor");
+  form.listeners.get("submit")[0]({ preventDefault() {} });
+  mock.mock.restore();
+
+  assert.equal(view.querySelector("#title-error").hidden, false, "error must be visible on the current editor");
+  assert.match(view.querySelector("#title-error").textContent, /Couldn't save/);
+  assert.equal(view.querySelector("#ed-title").value, "Changed Draft");
+  assert.equal(view.querySelector("#ed-tags").value, "alpha, beta");
+  assert.equal(view.querySelector("#ed-content").value, "unsaved body");
+  assert.equal(view.ownerDocument.activeElement?.id, "ed-title");
+  assert.equal(view.ownerDocument.activeElement.selectionStart, 2);
+  assert.equal(view.ownerDocument.activeElement.selectionEnd, 5);
+
+  renderNode(view, route);
+  assert.equal(view.querySelector("#title-error").hidden, false, "error must survive a later re-render");
+  assert.match(view.querySelector("#title-error").textContent, /Couldn't save/);
+  assert.equal(view.querySelector("#ed-title").value, "Changed Draft");
+  assert.equal(view.querySelector("#ed-content").value, "unsaved body");
+});

@@ -5,7 +5,7 @@
 // included) so independent edits to one record are both kept; documents without
 // `fm` keep the original doc-level last-writer-wins rule.
 
-const SYSTEM_FIELDS = new Set(["id", "updatedAt", "deleted", "fm", "rev"]);
+const SYSTEM_FIELDS = new Set(["id", "updatedAt", "deleted", "fm", "fr", "rev"]);
 
 function time(value) {
   const ms = new Date(value ?? 0).getTime();
@@ -37,6 +37,29 @@ function stampsOf(node) {
     if (ms > 0) stamps.set(path, typeof value === "string" ? value : new Date(ms).toISOString());
   }
   return stamps;
+}
+
+function hasFieldRevisions(node) {
+  return Boolean(node && node.fr && typeof node.fr === "object" && !Array.isArray(node.fr)
+    && Object.keys(node.fr).length > 0);
+}
+
+function revisionsOf(node) {
+  const revisions = new Map();
+  if (!hasFieldRevisions(node)) return revisions;
+  for (const [path, value] of Object.entries(node.fr)) {
+    const rev = Number(value);
+    if (Number.isFinite(rev) && rev > 0) revisions.set(path, rev);
+  }
+  return revisions;
+}
+
+// A record without per-field revisions falls back to its whole-record rev,
+// which is all a legacy write carries.
+function fieldRevision(node, revisions, hasRevisions, path) {
+  if (hasRevisions) return revisions.get(path) ?? 0;
+  const rev = Number(node?.rev ?? 0);
+  return Number.isFinite(rev) && rev > 0 ? rev : 0;
 }
 
 // Every mergeable field as a flat path. `meta` is split into `meta.<key>` so
@@ -71,7 +94,7 @@ function latestStamp(stamps) {
   return latest;
 }
 
-function materialise(template, fields, stamps) {
+function materialise(template, fields, stamps, revisions) {
   const out = {};
   if (template?.id !== undefined) out.id = template.id;
   const meta = {};
@@ -87,7 +110,14 @@ function materialise(template, fields, stamps) {
   }
   if (hasMeta) out.meta = meta;
   if (template && template.deleted !== undefined) out.deleted = template.deleted;
-  out.fm = Object.fromEntries([...stamps.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+  const sortPaths = ([a], [b]) => (a < b ? -1 : a > b ? 1 : 0);
+  out.fm = Object.fromEntries([...stamps.entries()].sort(sortPaths));
+  if (revisions && revisions.size) {
+    const entries = [...revisions.entries()]
+      .filter(([, value]) => Number.isFinite(value) && value > 0)
+      .sort(sortPaths);
+    if (entries.length) out.fr = Object.fromEntries(entries);
+  }
   out.updatedAt = latestStamp(out.fm) ?? template?.updatedAt ?? "";
   return out;
 }
@@ -117,27 +147,40 @@ export function stampFields(previous, next, at) {
   }
 
   const stamps = new Map();
+  const prevRevisions = revisionsOf(previous);
+  const prevHasRevisions = hasFieldRevisions(previous);
+  const prevRev = Number(previous?.rev ?? 0);
+  const nextRevValue = Number(next.rev ?? 0);
+  const changeRev = Math.max(prevRev, nextRevValue);
+  const trackRevisions = prevHasRevisions || prevRev > 0 || nextRevValue > 0;
+  const revisions = new Map();
   const paths = new Set([...prevFields.keys(), ...nextFields.keys(), ...prevStamps.keys()]);
   for (const path of paths) {
     const hadValue = prevFields.has(path);
     const hasValue = nextFields.has(path);
+    let changed = false;
     if (hasValue) {
       if (hadValue && same(prevFields.get(path), nextFields.get(path))) {
         stamps.set(path, prevStamps.get(path) ?? stampAt);
       } else {
         stamps.set(path, stampAt);
+        changed = true;
       }
     } else if (hadValue) {
       // Cleared field: keep a stamped tombstone so an older copy cannot revive it.
       stamps.set(path, stampAt);
+      changed = true;
     } else if (prevStamps.has(path)) {
       stamps.set(path, prevStamps.get(path));
     }
+    if (trackRevisions) {
+      let fieldRev = changed ? changeRev : prevRevisions.get(path);
+      if (fieldRev === undefined && !prevHasRevisions) fieldRev = prevRev;
+      if (Number.isFinite(fieldRev) && fieldRev > 0) revisions.set(path, fieldRev);
+    }
   }
-  const out = materialise(next, nextFields, stamps);
+  const out = materialise(next, nextFields, stamps, revisions);
   // rev is a system field merged explicitly, not a field-stamped value.
-  const prevRev = Number(previous?.rev ?? 0);
-  const nextRevValue = Number(next.rev ?? 0);
   if (prevRev || nextRevValue) out.rev = Math.max(prevRev, nextRevValue);
   return out;
 }
@@ -155,12 +198,18 @@ export function mergeNodes(localNode, remoteNode) {
   const remoteFields = fieldsOf(remoteNode);
   const localStamps = stampsOf(localNode);
   const remoteStamps = stampsOf(remoteNode);
+  const localRevisions = revisionsOf(localNode);
+  const remoteRevisions = revisionsOf(remoteNode);
+  const localHasRevisions = hasFieldRevisions(localNode);
+  const remoteHasRevisions = hasFieldRevisions(remoteNode);
+  const emitRevisions = localHasRevisions || remoteHasRevisions;
   const paths = new Set([
     ...localFields.keys(), ...remoteFields.keys(),
     ...localStamps.keys(), ...remoteStamps.keys(),
   ]);
   const fields = new Map();
   const stamps = new Map();
+  const revisions = new Map();
 
   for (const path of paths) {
     const lHas = localFields.has(path);
@@ -169,36 +218,46 @@ export function mergeNodes(localNode, remoteNode) {
     const rStamp = remoteStamps.get(path);
     const lTime = time(lStamp);
     const rTime = time(rStamp);
+    const lRev = fieldRevision(localNode, localRevisions, localHasRevisions, path);
+    const rRev = fieldRevision(remoteNode, remoteRevisions, remoteHasRevisions, path);
+    const keepRevision = (rev) => {
+      if (emitRevisions && Number.isFinite(rev) && rev > 0) revisions.set(path, rev);
+    };
     let winner;
 
     if (lHas && rHas) {
       if (lTime !== rTime) winner = lTime > rTime ? "local" : "remote";
+      else if (lRev !== rRev) winner = lRev > rRev ? "local" : "remote";
       else {
-        // Equal wall-clock stamps are ordered by the per-record revision so a
-        // retried save never loses to an older record from the same millisecond.
-        const lRev = Number(localNode?.rev ?? 0);
-        const rRev = Number(remoteNode?.rev ?? 0);
-        if (lRev !== rRev) winner = lRev > rRev ? "local" : "remote";
-        else {
-          const lValue = JSON.stringify(localFields.get(path));
-          const rValue = JSON.stringify(remoteFields.get(path));
-          winner = lValue >= rValue ? "local" : "remote";
-        }
+        const lValue = JSON.stringify(localFields.get(path));
+        const rValue = JSON.stringify(remoteFields.get(path));
+        winner = lValue >= rValue ? "local" : "remote";
       }
+      // Equal wall-clock stamps are ordered by per-field revision so a retried
+      // save never loses to an older record from the same millisecond, while
+      // independent edits to other fields keep their own revisions.
       fields.set(path, clone(winner === "local" ? localFields.get(path) : remoteFields.get(path)));
       stamps.set(path, betterStamp(lStamp, rStamp) ?? (winner === "local" ? lStamp : rStamp));
+      keepRevision(winner === "local" ? lRev : rRev);
     } else if (lHas || rHas) {
+      const valueSide = lHas ? "local" : "remote";
+      const absentSide = lHas ? "remote" : "local";
       const valueTime = lHas ? lTime : rTime;
       const absentTime = lHas ? rTime : lTime;
-      if (valueTime >= absentTime) fields.set(path, clone(lHas ? localFields.get(path) : remoteFields.get(path)));
+      const valueKept = valueTime >= absentTime;
+      if (valueKept) fields.set(path, clone(lHas ? localFields.get(path) : remoteFields.get(path)));
       const stamp = betterStamp(lStamp, rStamp);
       if (stamp !== undefined) stamps.set(path, stamp);
+      const stateSide = valueKept ? valueSide : absentSide;
+      keepRevision(stateSide === "local" ? lRev : rRev);
     } else {
       const stamp = betterStamp(lStamp, rStamp);
       if (stamp !== undefined) stamps.set(path, stamp);
+      if (lTime !== rTime) keepRevision(lTime > rTime ? lRev : rRev);
+      else keepRevision(Math.max(lRev, rRev));
     }
   }
-  const merged = materialise(localNode, fields, stamps);
+  const merged = materialise(localNode, fields, stamps, revisions);
   const lRev = Number(localNode?.rev ?? 0);
   const rRev = Number(remoteNode?.rev ?? 0);
   if (lRev || rRev) merged.rev = Math.max(lRev, rRev);

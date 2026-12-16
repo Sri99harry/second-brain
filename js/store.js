@@ -616,6 +616,14 @@ function cleanStamps(fm) {
   return entries.length ? Object.fromEntries(entries) : null;
 }
 
+function cleanRevisions(fr) {
+  if (!fr || typeof fr !== "object" || Array.isArray(fr)) return null;
+  const entries = Object.entries(fr)
+    .map(([key, value]) => [key, Number(value)])
+    .filter(([key, value]) => key && Number.isFinite(value) && value > 0);
+  return entries.length ? Object.fromEntries(entries) : null;
+}
+
 function normalise(raw) {
   const now = new Date().toISOString();
   const type = TYPES.includes(raw.type) ? raw.type : "thought";
@@ -632,6 +640,8 @@ function normalise(raw) {
   };
   const fm = cleanStamps(raw.fm);
   if (fm) node.fm = fm;
+  const fr = cleanRevisions(raw.fr);
+  if (fr) node.fr = fr;
   const rev = Number(raw.rev);
   if (Number.isFinite(rev) && rev > 0) node.rev = rev;
   return node;
@@ -854,9 +864,12 @@ export function save(input, { silent = false } = {}) {
     // deletion cannot be recalled, so bind a durable restoration intent to
     // this save first: any session, now or after a reload, must supersede
     // the authoritative marker with this newer record.
-    if (!restorations.has(base.id)) {
-      restorations.set(base.id, now);
-      persistRestorations();
+    const hadIntent = restorations.has(base.id);
+    if (!hadIntent) restorations.set(base.id, now);
+    if (!persistRestorations()) {
+      if (!hadIntent) restorations.delete(base.id);
+      storageState = "error";
+      return null;
     }
     if (!retireDeletion(base.id)) {
       storageState = "error";
