@@ -818,11 +818,16 @@ export function save(input, { silent = false } = {}) {
   clean.tags = [...new Set([...clean.tags, ...extractTags(clean.content), ...extractTags(clean.title)])];
   const base = stampFields(existing, clean, now);
 
+  if (tombstones.has(base.id) || deletionOps.has(base.id)) {
+    if (!retireDeletion(base.id)) {
+      storageState = "error";
+      return null;
+    }
+  }
+
   const index = nodes.findIndex((node) => node.id === base.id);
   if (index >= 0) nodes[index] = base;
   else nodes.unshift(base);
-
-  if (tombstones.has(base.id) || deletionOps.has(base.id)) retireDeletion(base.id);
   if (!silent) {
     persistNodes();
     emit();
@@ -1034,11 +1039,14 @@ export function importData(payload, { mode = "replace" } = {}) {
   }
   const previousOps = new Map(deletionOps);
   const nextOps = new Map(previousOps);
-  for (const id of restoredIds) nextOps.delete(id);
+  for (const id of restoredIds) {
+    if (nextOps.get(id)?.status !== "ambiguous") nextOps.delete(id);
+  }
   for (const id of removedIds) {
     if (!nextOps.has(id)) nextOps.set(id, createDeletionOperation(id));
   }
   for (const id of [...nextOps.keys()]) {
+    if (nextOps.get(id)?.status === "ambiguous") continue;
     if (!nextDeletes.has(id)) nextOps.delete(id);
   }
   const opsChangedIds = [...new Set([...previousOps.keys(), ...nextOps.keys()])]

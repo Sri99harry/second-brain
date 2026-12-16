@@ -1508,3 +1508,128 @@ test("R03 deletion that cannot persist any metadata keeps the stored record on r
   assert.equal(fresh.isPendingDelete("book"), false);
   assert.equal(fresh.deletionOperation("book"), null);
 });
+
+test("B01 failed retirement on save cannot expose a new record to the pending deletion", async t => {
+  const { run } = await startSyncTest(t);
+  store.save({ id: "book", type: "book", title: "Old Book", content: "old" });
+  await run();
+  assert.ok(globalThis.__serverNodes.get("book"));
+  store.remove("book");
+  const op = store.deletionOperation("book");
+  assert.ok(op?.opId);
+  assert.equal(store.isPendingDelete("book"), true);
+
+  const original = localStorage.setItem;
+  const mock = t.mock.method(localStorage, "setItem", (key, value) => {
+    if (key === prefix + "deletion-ops") throw new Error("quota");
+    return original(key, value);
+  });
+  const saved = store.save({ id: "book", type: "book", title: "New Book", content: "new" });
+  assert.equal(saved, null);
+  assert.equal(store.storageStatus(), "error");
+  assert.equal(store.get("book"), null);
+  assert.equal(store.isPendingDelete("book"), true);
+  assert.equal(store.deletionOperation("book")?.opId, op.opId);
+  assert.equal(store.deletionOperation("book")?.lifecycle, "create");
+  mock.mock.restore();
+  assert.equal(JSON.parse(disk.get(prefix + "deletion-ops")).book.lifecycle, "create");
+
+  sync.stopSync();
+  store.boot();
+  assert.equal(store.isPendingDelete("book"), true);
+  assert.equal(store.deletionOperation("book")?.opId, op.opId);
+  assert.equal(store.get("book"), null);
+  await sync.startSync({ uid: "fixture" });
+  await run();
+  assert.equal(globalThis.__serverNodes.has("book"), false);
+  assert.equal(globalThis.__markers.get("book")?.state, "deleted");
+  assert.equal(store.get("book"), null);
+});
+
+test("B01 save over a pending deletion retires it cleanly once storage recovers", async t => {
+  const { run } = await startSyncTest(t);
+  store.save({ id: "book", type: "book", title: "Old Book", content: "old" });
+  await run();
+  store.remove("book");
+  const op = store.deletionOperation("book");
+  assert.ok(op?.opId);
+
+  const original = localStorage.setItem;
+  const mock = t.mock.method(localStorage, "setItem", (key, value) => {
+    if (key === prefix + "deletion-ops") throw new Error("quota");
+    return original(key, value);
+  });
+  assert.equal(store.save({ id: "book", type: "book", title: "New Book", content: "new" }), null);
+  mock.mock.restore();
+
+  sync.stopSync();
+  store.boot();
+  assert.equal(store.isPendingDelete("book"), true);
+  const saved = store.save({ id: "book", type: "book", title: "New Book", content: "new" });
+  assert.ok(saved);
+  assert.equal(saved.title, "New Book");
+  assert.equal(store.isPendingDelete("book"), false);
+  assert.equal(store.deletionOperation("book"), null);
+  assert.equal(JSON.parse(disk.get(prefix + "deleted") || "[]").includes("book"), false);
+  assert.equal(JSON.parse(disk.get(prefix + "deletion-ops") || "{}").book, undefined);
+
+  await sync.startSync({ uid: "fixture" });
+  await run();
+  assert.equal(globalThis.__serverNodes.get("book")?.title, "New Book");
+  assert.equal(globalThis.__markers.get("book"), undefined);
+});
+
+test("N01 ambiguous deletion operation survives unrelated imports with identity, context and status", async t => {
+  const harness = await resetSyncHarness(t);
+  const at = "2026-01-01T00:00:00.000Z";
+  const doc = baseDoc("book", at);
+  const context = core.deletionContext(core.nextDeletionMarker("book", null, at));
+  globalThis.__serverNodes.set("book", doc);
+  disk.set(prefix + "nodes", JSON.stringify([doc]));
+  disk.delete(prefix + "deleted");
+  disk.set(prefix + "deletion-ops", JSON.stringify({
+    book: { opId: "orphan-op", at, legacy: false, status: "pending", context },
+  }));
+  store.boot();
+  const before = store.deletionOperation("book");
+  assert.equal(before?.status, "ambiguous");
+  assert.equal(before.opId, "orphan-op");
+  assert.deepEqual(before.context, context);
+  assert.deepEqual(store.ambiguousDeletes(), ["book"]);
+
+  store.importData({ nodes: [item("movie")] }, { mode: "merge" });
+  const merged = store.deletionOperation("book");
+  assert.ok(merged, "ambiguous operation lost by unrelated merge import");
+  assert.equal(merged.opId, "orphan-op");
+  assert.equal(merged.status, "ambiguous");
+  assert.deepEqual(merged.context, context);
+  assert.deepEqual(store.ambiguousDeletes(), ["book"]);
+  assert.deepEqual(store.flushableDeletes(), []);
+  assert.equal(store.isPendingDelete("book"), false);
+  const storedAfterMerge = JSON.parse(disk.get(prefix + "deletion-ops"));
+  assert.equal(storedAfterMerge.book?.opId, "orphan-op");
+  assert.equal(storedAfterMerge.book?.status, "ambiguous");
+  assert.deepEqual(storedAfterMerge.book?.context, context);
+
+  store.importData({ nodes: [item("z")] }, { mode: "replace" });
+  const replaced = store.deletionOperation("book");
+  assert.ok(replaced, "ambiguous operation lost by unrelated replace import");
+  assert.equal(replaced.opId, "orphan-op");
+  assert.equal(replaced.status, "ambiguous");
+  assert.deepEqual(replaced.context, context);
+  assert.ok(store.ambiguousDeletes().includes("book"));
+  assert.equal(store.flushableDeletes().includes("book"), false);
+  assert.equal(JSON.parse(disk.get(prefix + "deletion-ops")).book?.opId, "orphan-op");
+
+  const fresh = await reloadStore();
+  assert.equal(fresh.deletionOperation("book")?.opId, "orphan-op");
+  assert.equal(fresh.deletionOperation("book")?.status, "ambiguous");
+  assert.deepEqual(fresh.deletionOperation("book")?.context, context);
+
+  store.boot();
+  await sync.startSync({ uid: "fixture" });
+  await harness.run();
+  assert.ok(globalThis.__serverNodes.get("book"), "ambiguous operation authorized a deletion");
+  assert.equal(globalThis.__markers.has("book"), false);
+  assert.equal(sync.syncStatus(), "error");
+});
