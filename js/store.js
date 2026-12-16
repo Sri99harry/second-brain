@@ -35,6 +35,32 @@ let settings = { ...DEFAULT_SETTINGS };
 let storageState = "ok";
 const subscribers = new Set();
 
+// Monotonic per-record edit revision. Timestamps alone cannot order two edits
+// written in the same millisecond, so every save consumes the next number from
+// a persisted device counter and merges adopt the higher revision.
+const REV_SEQ_KEY = "sb:v1:rev-seq";
+let revSeq = null;
+function nextRev() {
+  if (revSeq === null) {
+    try {
+      revSeq = Number(localStorage.getItem(REV_SEQ_KEY) ?? 0) || 0;
+    } catch {
+      revSeq = 0;
+    }
+  }
+  revSeq += 1;
+  try {
+    localStorage.setItem(REV_SEQ_KEY, String(revSeq));
+  } catch {
+    /* keep the in-memory counter; persistence retried on the next save */
+  }
+  return revSeq;
+}
+function adoptRev(value) {
+  const rev = Number(value);
+  if (Number.isFinite(rev) && rev > (revSeq ?? 0)) revSeq = rev;
+}
+
 // Ids deleted on this device that the cloud may still hold. They are kept until
 // Firestore confirms the delete, so an offline delete is not re-added by the
 // next snapshot.
@@ -606,6 +632,8 @@ function normalise(raw) {
   };
   const fm = cleanStamps(raw.fm);
   if (fm) node.fm = fm;
+  const rev = Number(raw.rev);
+  if (Number.isFinite(rev) && rev > 0) node.rev = rev;
   return node;
 }
 
@@ -816,9 +844,20 @@ export function save(input, { silent = false } = {}) {
   const map = titleMap(clean);
   clean.links = resolveLinks(extractLinks(clean.content), map);
   clean.tags = [...new Set([...clean.tags, ...extractTags(clean.content), ...extractTags(clean.title)])];
+  // Allocate before the retirement attempt: a failed save still consumes the
+  // sequence number, so a retried save orders strictly above any earlier write.
+  clean.rev = nextRev();
   const base = stampFields(existing, clean, now);
 
   if (tombstones.has(base.id) || deletionOps.has(base.id)) {
+    // Saving over a pending deletion retires it. The dispatched server
+    // deletion cannot be recalled, so bind a durable restoration intent to
+    // this save first: any session, now or after a reload, must supersede
+    // the authoritative marker with this newer record.
+    if (!restorations.has(base.id)) {
+      restorations.set(base.id, now);
+      persistRestorations();
+    }
     if (!retireDeletion(base.id)) {
       storageState = "error";
       return null;
@@ -897,6 +936,7 @@ export function applyRemote(list) {
     // before that delete must not put the node back on screen.
     if (tombstones.has(id)) continue;
     const incoming = normalise(raw);
+    adoptRev(incoming.rev);
     // A listener-confirmed active marker wins over a live node notification
     // whichever callback fires first.
     if (authoritativeActive.has(id)) continue;
@@ -907,6 +947,7 @@ export function applyRemote(list) {
     } else if (shouldApplyRemote(incoming, existing)) {
       const merged = mergeNodes(existing, incoming);
       merged.id = id;
+      adoptRev(merged.rev);
       map.set(id, merged);
       changed = true;
     }

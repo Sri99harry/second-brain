@@ -34,6 +34,7 @@ import {
 } from "./store.js";
 import {
   deletionOperationDecision,
+  activeDeletionRevision,
   isMarkerActive,
   mergeNodes,
   nextDeletionMarker,
@@ -580,6 +581,32 @@ async function flush(sessionToken = session) {
       if (result.outcome === "ambiguous-legacy" || result.outcome === "ambiguous-history") {
         if (isPendingDelete(id) && deletionOperation(id)?.opId === op.opId) {
           markDeletionAmbiguous(id, op.opId);
+        }
+        awaitingRemoval.delete(id);
+        continue;
+      }
+      // A newer save may have retired this pending deletion while the delete
+      // transaction was already dispatched. Repair before any marker
+      // reconciliation: reconciling the still-active marker first would drop
+      // the newer record, and the dispatched deletion must not outlive its
+      // retirement. A pending restoration intent keeps its own write loop
+      // settlement (and echo timing), so it is not repaired here.
+      if (isMarkerActive(result.marker) && !isPendingDelete(id) && get(id) && !restorationIntent(id)) {
+        const newer = get(id);
+        const intent = {
+          revision: activeDeletionRevision(result.marker),
+          at: new Date().toISOString(),
+        };
+        const repair = await safeWriteNode(owner, newer, intent, sessionToken);
+        if (!current() || repair?.obsolete) {
+          awaitingRemoval.delete(id);
+          return;
+        }
+        if (repair?.written && !repair?.blocked) {
+          reconcileAckMarker(id, repair.marker ?? result.marker);
+          const committed = { ...repair.node, id };
+          remoteState.set(id, asRemoteState(committed));
+          applyRemote([committed]);
         }
         awaitingRemoval.delete(id);
         continue;

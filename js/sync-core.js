@@ -5,7 +5,7 @@
 // included) so independent edits to one record are both kept; documents without
 // `fm` keep the original doc-level last-writer-wins rule.
 
-const SYSTEM_FIELDS = new Set(["id", "updatedAt", "deleted", "fm"]);
+const SYSTEM_FIELDS = new Set(["id", "updatedAt", "deleted", "fm", "rev"]);
 
 function time(value) {
   const ms = new Date(value ?? 0).getTime();
@@ -134,7 +134,12 @@ export function stampFields(previous, next, at) {
       stamps.set(path, prevStamps.get(path));
     }
   }
-  return materialise(next, nextFields, stamps);
+  const out = materialise(next, nextFields, stamps);
+  // rev is a system field merged explicitly, not a field-stamped value.
+  const prevRev = Number(previous?.rev ?? 0);
+  const nextRevValue = Number(next.rev ?? 0);
+  if (prevRev || nextRevValue) out.rev = Math.max(prevRev, nextRevValue);
+  return out;
 }
 
 // Merge two live copies of a node. With `fm` on both, each field keeps the
@@ -169,9 +174,16 @@ export function mergeNodes(localNode, remoteNode) {
     if (lHas && rHas) {
       if (lTime !== rTime) winner = lTime > rTime ? "local" : "remote";
       else {
-        const lValue = JSON.stringify(localFields.get(path));
-        const rValue = JSON.stringify(remoteFields.get(path));
-        winner = lValue >= rValue ? "local" : "remote";
+        // Equal wall-clock stamps are ordered by the per-record revision so a
+        // retried save never loses to an older record from the same millisecond.
+        const lRev = Number(localNode?.rev ?? 0);
+        const rRev = Number(remoteNode?.rev ?? 0);
+        if (lRev !== rRev) winner = lRev > rRev ? "local" : "remote";
+        else {
+          const lValue = JSON.stringify(localFields.get(path));
+          const rValue = JSON.stringify(remoteFields.get(path));
+          winner = lValue >= rValue ? "local" : "remote";
+        }
       }
       fields.set(path, clone(winner === "local" ? localFields.get(path) : remoteFields.get(path)));
       stamps.set(path, betterStamp(lStamp, rStamp) ?? (winner === "local" ? lStamp : rStamp));
@@ -186,7 +198,11 @@ export function mergeNodes(localNode, remoteNode) {
       if (stamp !== undefined) stamps.set(path, stamp);
     }
   }
-  return materialise(localNode, fields, stamps);
+  const merged = materialise(localNode, fields, stamps);
+  const lRev = Number(localNode?.rev ?? 0);
+  const rRev = Number(remoteNode?.rev ?? 0);
+  if (lRev || rRev) merged.rev = Math.max(lRev, rRev);
+  return merged;
 }
 
 // First sign-in on a device: what to push up, and what to pull down.

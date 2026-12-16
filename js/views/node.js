@@ -10,6 +10,7 @@ import {
   projectProgress,
   remove,
   save,
+  storageStatus,
 } from "../store.js";
 import { renderBody, TYPES, TYPE_LABEL, TYPE_MARK } from "../parser.js";
 import {
@@ -1619,6 +1620,15 @@ function renderEditor(view, node) {
         ...readParaMeta(view, nextType),
       },
     });
+    // save() also returns the node when the browser refused to persist it
+    // (quota), so the storage status decides whether the write truly landed.
+    if (!saved || storageStatus() !== "ok") {
+      // Storage refused the write: stay on the form with the user's changes
+      // intact and surface a retryable error instead of navigating.
+      titleError.textContent = "Couldn't save — storage is full or blocked. Your changes are kept; try again.";
+      titleError.hidden = false;
+      return;
+    }
     go(`/node/${saved.id}`);
   });
 

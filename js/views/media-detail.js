@@ -1,4 +1,4 @@
-import { backlinksOf, get, save } from "../store.js";
+import { backlinksOf, get, save, storageStatus } from "../store.js";
 import { BOOK_STATUS_GROUPS, CINEMA_STATUS_DEFAULT, CINEMA_STATUS_GROUPS, isCinemaType } from "../catalog.js";
 import { TYPE_LABEL } from "../parser.js";
 import { esc, hueOf, posterPair } from "../util.js";
@@ -187,16 +187,18 @@ export function closeDetail() {
 function writeField(id, field, value) {
   // The sheet stays open while saves and remote changes replace the stored node.
   const node = get(id);
-  if (!node) return false;
+  if (!node) return null;
   const meta = { ...(node.meta ?? {}) };
   if (field === "status") {
     meta.status = value || meta.status || "";
   } else if (field === "rating") {
     meta.rating = value ? Number(value) : 0;
     meta.ratingLabel = value ? `${value}/10` : "";
-  } else return false;
-  save({ id, meta });
-  return true;
+  } else return null;
+  // null: nothing to save (closed elsewhere); false: save refused or not
+  // persisted, retryable.
+  if (!save({ id, meta })) return false;
+  return storageStatus() === "ok" ? true : false;
 }
 
 export function openDetail(id, trigger) {
@@ -236,11 +238,24 @@ export function openDetail(id, trigger) {
   layer.addEventListener("change", (event) => {
     const field = event.target.closest("[data-detail-field]");
     if (!field) return;
-    if (!writeField(id, field.dataset.detailField, field.value)) {
+    const outcome = writeField(id, field.dataset.detailField, field.value);
+    if (outcome === null) {
       closeDetail();
       return;
     }
     const state = layer.querySelector(".detail-state");
+    if (!outcome) {
+      // Storage refused the write: keep the sheet open, show a retryable
+      // error and revert the control to the stored value.
+      if (state) state.textContent = "Couldn't save — storage is full or blocked. Try again.";
+      const current = get(id);
+      if (current) {
+        field.value = field.dataset.detailField === "rating"
+          ? (current.meta?.rating || "")
+          : (current.meta?.status || "");
+      }
+      return;
+    }
     if (state) {
       state.textContent =
         field.dataset.detailField === "rating" ? "Rating saved" : "Status saved";

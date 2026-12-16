@@ -1633,3 +1633,125 @@ test("N01 ambiguous deletion operation survives unrelated imports with identity,
   assert.equal(globalThis.__markers.has("book"), false);
   assert.equal(sync.syncStatus(), "error");
 });
+
+test("B02 delayed deletion acknowledgement cannot destroy a newer accepted save", async t => {
+  const { run } = await startSyncTest(t);
+  store.save({ id: "book", type: "book", title: "Old Book", content: "old" });
+  await run();
+  assert.ok(globalThis.__serverNodes.get("book"));
+  store.remove("book");
+  const op = store.deletionOperation("book");
+  assert.ok(op?.opId);
+
+  globalThis.__ackGate = Promise.withResolvers();
+  globalThis.__ackReached = Promise.withResolvers();
+  const flushPromise = run();
+  await globalThis.__ackReached.promise;
+  assert.equal(globalThis.__serverNodes.has("book"), false, "deletion transaction must commit first");
+  assert.equal(globalThis.__markers.get("book")?.state, "deleted");
+
+  const saved = store.save({ id: "book", type: "book", title: "New Book", content: "new" });
+  assert.ok(saved, "save over a pending deletion must retire it and succeed");
+  assert.equal(store.get("book")?.title, "New Book");
+
+  globalThis.__ackGate.resolve();
+  globalThis.__ackGate = null;
+  await flushPromise;
+
+  assert.equal(store.get("book")?.title, "New Book",
+    "released old acknowledgment must not remove the newer local record");
+  assert.deepEqual(JSON.parse(disk.get(prefix + "deleted") || "[]"), []);
+  assert.ok(!store.deletionOperation("book"));
+  assert.equal(store.isPendingDelete("book"), false);
+
+  await run();
+  assert.equal(globalThis.__serverNodes.get("book")?.title, "New Book",
+    "server record must be reconciled to the newer save, not left deleted");
+  assert.equal(globalThis.__markers.get("book")?.state, "superseded");
+  assert.equal(sync.syncStatus(), "synced");
+  const local = store.get("book");
+  assert.equal(local.title, "New Book");
+
+  sync.stopSync();
+  const reloaded = await reloadStore();
+  assert.equal(reloaded.get("book")?.title, "New Book");
+  assert.equal(reloaded.isPendingDelete("book"), false);
+});
+
+test("B02 delayed deletion acknowledgement after store reload keeps the newer save", async t => {
+  const { run } = await startSyncTest(t);
+  store.save({ id: "book", type: "book", title: "Old Book", content: "old" });
+  await run();
+  store.remove("book");
+  const op = store.deletionOperation("book");
+  assert.ok(op?.opId);
+
+  globalThis.__ackGate = Promise.withResolvers();
+  globalThis.__ackReached = Promise.withResolvers();
+  const flushPromise = run();
+  await globalThis.__ackReached.promise;
+  assert.equal(globalThis.__markers.get("book")?.state, "deleted");
+
+  const saved = store.save({ id: "book", type: "book", title: "New Book", content: "new" });
+  assert.ok(saved);
+  const localAfterSave = store.get("book");
+
+  sync.stopSync();
+  const reloaded = await reloadStore();
+  assert.equal(reloaded.get("book")?.title, "New Book");
+
+  globalThis.__ackGate.resolve();
+  globalThis.__ackGate = null;
+  await flushPromise;
+
+  const local = reloaded.get("book") ?? store.get("book");
+  assert.ok(local, "newer save lost across reload before old acknowledgment released");
+  assert.equal(local.title, "New Book");
+  assert.equal(reloaded.isPendingDelete("book"), false);
+
+  await reloaded.boot();
+  await sync.startSync({ uid: "fixture" });
+  await run();
+  assert.equal(globalThis.__serverNodes.get("book")?.title, "New Book",
+    "server must be reconciled to the newer save after reload");
+  assert.equal(globalThis.__markers.get("book")?.state, "superseded");
+  assert.equal(sync.syncStatus(), "synced");
+});
+
+test("B02 equal-millisecond retry after failed retirement keeps the newer content", async t => {
+  const { run } = await startSyncTest(t);
+  store.save({ id: "book", type: "book", title: "Old Book", content: "old" });
+  await run();
+  store.remove("book");
+  const op = store.deletionOperation("book");
+  assert.ok(op?.opId);
+
+  const original = localStorage.setItem;
+  const mock = t.mock.method(localStorage, "setItem", (key, value) => {
+    if (key === prefix + "deletion-ops") throw new Error("quota");
+    return original(key, value);
+  });
+  assert.equal(store.save({ id: "book", type: "book", title: "New Book", content: "new" }), null);
+  mock.mock.restore();
+
+  const retry = store.save({ id: "book", type: "book", title: "New Book", content: "new" });
+  assert.ok(retry, "retry after storage recovery must succeed");
+  assert.equal(retry.title, "New Book");
+  assert.equal(store.get("book")?.title, "New Book");
+  const retryAt = retry.updatedAt;
+  const serverCopy = globalThis.__serverNodes.get("book");
+  const equalMsCopy = core.stampFields(serverCopy, { ...serverCopy, updatedAt: retryAt }, retryAt);
+  globalThis.__serverNodes.set("book", equalMsCopy);
+
+  await run();
+  const committed = globalThis.__serverNodes.get("book");
+  assert.ok(committed, "newer content never reached the server");
+  assert.equal(committed.title, "New Book",
+    "server converged on the older content after an equal-millisecond retry");
+  assert.equal(committed.content, "new");
+  const local = store.get("book");
+  assert.equal(local.title, "New Book", "local converged on the older content");
+  assert.equal(local.content, "new");
+  assert.equal(sync.syncStatus(), "synced");
+  assert.equal(globalThis.__markers.get("book"), undefined);
+});
