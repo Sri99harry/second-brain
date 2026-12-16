@@ -9,6 +9,7 @@ if (location.hostname !== "127.0.0.1" || !["/A", "/B"].includes(location.pathnam
 const api = location.pathname;
 let user;
 let backup;
+const markerSeen = new Map();
 const local = id => store.get(id);
 const edit = (id, patch) => store.save({ id, type: "movie", title: id,
   meta: { ...local(id)?.meta, ...patch } });
@@ -56,12 +57,54 @@ const actions = {
   releaseDelete() { gate.ack.resolve(); gate.ack = null; },
   pauseTx() { gate.txPause = Promise.withResolvers(); },
   releaseTx() { gate.txPause?.resolve(); gate.txPause = null; },
+  pauseRead() {
+    gate.read = true;
+    gate.readWaiting = false;
+    gate.readReached = Promise.withResolvers();
+    gate.readRelease = Promise.withResolvers();
+  },
+  releaseRead() { gate.readRelease?.resolve(); gate.readRelease = null; },
+  forgetOwner() { localStorage.removeItem("sb:v1:sync-owner"); },
+  stop() { sync.stopSync(); },
+  async beginStart() {
+    user ??= await login("owner");
+    localStorage.setItem("sb:v1:seeded", "1");
+    store.boot();
+    sync.startSync(user).catch(() => {});
+    return user.uid;
+  },
+  async reorderMarker(id) {
+    const snap = await getDocFromServer(deletionDocument(user.uid, id));
+    const marker = snap.data();
+    const reordered = {
+      deletedAt: marker.deletedAt ?? null,
+      revisions: marker.revisions.map((revision) => ({ at: revision.at, action: revision.action })),
+      state: marker.state,
+      supersededAt: marker.supersededAt ?? null,
+      updatedAt: marker.updatedAt,
+      id: marker.id,
+    };
+    await setDoc(deletionDocument(user.uid, id), reordered);
+    return Object.keys(reordered);
+  },
+  checkpointMarker(id) { markerSeen.set(id, store.knownMarker(id)); },
+  markerReplaced(id) { return store.knownMarker(id) !== markerSeen.get(id); },
+  markerKeys(id) {
+    const marker = store.knownMarker(id);
+    return marker ? Object.keys(marker) : null;
+  },
+  injectLive(id) {
+    const at = new Date().toISOString();
+    store.applyRemote([{ id, type: "movie", title: id, content: "", createdAt: at,
+      updatedAt: at, tags: [], links: [], meta: { status: "Watching", rating: 4 } }]);
+    return Boolean(store.get(id));
+  },
   hold() { gate.hold = true; },
   release() { gate.hold = false; for (const send of gate.queue.splice(0)) send(); },
   state(id) {
     return { meta: local(id)?.meta ?? null, queue: store.pendingDeletes(), sync: sync.syncStatus(),
       started: gate.started, finished: gate.finished, waiting: gate.queue.length,
-      txWaiting: gate.txWaiting, restoring: store.isRestoring(id),
+      txWaiting: gate.txWaiting, readWaiting: gate.readWaiting, restoring: store.isRestoring(id),
       conflict: Boolean(store.restorationConflict(id)) };
   },
   async marker(id) {

@@ -62,8 +62,22 @@ let nodesReady = false;
 let deletionsReady = false;
 let barrierOpen = false;
 let barrierTimedOut = false;
+// Every start/stop creates a new session generation. Async work and listener
+// callbacks capture the generation they belong to and become inert once it is
+// no longer current. M02 listener recovery can reuse this same gate.
+let session = 0;
+let sessionListeners = null;
 // A delete acknowledgement and its listener event can arrive in either order.
 const awaitingRemoval = new Set();
+
+function beginSession() {
+  session += 1;
+  return session;
+}
+
+function isCurrentSession(token) {
+  return token === session;
+}
 
 function readOwner() {
   try {
@@ -89,8 +103,8 @@ export function syncEmail() {
   return email;
 }
 
-function setStatus(next) {
-  if (status === next) return;
+function setStatus(next, token = session) {
+  if (!isCurrentSession(token) || status === next) return;
   status = next;
   window.dispatchEvent(new CustomEvent("sb:sync", { detail: { status: next, email } }));
 }
@@ -140,25 +154,16 @@ function hasLocalWork() {
   }).length > 0;
 }
 
-function updateStatus(localPending = false) {
-  if (navigator.onLine === false) return setStatus("offline");
-  if (!barrierOpen) return setStatus(barrierTimedOut ? "error" : "connecting");
+function updateStatus(localPending = false, token = session) {
+  if (!isCurrentSession(token)) return;
+  if (navigator.onLine === false) return setStatus("offline", token);
+  if (!barrierOpen) return setStatus(barrierTimedOut ? "error" : "connecting", token);
   const pending = activeFlush || snapshotPending || localPending;
-  setStatus(pending ? "syncing" : "synced");
+  setStatus(pending ? "syncing" : "synced", token);
 }
 
-function onOnline() {
-  if (barrierOpen) setStatus("syncing");
-  else updateStatus();
-  scheduleFlush();
-}
-
-function onOffline() {
-  setStatus("offline");
-}
-
-function openBarrierIfReady() {
-  if (!uid || barrierOpen || !nodesReady || !deletionsReady) return;
+function openBarrierIfReady(token = session) {
+  if (!isCurrentSession(token) || !uid || barrierOpen || !nodesReady || !deletionsReady) return;
   barrierOpen = true;
   barrierTimedOut = false;
   if (barrierTimer) {
@@ -168,14 +173,15 @@ function openBarrierIfReady() {
   // Both authoritative listeners have delivered and reconciled. A first merge
   // that could not reach the server offline can now safely record ownership.
   if (readOwner() !== uid) writeOwner(uid);
-  updateStatus(hasLocalWork());
-  scheduleFlush();
+  updateStatus(hasLocalWork(), token);
+  scheduleFlush(token);
 }
 
 export async function startSync(user) {
   if (!configured || !db || !user) return;
   if (uid === user.uid && unsubscribeRemote) return;
   stopSync();
+  const token = beginSession();
   reconcileMarkers([], { authoritative: true });
 
   uid = user.uid;
@@ -184,52 +190,80 @@ export async function startSync(user) {
   deletionsReady = false;
   barrierOpen = false;
   barrierTimedOut = false;
-  setStatus("connecting");
+  setStatus("connecting", token);
   // The timeout only reports trouble: it never opens the upload barrier.
   barrierTimer = barrierSetTimeout(() => {
+    if (!isCurrentSession(token)) return;
     barrierTimer = 0;
     if (!barrierOpen && uid) {
       barrierTimedOut = true;
-      updateStatus();
+      updateStatus(false, token);
       console.warn("[sync] authoritative state not ready; uploads stay paused");
     }
   }, BARRIER_TIMEOUT_MS);
 
   try {
-    if (readOwner() !== uid) await firstMerge(uid);
+    if (readOwner() !== uid) await firstMerge(uid, token);
   } catch (error) {
+    if (!isCurrentSession(token)) return;
     console.warn("[sync] first merge skipped:", error?.code ?? error?.message ?? error);
   }
-  if (!uid) {
-    if (barrierTimer) barrierClearTimeout(barrierTimer);
-    barrierTimer = 0;
+  if (!isCurrentSession(token) || !uid) {
+    if (isCurrentSession(token) && barrierTimer) barrierClearTimeout(barrierTimer);
+    if (isCurrentSession(token)) barrierTimer = 0;
     return;
   }
 
   unsubscribeRemote = onSnapshot(
     nodesCollection(uid),
     { includeMetadataChanges: true },
-    onRemote,
-    onRemoteError
+    (snapshot) => {
+      if (isCurrentSession(token)) onRemote(snapshot, token);
+    },
+    (error) => {
+      if (isCurrentSession(token)) onRemoteError(error, token);
+    }
   );
   unsubscribeDeletions = onSnapshot(
     deletionsCollection(uid),
     { includeMetadataChanges: true },
-    onDeletionSnapshot,
-    onRemoteError
+    (snapshot) => {
+      if (isCurrentSession(token)) onDeletionSnapshot(snapshot, token);
+    },
+    (error) => {
+      if (isCurrentSession(token)) onRemoteError(error, token);
+    }
   );
   const stop = subscribe(() => {
-    if (applying) return;
-    updateStatus(true);
-    scheduleFlush();
+    if (!isCurrentSession(token) || applying) return;
+    updateStatus(true, token);
+    scheduleFlush(token);
   });
   unsubscribeStore = typeof stop === "function" ? stop : null;
-  window.addEventListener("online", onOnline);
-  window.addEventListener("offline", onOffline);
-  scheduleFlush();
+  const online = () => {
+    if (!isCurrentSession(token)) return;
+    if (barrierOpen) setStatus("syncing", token);
+    else updateStatus(false, token);
+    scheduleFlush(token);
+  };
+  const offline = () => {
+    if (!isCurrentSession(token)) return;
+    setStatus("offline", token);
+  };
+  sessionListeners = { online, offline };
+  window.addEventListener("online", online);
+  window.addEventListener("offline", offline);
+  scheduleFlush(token);
 }
 
 export function stopSync() {
+  // Invalidate every operation from the previous session before cleaning up.
+  session += 1;
+  if (sessionListeners) {
+    window.removeEventListener("online", sessionListeners.online);
+    window.removeEventListener("offline", sessionListeners.offline);
+    sessionListeners = null;
+  }
   if (unsubscribeRemote) {
     unsubscribeRemote();
     unsubscribeRemote = null;
@@ -242,8 +276,6 @@ export function stopSync() {
     unsubscribeStore();
     unsubscribeStore = null;
   }
-  window.removeEventListener("online", onOnline);
-  window.removeEventListener("offline", onOffline);
   clearTimeout(timer);
   timer = 0;
   if (barrierTimer) barrierClearTimeout(barrierTimer);
@@ -262,19 +294,20 @@ export function stopSync() {
   setStatus("idle");
 }
 
-function onRemoteError(error) {
+function onRemoteError(error, token = session) {
+  if (!isCurrentSession(token)) return;
   const offline = navigator.onLine === false || error?.code === "unavailable";
-  setStatus(offline ? "offline" : "error");
+  setStatus(offline ? "offline" : "error", token);
   if (!offline) console.warn("[sync] listener:", error?.code ?? error?.message ?? error);
 }
 
-function onRemote(snapshot) {
-  if (applying) return;
+function onRemote(snapshot, token = session) {
+  if (!isCurrentSession(token) || applying) return;
   const fromCache = snapshot.metadata?.fromCache === true;
   // A cached snapshot is not authoritative: it neither reconciles nor opens
   // the upload barrier. The server snapshot that follows will do both.
   if (fromCache) {
-    updateStatus(hasLocalWork());
+    updateStatus(hasLocalWork(), token);
     return;
   }
   applying = true;
@@ -335,14 +368,14 @@ function onRemote(snapshot) {
   }
 
   nodesReady = true;
-  openBarrierIfReady();
+  openBarrierIfReady(token);
   snapshotPending = Boolean(snapshot.metadata?.hasPendingWrites);
-  updateStatus(hasLocalWork());
-  scheduleFlush();
+  updateStatus(hasLocalWork(), token);
+  scheduleFlush(token);
 }
 
-function onDeletionSnapshot(snapshot) {
-  if (applying) return;
+function onDeletionSnapshot(snapshot, token = session) {
+  if (!isCurrentSession(token) || applying) return;
   if (snapshot.metadata?.fromCache === true) return;
   applying = true;
   try {
@@ -374,15 +407,18 @@ function onDeletionSnapshot(snapshot) {
     applying = false;
   }
   deletionsReady = true;
-  openBarrierIfReady();
-  updateStatus(hasLocalWork());
-  scheduleFlush();
+  openBarrierIfReady(token);
+  updateStatus(hasLocalWork(), token);
+  scheduleFlush(token);
 }
 
-function scheduleFlush() {
-  if (!uid || applying) return;
+function scheduleFlush(token = session) {
+  if (!isCurrentSession(token) || !uid || applying) return;
   clearTimeout(timer);
-  timer = setTimeout(flush, 400);
+  timer = setTimeout(() => {
+    if (!isCurrentSession(token)) return;
+    return flush(token);
+  }, 400);
 }
 
 function clearSettledRestorations() {
@@ -403,14 +439,16 @@ function clearSettledRestorations() {
   }
 }
 
-async function safeWriteNode(owner, node, intent) {
+async function safeWriteNode(owner, node, intent, token = session) {
   const id = node.id;
   const at = new Date().toISOString();
   return runTransaction(db, async (transaction) => {
     const markerRef = deletionDocument(owner, id);
     const nodeRef = nodeDocument(owner, id);
     const markerSnap = await transaction.get(markerRef);
+    if (!isCurrentSession(token)) return { written: false, blocked: false, obsolete: true };
     const nodeSnap = await transaction.get(nodeRef);
+    if (!isCurrentSession(token)) return { written: false, blocked: false, obsolete: true };
     const markerExists = typeof markerSnap?.exists === "function" ? markerSnap.exists() : Boolean(markerSnap?.exists);
     const nodeExists = typeof nodeSnap?.exists === "function" ? nodeSnap.exists() : Boolean(nodeSnap?.exists);
     const marker = markerExists ? markerSnap.data() : null;
@@ -435,11 +473,11 @@ async function safeWriteNode(owner, node, intent) {
   });
 }
 
-async function flush() {
-  if (!uid || applying || !configured || activeFlush) return;
+async function flush(sessionToken = session) {
+  if (!isCurrentSession(sessionToken) || !uid || applying || !configured || activeFlush) return;
   // No upload may start until both authoritative listeners have reconciled.
   if (!barrierOpen) {
-    updateStatus();
+    updateStatus(false, sessionToken);
     return;
   }
   const owner = uid;
@@ -453,15 +491,17 @@ async function flush() {
 
   if (!deletes.length && !writes.length) {
     clearSettledRestorations();
-    updateStatus();
+    updateStatus(false, sessionToken);
     return;
   }
 
   const token = {};
   activeFlush = token;
-  setStatus("syncing");
+  setStatus("syncing", sessionToken);
+  const current = () => isCurrentSession(sessionToken) && activeFlush === token;
   try {
     for (const id of deletes) {
+      if (!current()) return;
       // Earlier requests may have yielded while a backup cancelled this delete.
       if (!isPendingDelete(id)) continue;
       awaitingRemoval.add(id);
@@ -471,6 +511,9 @@ async function flush() {
         marker = await runTransaction(db, async (transaction) => {
           const markerRef = deletionDocument(owner, id);
           const snap = await transaction.get(markerRef);
+          // An already dispatched transaction cannot be recalled, but an
+          // obsolete session must not add new writes once it resumes.
+          if (!isCurrentSession(sessionToken)) return null;
           const exists = typeof snap?.exists === "function" ? snap.exists() : Boolean(snap?.exists);
           const previous = exists ? snap.data() : (deletionMarkers.get(id) ?? null);
           const next = nextDeletionMarker(id, previous, at);
@@ -479,19 +522,20 @@ async function flush() {
           return next;
         });
       } catch (error) {
-        if (activeFlush === token) awaitingRemoval.delete(id);
+        if (current()) awaitingRemoval.delete(id);
         throw error;
       }
-      if (activeFlush !== token) return;
+      if (!current() || !marker) return;
       remoteState.delete(id);
       reconcileAckMarker(id, marker);
       if (isPendingDelete(id)) dropTombstone(id);
     }
     for (const node of writes) {
+      if (!current()) return;
       if (get(node.id) !== node) continue;
       const intent = restorationIntentRecord(node.id);
-      const result = await safeWriteNode(owner, node, intent);
-      if (activeFlush !== token) return;
+      const result = await safeWriteNode(owner, node, intent, sessionToken);
+      if (!current() || result?.obsolete) return;
       if (result?.blocked) {
         const decision = reconcileAckMarker(node.id, result.marker);
         remoteState.delete(node.id);
@@ -512,32 +556,36 @@ async function flush() {
       if (sameIntent(restorationIntentRecord(node.id), intent)) clearRestoration(node.id);
     }
   } catch (error) {
-    if (activeFlush !== token) return;
+    if (!current()) return;
     activeFlush = null;
     const code = error?.code ?? "";
     if (code === "permission-denied" || code === "unauthenticated") {
-      setStatus("error");
+      setStatus("error", sessionToken);
       console.warn("[sync] write refused:", code);
     } else {
-      setStatus("offline");
+      setStatus("offline", sessionToken);
     }
     return;
   }
+  if (!current()) return;
   activeFlush = null;
   clearSettledRestorations();
   const remaining = hasLocalWork();
-  updateStatus(remaining);
+  updateStatus(remaining, sessionToken);
   // A timer may have fired while the previous request was still in flight.
-  if (remaining) scheduleFlush();
+  if (remaining) scheduleFlush(sessionToken);
 }
 
 // The first sign-in on a device joins the two halves: notes made offline here,
 // and notes made on the other device. Nothing is thrown away.
-async function firstMerge(owner) {
+async function firstMerge(owner, token = session) {
   const [snapshot, markerSnapshot] = await Promise.all([
     getDocsFromServer(nodesCollection(owner)),
     getDocsFromServer(deletionsCollection(owner)),
   ]);
+  // Reads already sent cannot be recalled; their results belong to the old
+  // session and must be discarded if synchronization stopped or restarted.
+  if (!isCurrentSession(token)) return;
   const markers = markerSnapshot.docs.map((entry) => ({
     ...(entry.data() || {}),
     id: entry.id,
@@ -559,9 +607,11 @@ async function firstMerge(owner) {
 
   remoteState = new Map(remoteDocsAll.map((doc) => [doc.id, asRemoteState(doc)]));
   for (const node of upserts) {
+    if (!isCurrentSession(token)) return;
     if (!get(node.id)) continue;
     const intent = restorationIntentRecord(node.id);
-    const result = await safeWriteNode(owner, node, intent);
+    const result = await safeWriteNode(owner, node, intent, token);
+    if (!isCurrentSession(token) || result?.obsolete) return;
     if (result?.blocked) {
       applying = true;
       try {
@@ -590,6 +640,7 @@ async function firstMerge(owner) {
     if (!decision.stale && sameIntent(restorationIntentRecord(node.id), intent)) clearRestoration(node.id);
   }
 
+  if (!isCurrentSession(token)) return;
   if (incoming.length) {
     applying = true;
     try {
@@ -598,5 +649,6 @@ async function firstMerge(owner) {
       applying = false;
     }
   }
+  if (!isCurrentSession(token)) return;
   writeOwner(owner);
 }

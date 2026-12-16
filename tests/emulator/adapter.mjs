@@ -5,8 +5,8 @@ import { initializeAuth, inMemoryPersistence, connectAuthEmulator, GoogleAuthPro
 import { collection, doc, initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   connectFirestoreEmulator, deleteDoc as remove, onSnapshot as listen,
   disableNetwork as sdkDisableNetwork, enableNetwork as sdkEnableNetwork,
-  runTransaction as runSdkTransaction } from "/sdk/firebase-firestore.js";
-export { getDoc, getDocs, getDocsFromServer, setDoc, writeBatch } from "/sdk/firebase-firestore.js";
+  runTransaction as runSdkTransaction, getDocsFromServer as sdkGetDocsFromServer } from "/sdk/firebase-firestore.js";
+export { getDoc, getDocs, setDoc, writeBatch } from "/sdk/firebase-firestore.js";
 
 if (location.hostname !== "127.0.0.1") throw Error("Local test server required");
 export const configured = true;
@@ -31,7 +31,19 @@ export async function login(name) {
 
 // Hold actual SDK callbacks at the application boundary for deterministic races.
 export const gate = { hold: false, queue: [], ack: null, txPause: null, txWaiting: false,
+  read: false, readWaiting: false, readReached: null, readRelease: null,
   started: 0, finished: 0, network: true };
+export async function getDocsFromServer(ref) {
+  const snapshot = await sdkGetDocsFromServer(ref);
+  if (gate.read && String(ref?.path ?? "").includes("/nodes")) {
+    gate.read = false;
+    gate.readWaiting = true;
+    gate.readReached?.resolve();
+    await gate.readRelease?.promise;
+    gate.readWaiting = false;
+  }
+  return snapshot;
+}
 export async function disableNetwork(firestore) {
   gate.network = false;
   await sdkDisableNetwork(firestore);

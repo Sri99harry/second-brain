@@ -254,9 +254,34 @@ function markerHistory(marker) {
   return history;
 }
 
+// Canonical JSON: object keys sorted recursively, arrays kept in order, and
+// values serialized with JSON semantics so only property insertion order is
+// ignored. Different values, fields or revision histories stay distinct.
+function canonicalJSON(value) {
+  if (value === null) return "null";
+  const type = typeof value;
+  if (type === "string" || type === "boolean") return JSON.stringify(value);
+  if (type === "number") return Number.isFinite(value) ? JSON.stringify(value) : "null";
+  if (type === "bigint") return JSON.stringify(String(value));
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalJSON(item) ?? "null").join(",")}]`;
+  }
+  if (type === "object") {
+    const parts = [];
+    for (const key of Object.keys(value).sort()) {
+      const item = canonicalJSON(value[key]);
+      if (item === undefined) continue;
+      parts.push(`${JSON.stringify(key)}:${item}`);
+    }
+    return `{${parts.join(",")}}`;
+  }
+  return undefined;
+}
+
 // Markers are append-only histories, so a longer history is newer. Equal
 // lengths are ordered by the last revision's timestamp, then action, then the
-// serialized marker so ties resolve identically on every device.
+// canonical serialization of the marker (key order independent) so equivalent
+// markers compare equal and ties resolve identically on every device.
 export function compareMarkers(a, b) {
   if (!a) return b ? -1 : 0;
   if (!b) return 1;
@@ -271,8 +296,8 @@ export function compareMarkers(a, b) {
   const actionLeft = String(lastLeft.action ?? "");
   const actionRight = String(lastRight.action ?? "");
   if (actionLeft !== actionRight) return actionLeft > actionRight ? 1 : -1;
-  const textLeft = JSON.stringify(a);
-  const textRight = JSON.stringify(b);
+  const textLeft = canonicalJSON(a) ?? "null";
+  const textRight = canonicalJSON(b) ?? "null";
   return textLeft === textRight ? 0 : textLeft > textRight ? 1 : -1;
 }
 

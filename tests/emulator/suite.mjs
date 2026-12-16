@@ -270,6 +270,56 @@ try {
     check("stale device respects deletion (" + scenario + ")", !x.meta && !y.meta && !z,
       JSON.stringify({A:x.meta,B:y.meta,server:z}));
   }
+
+  const r01Id = "r01-equivalent";
+  await A("edit", r01Id, initial);
+  await converge(r01Id, initial);
+  await A("remove", r01Id);
+  await converge(r01Id, null);
+  const r01Marker = await A("marker", r01Id);
+  await A("checkpointMarker", r01Id);
+  await A("reorderMarker", r01Id);
+  await until("reordered marker delivered", async () => await A("markerReplaced", r01Id));
+  // Controlled substitute for a delayed live snapshot: emulator rules rightly
+  // forbid writing a live node while an active marker exists.
+  const r01Resurrected = await A("injectLive", r01Id);
+  await delay(400);
+  const [r01A, r01B, r01Server] = await observe(r01Id);
+  const r01After = await A("marker", r01Id);
+  check("equivalent reordered marker stays authoritative over delayed live node",
+    r01Resurrected === false && r01A.meta === null && r01B.meta === null && r01Server === null
+      && r01After?.state === "deleted"
+      && JSON.stringify(r01After.revisions) === JSON.stringify(r01Marker.revisions),
+    JSON.stringify({ resurrected: r01Resurrected, A: r01A.meta, B: r01B.meta, server: r01Server }));
+
+  const r02Id = "r02-session";
+  await A("edit", r02Id, initial);
+  await converge(r02Id, initial);
+  await B("evict");
+  await B("forgetOwner");
+  await B("pauseRead");
+  assert.equal(await B("beginStart"), uid);
+  await until("old first merge read held", async () => (await B("state", r02Id)).readWaiting);
+  await B("stop");
+  await A("remove", r02Id);
+  await until(r02Id + " deletion on A", async () => {
+    const a = await A("state", r02Id);
+    return a.meta === null && a.sync === "synced" && !a.queue.length
+      && matches(await remote(r02Id), null);
+  });
+  assert.ok(await A("marker", r02Id));
+  assert.equal(await B("start"), uid);
+  await until("new session reconciled deletion", async () => {
+    const b = await B("state", r02Id);
+    return b.meta === null && b.sync === "synced" && !b.queue.length;
+  });
+  await B("releaseRead");
+  await delay(1200);
+  const [r02A, r02B, r02Server] = await observe(r02Id);
+  check("obsolete firstMerge cannot resurrect across session restart",
+    r02A.meta === null && r02B.meta === null && r02Server === null && r02B.sync === "synced",
+    JSON.stringify({ A: r02A.meta, B: r02B.meta, sync: r02B.sync, server: r02Server }));
+
   const markerId = "marker-probe";
   await A("edit", markerId, initial);
   await converge(markerId, initial);

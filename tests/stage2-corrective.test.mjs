@@ -40,16 +40,23 @@ registerHooks({
       const entry=(id,data)=>({ id, data:()=>data, metadata:{ hasPendingWrites:false } });
       export const getDocsFromServer=async ref=>{
         const source = ref && ref.kind === "deletions" ? globalThis.__markers : globalThis.__serverNodes;
-        return { docs:[...source.entries()].map(([id,data])=>entry(id,data)) };
+        const docs=[...source.entries()].map(([id,data])=>entry(id,data));
+        const gate=globalThis.__readGate;
+        if(gate && ref && ref.kind === "nodes"){
+          globalThis.__readReached?.resolve();
+          await gate.promise;
+        }
+        return { docs };
       };
-      export const onSnapshot=(ref,opts,fn)=>{
+      export const onSnapshot=(ref,opts,fn,error)=>{
         const snapshot=()=>{
           const source = ref && ref.kind === "deletions" ? globalThis.__markers : globalThis.__serverNodes;
           return { metadata:{ fromCache:false, hasPendingWrites:false },
             docs:[...source.entries()].map(([id,data])=>entry(id,data)), docChanges:()=>[] };
         };
-        if(ref && ref.kind === "deletions") globalThis.deletionSnapshot=fn;
-        else globalThis.snapshot=fn;
+        if(ref && ref.kind === "deletions"){ globalThis.deletionSnapshot=fn; globalThis.deletionError=error; }
+        else { globalThis.snapshot=fn; globalThis.nodeError=error; }
+        globalThis.__subscriptions?.push(ref && ref.kind === "deletions" ? "deletions" : "nodes");
         if(globalThis.__autoSnapshot !== false) fn(snapshot());
         return ()=>{};
       };
@@ -107,14 +114,14 @@ function markerSnapshot(pairs) {
     docChanges: () => [] });
 }
 
-async function startSyncTest(t, { autoSnapshot = true } = {}) {
+async function resetSyncHarness(t, { owner = "fixture", autoSnapshot = true } = {}) {
   sync.stopSync();
   store.clearAll();
   for (const id of store.pendingDeletes()) store.dropTombstone(id);
   store.applyDeletionMarkers([]);
   disk.clear();
   disk.set(prefix + "seeded", "1");
-  disk.set(prefix + "sync-owner", "fixture");
+  if (owner) disk.set(prefix + "sync-owner", owner);
   globalThis.__serverNodes = new Map();
   globalThis.__markers = new Map();
   globalThis.__autoSnapshot = autoSnapshot;
@@ -122,12 +129,26 @@ async function startSyncTest(t, { autoSnapshot = true } = {}) {
   globalThis.__txReached = null;
   globalThis.__ackGate = null;
   globalThis.__ackReached = null;
+  globalThis.__readGate = null;
+  globalThis.__readReached = null;
+  globalThis.__subscriptions = [];
   store.boot();
   let flush = null;
-  t.mock.method(globalThis, "setTimeout", fn => { flush = fn; return 1; });
-  t.after(() => { sync.stopSync(); globalThis.__txGate?.resolve?.(); globalThis.__ackGate?.resolve?.(); });
+  const timers = [];
+  t.mock.method(globalThis, "setTimeout", fn => { flush = fn; timers.push(fn); return timers.length; });
+  t.after(() => {
+    sync.stopSync();
+    globalThis.__txGate?.resolve?.();
+    globalThis.__ackGate?.resolve?.();
+    globalThis.__readGate?.resolve?.();
+  });
+  return { timers, run: async () => { if (flush) await flush(); } };
+}
+
+async function startSyncTest(t, { autoSnapshot = true } = {}) {
+  const harness = await resetSyncHarness(t, { autoSnapshot });
   await sync.startSync({ uid: "fixture" });
-  return { run: async () => { if (flush) await flush(); } };
+  return harness;
 }
 
 const baseDoc = (id, at) => core.stampFields(null, {
@@ -641,4 +662,201 @@ test("C02 repeated recovery after a failed recovery write is idempotent", async 
     assert.equal(fresh.isPendingDelete("y"), false);
   }
   assert.deepEqual(firstRecovery.restorationConflict("y"), recovered.restorationConflict("y"));
+});
+
+function reorderMarker(marker) {
+  return {
+    deletedAt: marker.deletedAt,
+    revisions: marker.revisions.map((revision) => ({ at: revision.at, action: revision.action })),
+    state: marker.state,
+    supersededAt: marker.supersededAt,
+    updatedAt: marker.updatedAt,
+    id: marker.id,
+  };
+}
+
+test("R01 equivalent authoritative marker with reordered properties blocks delayed live resurrection", async t => {
+  const { run } = await startSyncTest(t);
+  store.save(item("book"));
+  await run();
+  store.remove("book");
+  await run();
+  const local = store.knownMarker("book");
+  assert.equal(local.state, "deleted");
+
+  const reordered = reorderMarker(local);
+  assert.notEqual(JSON.stringify(reordered), JSON.stringify(local));
+  markerSnapshot([["book", reordered]]);
+
+  notifyChange("added", "book", baseDoc("book", "2026-01-01T00:00:00.000Z"));
+
+  assert.equal(store.get("book"), null);
+  assert.equal(store.knownMarker("book").state, "deleted");
+  assert.equal(store.isPendingDelete("book"), false);
+});
+
+test("R01 compareMarkers is semantic, order-independent and distinguishes real revisions", () => {
+  const t0 = "2026-01-01T00:00:00.000Z";
+  const t1 = "2026-01-02T00:00:00.000Z";
+  const t2 = "2026-01-03T00:00:00.000Z";
+  const first = core.nextDeletionMarker("book", null, t0);
+  const restored = core.nextRestorationMarker("book", first, t1);
+  const second = core.nextDeletionMarker("book", restored, t2);
+
+  for (const marker of [first, restored, second]) {
+    assert.equal(core.compareMarkers(marker, reorderMarker(marker)), 0);
+    assert.equal(core.compareMarkers(reorderMarker(marker), marker), 0);
+  }
+  assert.equal(core.compareMarkers(first, second), -1);
+  assert.equal(core.compareMarkers(second, first), 1);
+  assert.ok(core.compareMarkers(second, restored) > 0);
+
+  const earlierA = core.nextDeletionMarker("book",
+    core.nextRestorationMarker("book", core.nextDeletionMarker("book", null, t0), t1), t2);
+  const earlierB = core.nextDeletionMarker("book",
+    core.nextRestorationMarker("book", core.nextDeletionMarker("book", null, "2025-12-31T00:00:00.000Z"), t1), t2);
+  assert.notEqual(core.compareMarkers(earlierA, earlierB), 0);
+  assert.equal(core.compareMarkers(earlierA, earlierB), -core.compareMarkers(earlierB, earlierA));
+  assert.equal(core.compareMarkers(earlierA, reorderMarker(earlierA)), 0);
+
+  const typed = { ...first, revisions: [{ action: "deleted", at: t0, note: 1 }] };
+  const typedString = { ...first, revisions: [{ action: "deleted", at: t0, note: "1" }] };
+  assert.notEqual(core.compareMarkers(first, typed), 0);
+  assert.notEqual(core.compareMarkers(typed, typedString), 0);
+});
+
+test("R02 obsolete firstMerge cannot clear a newer session's marker or resurrect a deleted record", async t => {
+  await resetSyncHarness(t, { owner: null, autoSnapshot: false });
+  const live = baseDoc("book", "2026-01-01T00:00:00.000Z");
+  globalThis.__serverNodes.set("book", live);
+  const readGate = Promise.withResolvers();
+  globalThis.__readGate = readGate;
+  globalThis.__readReached = Promise.withResolvers();
+
+  const oldStart = sync.startSync({ uid: "fixture" });
+  await globalThis.__readReached.promise;
+  sync.stopSync();
+
+  const marker = core.nextDeletionMarker("book", null, "2026-01-02T00:00:00.000Z");
+  globalThis.__markers.set("book", marker);
+  globalThis.__serverNodes.delete("book");
+  globalThis.__readGate = null;
+  globalThis.__readReached = null;
+  await sync.startSync({ uid: "fixture" });
+  const newSnapshot = globalThis.snapshot;
+  const newDeletion = globalThis.deletionSnapshot;
+  newSnapshot({ metadata: { fromCache: false, hasPendingWrites: false }, docs: [], docChanges: () => [] });
+  newDeletion({ metadata: { fromCache: false }, docs: [entry("book", marker)], docChanges: () => [] });
+  const subscriptions = globalThis.__subscriptions.length;
+  assert.equal(store.knownMarker("book").state, "deleted");
+  assert.equal(store.get("book"), null);
+  const status = sync.syncStatus();
+
+  readGate.resolve();
+  await oldStart;
+  await sleep(0);
+
+  assert.equal(store.knownMarker("book").state, "deleted");
+  assert.equal(store.get("book"), null);
+  assert.equal(globalThis.snapshot, newSnapshot);
+  assert.equal(globalThis.deletionSnapshot, newDeletion);
+  assert.equal(globalThis.__subscriptions.length, subscriptions);
+  assert.equal(sync.syncStatus(), status);
+  assert.notEqual(sync.syncStatus(), "idle");
+});
+
+test("R02 obsolete session callbacks cannot mutate markers or publish status", async t => {
+  const { run } = await startSyncTest(t);
+  store.save(item("book"));
+  await run();
+  store.remove("book");
+  await run();
+  markerSnapshot([["book", store.knownMarker("book")]]);
+  assert.equal(store.knownMarker("book").state, "deleted");
+
+  const oldSnapshot = globalThis.snapshot;
+  const oldDeletion = globalThis.deletionSnapshot;
+  const oldError = globalThis.nodeError;
+  sync.stopSync();
+
+  const marker = globalThis.__markers.get("book");
+  globalThis.__serverNodes = new Map();
+  globalThis.__markers = new Map([["book", marker]]);
+  await sync.startSync({ uid: "fixture" });
+  const status = sync.syncStatus();
+  assert.equal(store.knownMarker("book").state, "deleted");
+
+  oldDeletion({ metadata: { fromCache: false }, docs: [], docChanges: () => [] });
+  oldSnapshot({
+    metadata: { fromCache: false, hasPendingWrites: false },
+    docs: [entry("book", baseDoc("book", "2026-01-01T00:00:00.000Z"))],
+    docChanges: () => [{ type: "added", doc: entry("book", baseDoc("book", "2026-01-01T00:00:00.000Z")) }],
+  });
+  if (oldError) oldError({ code: "permission-denied", message: "obsolete" });
+  await sleep(0);
+
+  assert.equal(store.knownMarker("book").state, "deleted");
+  assert.equal(store.get("book"), null);
+  assert.equal(sync.syncStatus(), status);
+});
+
+test("R02 obsolete transaction cannot commit stale deletion over a newer session", async t => {
+  const { run } = await startSyncTest(t);
+  store.save(item("book"));
+  await run();
+  store.remove("book");
+  const txGate = Promise.withResolvers();
+  globalThis.__txGate = txGate;
+  globalThis.__txReached = Promise.withResolvers();
+  const pending = run();
+  await globalThis.__txReached.promise;
+
+  sync.stopSync();
+  const r1 = core.nextDeletionMarker("book", null, "2026-01-02T00:00:00.000Z");
+  const r1s = core.nextRestorationMarker("book", r1, "2026-01-03T00:00:00.000Z");
+  globalThis.__markers.set("book", r1s);
+  globalThis.__serverNodes.set("book", baseDoc("book", "2026-01-03T00:00:00.000Z"));
+  globalThis.__txGate = null;
+  globalThis.__txReached = null;
+  await sync.startSync({ uid: "fixture" });
+  assert.equal(store.knownMarker("book").state, "superseded");
+
+  txGate.resolve();
+  await pending;
+  await sleep(0);
+
+  assert.equal(globalThis.__markers.get("book").state, "superseded");
+  assert.ok(globalThis.__serverNodes.get("book"));
+  assert.equal(store.knownMarker("book").state, "superseded");
+});
+
+test("R02 obsolete scheduled work cannot flush a newer session", async t => {
+  const { run, timers } = await startSyncTest(t);
+  const oldTimer = timers[0];
+  sync.stopSync();
+  globalThis.__serverNodes = new Map();
+  globalThis.__markers = new Map();
+  await sync.startSync({ uid: "fixture" });
+  store.save(item("later"));
+
+  oldTimer();
+  await sleep(0);
+  assert.equal(globalThis.__serverNodes.has("later"), false);
+
+  await run();
+  assert.ok(globalThis.__serverNodes.get("later"));
+});
+
+test("R02 legitimate pending local changes survive synchronization restart", async t => {
+  const { run } = await startSyncTest(t);
+  store.save(item("book"));
+  await run();
+  store.remove("book");
+  sync.stopSync();
+  await sync.startSync({ uid: "fixture" });
+  assert.equal(store.isPendingDelete("book"), true);
+  assert.equal(store.get("book"), null);
+  await run();
+  assert.equal(globalThis.__serverNodes.has("book"), false);
+  assert.equal(store.isPendingDelete("book"), false);
 });
