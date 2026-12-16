@@ -418,6 +418,7 @@ try {
   await A("edit", r03Id, initial);
   await converge(r03Id, initial);
   await B("remember");
+  await A("hold");
   await A("pauseDelete");
   await A("remove", r03Id);
   await until("R03 deletion committed before acknowledgement", async () => {
@@ -426,14 +427,34 @@ try {
       && typeof marker.revisions[0].opId === "string" && !(await remote(r03Id));
   });
   const r03First = await A("marker", r03Id);
+  await until("R03 pending operation remains while listener delivery is held", async () => {
+    const a = await A("state", r03Id);
+    const op = await A("deletionOp", r03Id);
+    return a.queue.includes(r03Id) && op?.opId === r03First.revisions[0].opId;
+  });
+  const r03Pending = await A("deletionOp", r03Id);
   await A("stop");
+  await A("release");
+  await until("R03 pending operation survives stop and held listener release", async () => {
+    const a = await A("state", r03Id);
+    const op = await A("deletionOp", r03Id);
+    return a.waiting === 0 && a.queue.includes(r03Id) && op?.opId === r03Pending.opId;
+  });
   await B("restore");
   await until("B restoration supersedes R03 deletion", async () => {
     const marker = await B("marker", r03Id);
     return marker?.state === "superseded" && marker?.revisions?.length === 2
       && matches(await remote(r03Id), initial);
   });
+  const beforeRestart = await A("state", r03Id);
   assert.equal(await A("start"), uid);
+  await until("restarted session executes the pending deletion transaction", async () => {
+    const a = await A("state", r03Id);
+    const op = await A("deletionOp", r03Id);
+    return a.started > beforeRestart.started && a.finished > beforeRestart.finished
+      && a.queue.includes(r03Id) && op?.opId === r03Pending.opId;
+  });
+  const r03Restart = await A("state", r03Id);
   await until("A receives restored marker", async () => (await A("markerState", r03Id)) === "superseded");
   await A("releaseDelete");
   await until("A settles old deletion without replay", async () => {
@@ -452,6 +473,18 @@ try {
       && r03A.sync === "synced" && !r03A.queue.length,
     JSON.stringify({ A: r03A.meta, B: r03B.meta, server: r03Server, state: r03Marker?.state,
       revisions: r03Marker?.revisions?.length, queue: r03A.queue }));
+  check("R03 restarted session runs the deletion transaction and settles without a new revision",
+    r03Pending?.opId === r03First.revisions[0].opId
+      && r03Restart.queue.includes(r03Id)
+      && r03Restart.started > beforeRestart.started
+      && r03Restart.finished > beforeRestart.finished
+      && r03Marker?.revisions?.length === 2
+      && r03Marker.revisions[0].opId === r03Pending.opId
+      && !r03A.queue.length,
+    JSON.stringify({ pending: r03Pending?.opId, first: r03First.revisions[0].opId,
+      before: { started: beforeRestart.started, finished: beforeRestart.finished },
+      restarted: { started: r03Restart.started, finished: r03Restart.finished, queue: r03Restart.queue },
+      revisions: r03Marker?.revisions?.length }));
   await A("remove", r03Id);
   await converge(r03Id, null);
   const r03Next = await A("marker", r03Id);

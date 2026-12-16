@@ -97,6 +97,7 @@ const actions = {
   markerState(id) {
     return store.knownMarker(id)?.state ?? null;
   },
+  deletionOp(id) { return store.deletionOperation(id); },
   injectLive(id) {
     const at = new Date().toISOString();
     store.applyRemote([{ id, type: "movie", title: id, content: "", createdAt: at,

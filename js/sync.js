@@ -588,7 +588,13 @@ async function flush(sessionToken = session) {
       const settled = acked.stale ? (deletionMarkers.get(id) ?? result.marker) : result.marker;
       const active = isMarkerActive(settled);
       const stillOwn = isPendingDelete(id) && deletionOperation(id)?.opId === op.opId;
-      if (stillOwn) dropTombstone(id, op.opId);
+      if (stillOwn && !dropTombstone(id, op.opId)) {
+        activeFlush = null;
+        awaitingRemoval.delete(id);
+        setStatus("error", sessionToken);
+        console.warn("[sync] deletion retirement not durable; upload paused");
+        return;
+      }
       if (active) {
         remoteState.delete(id);
       } else if (stillOwn) {
@@ -616,7 +622,12 @@ async function flush(sessionToken = session) {
         if (result.conflict && sameIntent(restorationIntentRecord(node.id), intent)) {
           markRestorationConflict(node.id, markerForConflict(decision, result.marker));
         }
-        if (isPendingDelete(node.id)) dropTombstone(node.id);
+        if (isPendingDelete(node.id) && !dropTombstone(node.id)) {
+          activeFlush = null;
+          setStatus("error", sessionToken);
+          console.warn("[sync] deletion retirement not durable; upload paused");
+          return;
+        }
         continue;
       }
       awaitingRemoval.delete(node.id);

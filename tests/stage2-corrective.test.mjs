@@ -587,7 +587,7 @@ test("C02 interrupted replacement preserves prior restoration intent, bound revi
 });
 
 test("C02 interruption at every persistence boundary converges on load", async t => {
-  for (let boundary = 0; boundary <= 7; boundary += 1) {
+  for (let boundary = 0; boundary <= 8; boundary += 1) {
     await t.test("boundary " + boundary, async () => {
       const { store: s, first } = await seedPriorState();
       const initialNodes = JSON.parse(disk.get(prefix + "nodes"));
@@ -595,11 +595,11 @@ test("C02 interruption at every persistence boundary converges on load", async t
       await interruptedImport(
         () => s.importData({ nodes: [item("z")] }, { mode: "replace" }),
         boundary,
-        { crashOnJournalRemove: boundary === 7 },
+        { crashOnJournalRemove: boundary === 8 },
       );
       const fresh = await reloadStore();
       assert.equal(disk.has(prefix + "restore-ids"), false);
-      if (boundary < 7) {
+      if (boundary < 8) {
         assert.deepEqual(
           fresh.exportData().nodes.map(node => node.id).sort(),
           initialNodes.map(node => node.id).sort(),
@@ -628,7 +628,7 @@ test("C02 repeated recovery after a failed recovery write is idempotent", async 
   const { store: s, first } = await seedPriorState();
   await interruptedImport(
     () => s.importData({ nodes: [item("z")] }, { mode: "replace" }),
-    6,
+    7,
   );
   assert.ok(disk.has(prefix + "restore-ids"));
 
@@ -1205,4 +1205,306 @@ test("R03 backup import rolls back when deletion metadata persistence fails", as
   assert.equal(fresh.isPendingDelete("book"), true);
   assert.equal(fresh.deletionOperation("book")?.opId, before.opId);
   assert.equal(fresh.get("book"), null);
+});
+
+test("R03 replacement import stages new deletion metadata and fails cleanly when it cannot persist", async t => {
+  disk.clear();
+  disk.set(prefix + "seeded", "1");
+  const s = await reloadStore();
+  s.save(item("book"));
+  s.save(item("movie"));
+  const original = localStorage.setItem;
+  const mock = t.mock.method(localStorage, "setItem", (key, value) => {
+    if (key === prefix + "deletion-ops") throw new Error("quota");
+    return original(key, value);
+  });
+  assert.throws(() => s.importData({ nodes: [item("book")] }, { mode: "replace" }), /Backup import cancelled/);
+  mock.mock.restore();
+  const recovered = await reloadStore();
+  assert.deepEqual(recovered.exportData().nodes.map(node => node.id).sort(), ["book", "movie"]);
+  assert.equal(recovered.isPendingDelete("movie"), false);
+  assert.equal(recovered.deletionOperation("movie"), null);
+
+  recovered.importData({ nodes: [item("book")] }, { mode: "replace" });
+  const op = recovered.deletionOperation("movie");
+  assert.ok(op?.opId);
+  assert.equal(op.lifecycle, "create");
+  assert.equal(JSON.parse(disk.get(prefix + "deleted") || "[]").includes("movie"), true);
+  assert.equal(JSON.parse(disk.get(prefix + "deletion-ops") || "{}").movie?.opId, op.opId);
+  const again = await reloadStore();
+  assert.equal(again.deletionOperation("movie")?.opId, op.opId);
+});
+
+test("R03 partial deletion persistence preserves the intention and blocks unsafe dispatch", async t => {
+  const { run } = await startSyncTest(t);
+  store.save(item("book"));
+  await run();
+  assert.ok(globalThis.__serverNodes.get("book"));
+  let rejectQueue = true;
+  const original = localStorage.setItem;
+  const mock = t.mock.method(localStorage, "setItem", (key, value) => {
+    if (rejectQueue && key === prefix + "deleted") throw new Error("quota");
+    return original(key, value);
+  });
+  store.remove("book");
+  const op = store.deletionOperation("book");
+  assert.ok(op?.opId);
+  await run();
+  assert.ok(globalThis.__serverNodes.get("book"), "deletion dispatched without a durable queue");
+  assert.equal(globalThis.__markers.has("book"), false);
+  assert.equal(sync.syncStatus(), "error");
+  rejectQueue = false;
+  mock.mock.restore();
+
+  sync.stopSync();
+  store.boot();
+  assert.equal(store.isPendingDelete("book"), true);
+  assert.equal(store.deletionOperation("book")?.opId, op.opId);
+  assert.equal(store.get("book"), null);
+  store.boot();
+  assert.equal(store.isPendingDelete("book"), true);
+  assert.equal(store.deletionOperation("book")?.opId, op.opId);
+
+  await sync.startSync({ uid: "fixture" });
+  await run();
+  assert.equal(globalThis.__serverNodes.has("book"), false);
+  const marker = globalThis.__markers.get("book");
+  assert.equal(marker.state, "deleted");
+  assert.equal(marker.revisions.length, 1);
+  assert.equal(marker.revisions[0].opId, op.opId);
+  assert.equal(store.isPendingDelete("book"), false);
+  assert.equal(store.deletionOperation("book"), null);
+});
+
+test("R03 replacement import preserves existing deletion identity and stages new metadata at every boundary", async t => {
+  const setup = async () => {
+    disk.clear();
+    disk.set(prefix + "seeded", "1");
+    const s = await reloadStore();
+    s.save(item("book"));
+    s.save(item("movie"));
+    s.remove("movie");
+    return s;
+  };
+  const probe = await setup();
+  const totalWrites = await interruptedImport(
+    () => probe.importData({ nodes: [item("z")] }, { mode: "replace" }),
+    Infinity,
+  );
+  assert.ok(totalWrites >= 4);
+  for (let boundary = 0; boundary < totalWrites; boundary += 1) {
+    await t.test("interrupted at write " + boundary, async () => {
+      const s = await setup();
+      const before = s.deletionOperation("movie");
+      await interruptedImport(
+        () => s.importData({ nodes: [item("z")] }, { mode: "replace" }),
+        boundary,
+      );
+      const fresh = await reloadStore();
+      assert.equal(fresh.isPendingDelete("movie"), true);
+      assert.equal(fresh.deletionOperation("movie")?.opId, before.opId);
+      assert.deepEqual(fresh.deletionOperation("movie")?.context, before.context);
+      assert.equal(fresh.isPendingDelete("book"), false);
+      assert.equal(fresh.deletionOperation("book"), null);
+      assert.deepEqual(fresh.exportData().nodes.map(node => node.id), ["book"]);
+    });
+  }
+  await t.test("committed boundary", async () => {
+    const s = await setup();
+    const before = s.deletionOperation("movie");
+    await interruptedImport(
+      () => s.importData({ nodes: [item("z")] }, { mode: "replace" }),
+      totalWrites,
+      { crashOnJournalRemove: true },
+    );
+    const fresh = await reloadStore();
+    assert.equal(disk.has(prefix + "restore-ids"), false);
+    assert.deepEqual(fresh.exportData().nodes.map(node => node.id), ["z"]);
+    assert.equal(fresh.isPendingDelete("book"), true);
+    assert.equal(fresh.isPendingDelete("movie"), true);
+    assert.equal(fresh.deletionOperation("movie")?.opId, before.opId);
+    assert.deepEqual(fresh.deletionOperation("movie")?.context, before.context);
+    const bookOp = fresh.deletionOperation("book");
+    assert.ok(bookOp?.opId);
+    assert.equal(bookOp.lifecycle, "create");
+    assert.equal(JSON.parse(disk.get(prefix + "deletion-ops")).book?.opId, bookOp.opId);
+    const again = await reloadStore();
+    assert.equal(again.deletionOperation("book")?.opId, bookOp.opId);
+    assert.equal(again.deletionOperation("movie")?.opId, before.opId);
+  });
+});
+
+test("R03 replacement deletion staged by import is dispatched once with its persisted identity", async t => {
+  const harness = await resetSyncHarness(t);
+  const at = "2026-01-01T00:00:00.000Z";
+  const doc = baseDoc("book", at);
+  globalThis.__serverNodes.set("book", doc);
+  disk.set(prefix + "nodes", JSON.stringify([doc]));
+  const s = await reloadStore();
+  s.importData({ nodes: [item("z")] }, { mode: "replace" });
+  const op = s.deletionOperation("book");
+  assert.ok(op?.opId);
+  assert.equal(op.lifecycle, "create");
+  assert.deepEqual(JSON.parse(disk.get(prefix + "nodes")).map(node => node.id), ["z"]);
+  assert.equal(JSON.parse(disk.get(prefix + "deleted"))[0], "book");
+
+  store.boot();
+  await sync.startSync({ uid: "fixture" });
+  await harness.run();
+  assert.equal(globalThis.__serverNodes.has("book"), false);
+  const marker = globalThis.__markers.get("book");
+  assert.equal(marker.state, "deleted");
+  assert.equal(marker.revisions.length, 1);
+  assert.equal(marker.revisions[0].opId, op.opId);
+  assert.equal(store.isPendingDelete("book"), false);
+  assert.equal(store.deletionOperation("book"), null);
+});
+
+test("R03 orphan deletion metadata without lifecycle proof is held unresolved and never dispatched", async t => {
+  const harness = await resetSyncHarness(t);
+  const at = "2026-01-01T00:00:00.000Z";
+  const doc = baseDoc("book", at);
+  disk.set(prefix + "nodes", JSON.stringify([doc]));
+  disk.delete(prefix + "deleted");
+  disk.set(prefix + "deletion-ops", JSON.stringify({
+    book: { opId: "legacy-orphan", at, legacy: true, status: "pending", context: null },
+  }));
+  const fresh = await reloadStore();
+  assert.ok(fresh.get("book"));
+  assert.equal(fresh.isPendingDelete("book"), false);
+  assert.equal(fresh.deletionOperation("book")?.opId, "legacy-orphan");
+  assert.equal(fresh.deletionOperation("book")?.status, "ambiguous");
+  assert.deepEqual(fresh.flushableDeletes(), []);
+  assert.deepEqual(fresh.ambiguousDeletes(), ["book"]);
+  assert.equal(JSON.parse(disk.get(prefix + "deletion-ops")).book?.status, "ambiguous");
+  assert.equal((JSON.parse(disk.get(prefix + "deleted") || "[]")).includes("book"), false);
+  const again = await reloadStore();
+  assert.equal(again.get("book")?.id, "book");
+  assert.equal(again.isPendingDelete("book"), false);
+  assert.equal(again.deletionOperation("book")?.status, "ambiguous");
+
+  globalThis.__serverNodes.set("book", doc);
+  store.boot();
+  await sync.startSync({ uid: "fixture" });
+  await harness.run();
+  assert.ok(globalThis.__serverNodes.get("book"), "unresolved metadata authorized a deletion");
+  assert.equal(globalThis.__markers.has("book"), false);
+  assert.equal(sync.syncStatus(), "error");
+  assert.ok(store.get("book"));
+});
+
+test("R03 deletion retirement recovers at every persistence boundary without rebuilding the queue", async t => {
+  const setup = async () => {
+    disk.clear();
+    disk.set(prefix + "seeded", "1");
+    const s = await reloadStore();
+    s.save(item("book"));
+    s.remove("book");
+    return { s, op: s.deletionOperation("book") };
+  };
+  const probe = await setup();
+  let probeSteps = 0;
+  {
+    const setItem = localStorage.setItem;
+    const removeItem = localStorage.removeItem;
+    localStorage.setItem = (key, value) => { probeSteps += 1; setItem(key, value); };
+    localStorage.removeItem = (key) => { probeSteps += 1; removeItem(key); };
+    try {
+      assert.equal(probe.s.dropTombstone("book", probe.op.opId), true);
+    } finally {
+      localStorage.setItem = setItem;
+      localStorage.removeItem = removeItem;
+    }
+  }
+  assert.equal(probeSteps, 3);
+  for (let boundary = 0; boundary < probeSteps; boundary += 1) {
+    await t.test("interrupted at mutation " + boundary, async () => {
+      const { s, op } = await setup();
+      const originalSet = localStorage.setItem;
+      const originalRemove = localStorage.removeItem;
+      let step = 0;
+      let refused = false;
+      const guard = (fn) => {
+        if (step >= boundary) {
+          refused = true;
+          throw new Error("power lost");
+        }
+        step += 1;
+        return fn();
+      };
+      localStorage.setItem = (key, value) => guard(() => originalSet(key, value));
+      localStorage.removeItem = (key) => guard(() => originalRemove(key));
+      let result;
+      try {
+        result = s.dropTombstone("book", op.opId);
+      } finally {
+        localStorage.setItem = originalSet;
+        localStorage.removeItem = originalRemove;
+      }
+      assert.equal(result, false);
+      assert.equal(refused, true);
+      const fresh = await reloadStore();
+      assert.equal(fresh.get("book"), null);
+      if (boundary === 0) {
+        assert.equal(fresh.isPendingDelete("book"), true);
+        assert.equal(fresh.deletionOperation("book")?.opId, op.opId);
+      } else {
+        assert.equal(fresh.isPendingDelete("book"), false);
+        assert.equal(fresh.deletionOperation("book"), null);
+        assert.equal((JSON.parse(disk.get(prefix + "deleted") || "[]")).includes("book"), false);
+        assert.equal(JSON.parse(disk.get(prefix + "deletion-ops") || "{}").book, undefined);
+      }
+      const again = await reloadStore();
+      assert.equal(again.isPendingDelete("book"), fresh.isPendingDelete("book"));
+      assert.equal(again.deletionOperation("book")?.opId ?? null, fresh.deletionOperation("book")?.opId ?? null);
+    });
+  }
+  await t.test("a durable retirement marker never deletes an intervening restoration", async () => {
+    disk.clear();
+    disk.set(prefix + "seeded", "1");
+    const seeded = await reloadStore();
+    seeded.save(item("book"));
+    const stored = disk.get(prefix + "nodes");
+    disk.clear();
+    disk.set(prefix + "seeded", "1");
+    disk.set(prefix + "nodes", stored);
+    disk.set(prefix + "deleted", JSON.stringify(["book"]));
+    disk.set(prefix + "deletion-ops", JSON.stringify({
+      book: {
+        opId: "retiring-op",
+        at: "2026-01-01T00:00:00.000Z",
+        legacy: false,
+        status: "pending",
+        lifecycle: "retire",
+        context: null,
+      },
+    }));
+    const kept = await reloadStore();
+    assert.equal(kept.get("book")?.id, "book");
+    assert.equal(kept.isPendingDelete("book"), false);
+    assert.equal(kept.deletionOperation("book"), null);
+    assert.equal(JSON.parse(disk.get(prefix + "deleted")).includes("book"), false);
+  });
+});
+
+test("R03 deletion that cannot persist any metadata keeps the stored record on reload", async t => {
+  disk.clear();
+  disk.set(prefix + "seeded", "1");
+  const s = await reloadStore();
+  s.save(item("book"));
+  const original = localStorage.setItem;
+  const mock = t.mock.method(localStorage, "setItem", (key, value) => {
+    if (key === prefix + "deletion-ops" || key === prefix + "deleted") throw new Error("quota");
+    return original(key, value);
+  });
+  s.remove("book");
+  assert.equal(s.isPendingDelete("book"), true);
+  assert.equal(s.deletionOperation("book")?.status, "pending");
+  mock.mock.restore();
+  const stored = JSON.parse(disk.get(prefix + "nodes") || "[]");
+  assert.equal(stored.some(node => node.id === "book"), true);
+  const fresh = await reloadStore();
+  assert.equal(fresh.get("book")?.id, "book");
+  assert.equal(fresh.isPendingDelete("book"), false);
+  assert.equal(fresh.deletionOperation("book"), null);
 });
