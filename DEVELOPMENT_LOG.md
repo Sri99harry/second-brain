@@ -169,3 +169,32 @@ Restoration semantics: only explicit import records durable restoration intent; 
 - Upload barrier: while authoritative snapshots are unavailable (especially offline on first sign-in), edits remain local and uploads stay paused; the 10-second timeout switches status to `error` without opening the barrier. Reconnect and an authoritative snapshot are required to resume.
 - Marker retention is indefinite by design: the `deletions` collection grows without a sweep. Operational impact is expected to be small, but backups, exports and rule changes must retain marker documents and revision history.
 - Rollback after cloud metadata changes requires the forward-fix or additive-rule sequence above; reverting client code alone leaves markers and `fm` uninterpreted by old clients.
+
+### Stage 2B corrective pass C01, C02, H01–H03
+
+Built on `b9b64b71bd7cd119a2af6376ae3e29020c313731` on `development`; no production Firebase, production rules, UI, service worker or architecture changes. Regression tests failed before each correction and pass with it.
+
+- **C01 transactional field merge — `js/sync.js`.** `safeWriteNode` reads the deletion marker and live node inside the client transaction and merges the local node against the latest server document with `mergeNodes` before writing, so concurrent edits to different fields survive. Committed merged results are reconciled into `remoteState` and the local store via `applyRemote`; edits made while a transaction was pending are re-merged rather than overwritten.
+- **C02 direction-aware recovery — `js/store.js`.** The recovery journal is versioned `{ version: 2, restored, removed }`. Interrupted replacement imports record removed ids separately, and interrupted intentional restorations record restored ids. `recoverRestore()` restores intent only for recorded `restored` ids; a leftover local record from an interrupted removal never manufactures restoration intent. Legacy array journals reconcile membership only.
+- **H01 delayed removal — `js/store.js`.** Stale removal notifications no longer strip a node that has a legitimate pending restoration intent or a recorded conflict.
+- **H02 revision-bound restoration — `js/sync-core.js`, `js/store.js`, `js/sync.js`.** Active marker deletion revision is derived from revision history (`index:timestamp`, legacy fallback `legacy:<deletedAt>`). `restorationAuthorized()` accepts an intent bound to the current active marker revision, or an unbound intent only when the marker's deletion is not newer. Older restoration intent cannot supersede a subsequent legitimate deletion; the local node is preserved and marked as a conflict (`sb:v1:restoration-conflicts`) for explicit reconciliation through intentional import, which binds authorization to the current revision and supersedes the marker atomically.
+- **H03 listener consistency — `js/store.js`, `js/sync.js`.** Active markers confirmed by the authoritative deletion listener are tracked so incoming live node snapshots are ignored while a marker is active regardless of node/marker callback order; when markers are superseded or resolved, held live documents are re-applied. Local marker applications pass `authoritative: false`. The distinction matters: listener-confirmed markers (and the first-sign-in marker snapshot) populate the in-memory `authoritativeActive` set and override live node notifications, while markers produced by a local delete or restoration transaction are recorded in `deletionMarkers` for write blocking and planning but never enter `authoritativeActive`. Locally transacted markers must not suppress a newer live node snapshot, because an independent remote recreation can legitimately end deletion protection without a delete echo; treating local markers as authoritative would break the V02 protection tests. Restart limitation: `authoritativeActive` is not persisted, so after a reload or restart the startup guarantee depends on the authoritative marker snapshot arriving (the upload barrier stays closed until it does); a live node delivered before that snapshot can appear locally until the marker snapshot removes it, after which held live documents are re-checked and replayed.
+
+Tests added:
+- `tests/stage2-corrective.test.mjs` (7 Node tests): C01 transactional merge, C01 pending-transaction local edits reconciled, C02 interrupted replacement removal, C02 direction-aware journal, H01 stale removal preserves restoration, H02 older intent vs later deletion revision with explicit reconciliation, H03 marker/node callback order consistency.
+- Emulator (`tests/emulator/`): transaction pause/release hooks and 3 new checks — C01 transactional merge against real Firestore, H02 older restoration intent conflict, H02 explicit restoration supersedes current deletion revision. Existing assertions preserved; adapter state only adds `txWaiting`, `restoring`, `conflict`.
+
+Verification (2026-12-16): `node --test tests/*.test.mjs` — 51 passed, 0 failed, 0 skipped (44 existing + 7 new). `bash tests/emulator/run.sh` — 29 checks, 29 passed, 0 failed (26 existing + 3 new). Existing assertions were not removed, weakened, skipped or modified.
+
+#### Unresolved limitations and mandatory pre-deployment work
+
+The following are explicit remaining pre-deployment requirements; they were out of scope for this pass and must be completed before rollout:
+
+- **H04:** Enforce deletion-history preservation, valid marker transitions and atomic node/marker consistency through security rules.
+- **M01:** Validate mixed-version compatibility and retire older v74 clients safely.
+- **M02:** Validate reconnect readiness, listener failures, retry behavior and accurate synchronization status.
+- **M03:** Establish marker-preserving disaster recovery and backup procedures.
+- Device clock skew still decides field-stamp ties; merged convergence is guaranteed, true ordering is not.
+- Legacy records without `fm` merge at document level last-writer-wins.
+- Conflicted records require explicit intentional import to reconcile; there is no interactive conflict UI in this pass.
+- Mixed-version window and rollback caveats from Phase 2 still apply; enforcing production rules must wait for rollout of this client and for completion of H04 and M01–M03.

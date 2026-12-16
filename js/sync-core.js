@@ -232,6 +232,42 @@ export function planMerge(localNodes, remoteDocs) {
   return { upserts, incoming };
 }
 
+// A deletion revision identifies one specific deletion in the marker's history.
+// Index + timestamp keeps two deletions in the same millisecond distinct.
+export function activeDeletionRevision(marker) {
+  if (!isMarkerActive(marker)) return null;
+  const revisions = Array.isArray(marker.revisions) ? marker.revisions : [];
+  for (let i = revisions.length - 1; i >= 0; i--) {
+    if (revisions[i]?.action === "deleted") return `${i}:${String(revisions[i].at ?? "")}`;
+  }
+  return marker.deletedAt ? `legacy:${String(marker.deletedAt)}` : null;
+}
+
+export function activeDeletionAt(marker) {
+  if (!isMarkerActive(marker)) return null;
+  const revisions = Array.isArray(marker.revisions) ? marker.revisions : [];
+  for (let i = revisions.length - 1; i >= 0; i--) {
+    if (revisions[i]?.action === "deleted") {
+      return String(revisions[i].at ?? marker.deletedAt ?? "");
+    }
+  }
+  return marker.deletedAt == null ? null : String(marker.deletedAt);
+}
+
+// Restoration authorization is bound to the deletion revision it was created
+// for. Unbound intent (offline/legacy) may only supersede a deletion that is
+// not newer than the intent itself.
+export function restorationAuthorized(intent, marker) {
+  if (!isMarkerActive(marker)) return true;
+  if (!intent) return false;
+  const revision = typeof intent === "string" ? null : intent.revision ?? null;
+  const at = typeof intent === "string" ? intent : intent.at ?? "";
+  if (revision) return activeDeletionRevision(marker) === revision;
+  const deletedAt = activeDeletionAt(marker);
+  if (!deletedAt) return false;
+  return time(deletedAt) <= time(at);
+}
+
 // Durable deletion markers live outside the node document so an old copy of a
 // node cannot undo a deletion simply by being uploaded with a newer clock.
 // Markers are never removed: restoration keeps the marker and appends a

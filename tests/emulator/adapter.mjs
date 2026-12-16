@@ -30,7 +30,8 @@ export async function login(name) {
 }
 
 // Hold actual SDK callbacks at the application boundary for deterministic races.
-export const gate = { hold: false, queue: [], ack: null, started: 0, finished: 0, network: true };
+export const gate = { hold: false, queue: [], ack: null, txPause: null, txWaiting: false,
+  started: 0, finished: 0, network: true };
 export async function disableNetwork(firestore) {
   gate.network = false;
   await sdkDisableNetwork(firestore);
@@ -57,6 +58,11 @@ export async function runTransaction(firestore, updateFunction) {
     const error = new Error("offline");
     error.code = "unavailable";
     throw error;
+  }
+  if (gate.txPause) {
+    gate.txWaiting = true;
+    await gate.txPause.promise;
+    gate.txWaiting = false;
   }
   gate.started++;
   const result = await runSdkTransaction(firestore, updateFunction);

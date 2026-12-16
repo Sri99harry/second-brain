@@ -19,18 +19,22 @@ import {
   dropTombstone,
   get,
   isPendingDelete,
+  markRestorationConflict,
   nodeMap,
   pendingDeletes,
   restorationIntent,
+  restorationIntentRecord,
   restorationIntents,
   subscribe,
 } from "./store.js";
 import {
   isMarkerActive,
+  mergeNodes,
   nextDeletionMarker,
   nextRestorationMarker,
   planLocalWrites,
   planMerge,
+  restorationAuthorized,
   shouldApplyRemote,
 } from "./sync-core.js";
 
@@ -332,6 +336,16 @@ function onDeletionSnapshot(snapshot) {
     }
     deletionMarkers = new Map(list.map((marker) => [String(marker.id), marker]));
     applyDeletionMarkers(list);
+    // A live node document may have arrived while this marker was still active.
+    // Once the marker is gone or superseded, re-apply the held server copy so
+    // the final state does not depend on listener callback order.
+    const replays = [];
+    for (const [id, doc] of remoteState) {
+      if (doc?.deleted) continue;
+      if (isMarkerActive(deletionMarkers.get(id))) continue;
+      if (shouldApplyRemote(doc, get(id))) replays.push(doc);
+    }
+    if (replays.length) applyRemote(replays);
   } finally {
     applying = false;
   }
@@ -367,23 +381,33 @@ function clearSettledRestorations() {
 
 async function safeWriteNode(owner, node, intent) {
   const id = node.id;
-  const { id: _ignored, ...fields } = node;
   const at = new Date().toISOString();
   return runTransaction(db, async (transaction) => {
     const markerRef = deletionDocument(owner, id);
-    const snap = await transaction.get(markerRef);
-    const exists = typeof snap?.exists === "function" ? snap.exists() : Boolean(snap?.exists);
-    const marker = exists ? snap.data() : null;
-    if (isMarkerActive(marker) && !intent) {
-      return { written: false, blocked: true, marker };
+    const nodeRef = nodeDocument(owner, id);
+    const markerSnap = await transaction.get(markerRef);
+    const nodeSnap = await transaction.get(nodeRef);
+    const markerExists = typeof markerSnap?.exists === "function" ? markerSnap.exists() : Boolean(markerSnap?.exists);
+    const nodeExists = typeof nodeSnap?.exists === "function" ? nodeSnap.exists() : Boolean(nodeSnap?.exists);
+    const marker = markerExists ? markerSnap.data() : null;
+    const serverNode = nodeExists ? { ...(nodeSnap.data() || {}), id } : null;
+    if (isMarkerActive(marker)) {
+      if (!intent) return { written: false, blocked: true, marker };
+      if (!restorationAuthorized(intent, marker)) {
+        return { written: false, blocked: true, conflict: true, marker };
+      }
     }
     let nextMarker = marker;
-    if (isMarkerActive(marker) && intent) {
+    if (isMarkerActive(marker)) {
       nextMarker = nextRestorationMarker(id, marker, at);
       if (nextMarker) transaction.set(markerRef, nextMarker);
     }
-    transaction.set(nodeDocument(owner, id), { ...fields, id, deleted: false });
-    return { written: true, blocked: false, marker: nextMarker };
+    // Merge against the document read inside this transaction so concurrent
+    // edits to different fields on other devices are preserved.
+    const merged = serverNode && !serverNode.deleted ? mergeNodes(node, serverNode) : { ...node };
+    const committed = { ...merged, id, deleted: false };
+    transaction.set(nodeRef, committed);
+    return { written: true, blocked: false, marker: nextMarker, node: committed };
   });
 }
 
@@ -437,26 +461,31 @@ async function flush() {
       if (activeFlush !== token) return;
       remoteState.delete(id);
       if (marker) deletionMarkers.set(id, marker);
-      applyDeletionMarkers([...deletionMarkers.values()]);
+      applyDeletionMarkers([...deletionMarkers.values()], { authoritative: false });
       if (isPendingDelete(id)) dropTombstone(id);
     }
     for (const node of writes) {
       if (get(node.id) !== node) continue;
-      const result = await safeWriteNode(owner, node, restorationIntent(node.id));
+      const result = await safeWriteNode(owner, node, restorationIntentRecord(node.id));
       if (activeFlush !== token) return;
       if (result?.blocked) {
         if (result.marker) deletionMarkers.set(node.id, result.marker);
         remoteState.delete(node.id);
-        applyDeletionMarkers([...deletionMarkers.values()]);
+        if (result.conflict) markRestorationConflict(node.id, result.marker);
+        applyDeletionMarkers([...deletionMarkers.values()], { authoritative: false });
         if (isPendingDelete(node.id)) dropTombstone(node.id);
         continue;
       }
       awaitingRemoval.delete(node.id);
-      remoteState.set(node.id, asRemoteState({ ...node, id: node.id }));
+      const committed = result?.node ? { ...result.node, id: node.id } : { ...node, id: node.id };
+      remoteState.set(node.id, asRemoteState(committed));
       if (result?.marker) {
         deletionMarkers.set(node.id, result.marker);
-        applyDeletionMarkers([...deletionMarkers.values()]);
+        applyDeletionMarkers([...deletionMarkers.values()], { authoritative: false });
       }
+      // Reconcile the committed merge locally without discarding edits made
+      // while this transaction was pending; applyRemote keeps newer field stamps.
+      applyRemote([committed]);
       clearRestoration(node.id);
     }
   } catch (error) {
@@ -509,27 +538,30 @@ async function firstMerge(owner) {
   remoteState = new Map(remoteDocsAll.map((doc) => [doc.id, asRemoteState(doc)]));
   for (const node of upserts) {
     if (!get(node.id)) continue;
-    const result = await safeWriteNode(owner, node, Boolean(restorationIntent(node.id)));
+    const result = await safeWriteNode(owner, node, restorationIntentRecord(node.id));
     if (result?.blocked) {
       if (result.marker) deletionMarkers.set(node.id, result.marker);
       remoteState.delete(node.id);
+      if (result.conflict) markRestorationConflict(node.id, result.marker);
       applying = true;
       try {
-        applyDeletionMarkers([...deletionMarkers.values()]);
+        applyDeletionMarkers([...deletionMarkers.values()], { authoritative: false });
       } finally {
         applying = false;
       }
       continue;
     }
-    remoteState.set(node.id, asRemoteState({ ...node, id: node.id }));
+    const committed = result?.node ? { ...result.node, id: node.id } : { ...node, id: node.id };
+    remoteState.set(node.id, asRemoteState(committed));
     if (result?.marker) {
       deletionMarkers.set(node.id, result.marker);
-      applying = true;
-      try {
-        applyDeletionMarkers([...deletionMarkers.values()]);
-      } finally {
-        applying = false;
-      }
+    }
+    applying = true;
+    try {
+      if (result?.marker) applyDeletionMarkers([...deletionMarkers.values()], { authoritative: false });
+      applyRemote([committed]);
+    } finally {
+      applying = false;
     }
     clearRestoration(node.id);
   }

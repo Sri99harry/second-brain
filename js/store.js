@@ -2,7 +2,14 @@ import { extractLinks, extractTags, resolveLinks, TYPES } from "./parser.js";
 import { linkedWithIn, progressIn } from "./para.js";
 import { seedNodes } from "./seed.js";
 import { titleKey, relaxedKey } from "./util.js";
-import { isMarkerActive, mergeNodes, shouldApplyRemote, stampFields } from "./sync-core.js";
+import {
+  activeDeletionRevision,
+  isMarkerActive,
+  mergeNodes,
+  restorationAuthorized,
+  shouldApplyRemote,
+  stampFields,
+} from "./sync-core.js";
 
 const NODES_KEY = "sb:v1:nodes";
 const SETTINGS_KEY = "sb:v1:settings";
@@ -10,6 +17,8 @@ const SEEDED_KEY = "sb:v1:seeded";
 const DELETED_KEY = "sb:v1:deleted";
 const RESTORE_IDS_KEY = "sb:v1:restore-ids";
 const RESTORATIONS_KEY = "sb:v1:restorations";
+const RESTORATION_REVISIONS_KEY = "sb:v1:restoration-revisions";
+const CONFLICTS_KEY = "sb:v1:restoration-conflicts";
 
 const DEFAULT_SETTINGS = {
   geminiKey: "",
@@ -33,6 +42,18 @@ const restorations = new Map(
   Object.entries(readJSON(RESTORATIONS_KEY, {}) || {})
     .filter(([id, at]) => typeof id === "string" && typeof at === "string"),
 );
+// Which deletion revision each restoration intent is authorized to supersede.
+// Missing entries are legacy/offline intents authorized by timestamp instead.
+const restorationRevisions = new Map(
+  Object.entries(readJSON(RESTORATION_REVISIONS_KEY, {}) || {})
+    .filter(([id, revision]) => typeof id === "string" && typeof revision === "string"),
+);
+// Conflicting local copies kept for explicit reconciliation after an older
+// restoration intent met a newer deletion revision.
+const conflicts = new Map(
+  Object.entries(readJSON(CONFLICTS_KEY, {}) || {})
+    .filter(([id, info]) => typeof id === "string" && info && typeof info === "object"),
+);
 // Latest deletion marker per id, refreshed from the authoritative listener.
 let deletionMarkers = new Map();
 
@@ -48,9 +69,43 @@ export function restorationIntents() {
   return new Map(restorations);
 }
 
-export function clearRestoration(id) {
-  if (!restorations.delete(id)) return false;
+export function restorationIntentRecord(id) {
+  const at = restorations.get(id);
+  if (at === undefined) return null;
+  return { at, revision: restorationRevisions.get(id) ?? null };
+}
+
+export function restorationRevision(id) {
+  return restorationRevisions.get(id) ?? null;
+}
+
+export function restorationConflict(id) {
+  return conflicts.get(id) ?? null;
+}
+
+export function markRestorationConflict(id, marker) {
+  if (!restorations.has(id) && !conflicts.has(id)) return null;
+  const info = {
+    at: new Date().toISOString(),
+    intentAt: restorations.get(id) ?? null,
+    boundRevision: restorationRevisions.get(id) ?? null,
+    markerRevision: marker ? activeDeletionRevision(marker) : null,
+  };
+  conflicts.set(id, info);
+  restorations.delete(id);
+  restorationRevisions.delete(id);
   persistRestorations();
+  persistRestorationRevisions();
+  persistConflicts();
+  return info;
+}
+
+export function clearRestoration(id) {
+  const had = restorations.delete(id);
+  const revision = restorationRevisions.delete(id);
+  if (!had && !revision) return false;
+  persistRestorations();
+  persistRestorationRevisions();
   return true;
 }
 
@@ -65,11 +120,39 @@ function persistRestorations(queue = restorations) {
   }
 }
 
+function persistRestorationRevisions(queue = restorationRevisions) {
+  try {
+    if (!queue.size) localStorage.removeItem(RESTORATION_REVISIONS_KEY);
+    else localStorage.setItem(RESTORATION_REVISIONS_KEY, JSON.stringify(Object.fromEntries(queue)));
+    return true;
+  } catch {
+    storageState = "error";
+    return false;
+  }
+}
+
+function persistConflicts(queue = conflicts) {
+  try {
+    if (!queue.size) localStorage.removeItem(CONFLICTS_KEY);
+    else localStorage.setItem(CONFLICTS_KEY, JSON.stringify(Object.fromEntries(queue)));
+    return true;
+  } catch {
+    storageState = "error";
+    return false;
+  }
+}
+
+// IDs whose current active marker came from an authoritative deletion
+// listener snapshot. Those markers override live node notifications in either
+// callback order (H03); locally transacted markers let a newer remote
+// recreation through as before (V02).
+const authoritativeActive = new Set();
+
 // Active deletion markers are authoritative over stale live copies. An
 // intentional restoration keeps its local node so the transactional upload can
 // supersede the marker; every other local copy is removed without queuing a
 // fresh delete (the cloud record is already gone).
-export function applyDeletionMarkers(list) {
+export function applyDeletionMarkers(list, { authoritative = true } = {}) {
   const markers = new Map();
   for (const marker of Array.isArray(list) ? list : []) {
     const id = String(marker?.id ?? "");
@@ -77,13 +160,50 @@ export function applyDeletionMarkers(list) {
   }
   deletionMarkers = markers;
   const active = new Set();
+  let conflictChanged = false;
+  let restorationChanged = false;
+  let revisionChanged = false;
   for (const [id, marker] of markers) {
-    if (isMarkerActive(marker)) active.add(id);
+    if (!isMarkerActive(marker)) continue;
+    active.add(id);
   }
+  if (authoritative) {
+    authoritativeActive.clear();
+    for (const id of active) authoritativeActive.add(id);
+  } else {
+    for (const id of [...authoritativeActive]) {
+      if (!active.has(id)) authoritativeActive.delete(id);
+    }
+  }
+  for (const [id, marker] of markers) {
+    if (!isMarkerActive(marker)) continue;
+    if (!restorations.has(id)) continue;
+    const intent = {
+      at: restorations.get(id),
+      revision: restorationRevisions.get(id) ?? null,
+    };
+    if (restorationAuthorized(intent, marker)) continue;
+    // The marker carries a later deletion revision than this restoration was
+    // authorized for. Stop trying to supersede it and keep the local copy.
+    conflicts.set(id, {
+      at: new Date().toISOString(),
+      intentAt: intent.at,
+      boundRevision: intent.revision,
+      markerRevision: activeDeletionRevision(marker),
+    });
+    restorations.delete(id);
+    restorationRevisions.delete(id);
+    conflictChanged = true;
+    restorationChanged = true;
+    revisionChanged = true;
+  }
+  if (restorationChanged) persistRestorations();
+  if (revisionChanged) persistRestorationRevisions();
+  if (conflictChanged) persistConflicts();
   let changed = false;
   const keep = [];
   for (const node of nodes) {
-    if (active.has(node.id) && !restorations.has(node.id)) {
+    if (active.has(node.id) && !restorations.has(node.id) && !conflicts.has(node.id)) {
       changed = true;
       continue;
     }
@@ -283,27 +403,46 @@ function reindexAll(records = nodes) {
 }
 
 // On interruption, the persisted library decides which queue changes committed.
-// Only reconcile IDs whose membership changed during this import.
+// The journal records direction: restored ids are explicit restorations; ids
+// removed by a replacement import never gain restoration intent just because
+// the old node is still present when the journal is replayed.
 function recoverRestore(stored) {
-  const affected = readJSON(RESTORE_IDS_KEY, null);
-  if (!Array.isArray(affected) || !Array.isArray(stored)) return;
+  const journal = readJSON(RESTORE_IDS_KEY, null);
+  if (!journal || !Array.isArray(stored)) return;
   const live = new Set(stored.map(node => node.id));
-  let restored = false;
-  for (const id of affected) {
+  const structured = !Array.isArray(journal) && typeof journal === "object";
+  const restoredIds = structured
+    ? (Array.isArray(journal.restored) ? journal.restored.filter(id => typeof id === "string") : [])
+    : journal.filter(id => typeof id === "string");
+  const removedIds = structured
+    ? (Array.isArray(journal.removed) ? journal.removed.filter(id => typeof id === "string") : [])
+    : [];
+  let tombChanged = false;
+  let restoredChanged = false;
+  let revisionChanged = false;
+  const reconcile = (id, intentional) => {
     if (live.has(id)) {
-      tombstones.delete(id);
-      if (!restorations.has(id)) {
+      if (tombstones.delete(id)) tombChanged = true;
+      if (intentional && !restorations.has(id)) {
         restorations.set(id, new Date().toISOString());
-        restored = true;
+        restoredChanged = true;
       }
     } else {
-      tombstones.add(id);
-      if (restorations.delete(id)) restored = true;
+      if (!tombstones.has(id)) {
+        tombstones.add(id);
+        tombChanged = true;
+      }
+      if (restorations.delete(id)) restoredChanged = true;
+      if (restorationRevisions.delete(id)) revisionChanged = true;
     }
-  }
-  const tombOk = persistTombstones();
-  const restoreOk = restored ? persistRestorations() : true;
-  if (tombOk && restoreOk) localStorage.removeItem(RESTORE_IDS_KEY);
+  };
+  // Legacy array journals did not record direction; reconcile membership only.
+  for (const id of restoredIds) reconcile(id, structured);
+  for (const id of removedIds) reconcile(id, false);
+  const tombOk = tombChanged ? persistTombstones() : true;
+  const restoreOk = restoredChanged ? persistRestorations() : true;
+  const revisionOk = revisionChanged ? persistRestorationRevisions() : true;
+  if (tombOk && restoreOk && revisionOk) localStorage.removeItem(RESTORE_IDS_KEY);
 }
 
 export function boot() {
@@ -369,7 +508,7 @@ export function save(input, { silent = false } = {}) {
   // Ordinary edits never restore a record with an active durable deletion
   // marker. Only an explicit import (restoration intent) may supersede it.
   const marker = deletionMarkers.get(clean.id);
-  if (!restorations.has(clean.id) && isMarkerActive(marker)) {
+  if (!restorations.has(clean.id) && !conflicts.has(clean.id) && isMarkerActive(marker)) {
     return null;
   }
 
@@ -403,7 +542,11 @@ export function remove(id, { silent = false } = {}) {
   nodes = nodes.filter((node) => node.id !== id);
   if (nodes.length !== before) {
     tombstones.add(id);
-    if (restorations.delete(id)) persistRestorations();
+    const hadRestoration = restorations.delete(id);
+    const hadRevision = restorationRevisions.delete(id);
+    if (hadRestoration) persistRestorations();
+    if (hadRevision || hadRestoration) persistRestorationRevisions();
+    if (conflicts.delete(id)) persistConflicts();
     persistTombstones();
     if (!silent) {
       persistNodes();
@@ -428,6 +571,9 @@ export function applyRemote(list) {
     const id = String(raw?.id ?? "");
     if (!id) continue;
     if (raw.deleted) {
+      // A pending restoration or preserved conflict copy survives a stale
+      // removal notification; explicit reconciliation decides its fate.
+      if (restorations.has(id) || conflicts.has(id)) continue;
       if (map.delete(id)) changed = true;
       continue;
     }
@@ -435,6 +581,9 @@ export function applyRemote(list) {
     // before that delete must not put the node back on screen.
     if (tombstones.has(id)) continue;
     const incoming = normalise(raw);
+    // A listener-confirmed active marker wins over a live node notification
+    // whichever callback fires first.
+    if (authoritativeActive.has(id)) continue;
     const existing = map.get(id);
     if (!existing) {
       map.set(id, incoming);
@@ -561,14 +710,15 @@ export function importData(payload, { mode = "replace" } = {}) {
   reindexAll(nextNodes);
   const live = new Set(nextNodes.map(node => node.id));
   const nextDeletes = new Set(tombstones);
-  const affected = [];
+  const restoredIds = [];
   for (const id of live) {
-    if (nextDeletes.delete(id)) affected.push(id);
+    if (nextDeletes.delete(id)) restoredIds.push(id);
   }
+  const removedIds = [];
   for (const { id } of nodes) {
     if (!live.has(id) && !nextDeletes.has(id)) {
       nextDeletes.add(id);
-      affected.push(id);
+      removedIds.push(id);
     }
   }
   const now = new Date().toISOString();
@@ -576,18 +726,38 @@ export function importData(payload, { mode = "replace" } = {}) {
   for (const id of [...nextRestorations.keys()]) {
     if (!live.has(id)) nextRestorations.delete(id);
   }
-  // Bringing back a node that was not live here (or was pending delete) is an
-  // explicit restoration. New ids from an import are recorded too, and sync
-  // clears the intent once no cloud marker is active for them.
+  const nextRevisions = new Map(restorationRevisions);
+  for (const id of [...nextRevisions.keys()]) {
+    if (!live.has(id) || !nextRestorations.has(id)) nextRevisions.delete(id);
+  }
+  const nextConflicts = new Map(conflicts);
+  for (const id of [...nextConflicts.keys()]) {
+    if (!live.has(id)) nextConflicts.delete(id);
+  }
+  // Bringing back a node that was not live here (or was pending delete), or
+  // explicitly importing a conflicted local record, is an explicit
+  // restoration. New ids from an import are recorded too, and sync clears the
+  // intent once no cloud marker is active for them.
+  const restoredSet = new Set(restoredIds);
   for (const id of live) {
-    if ((affected.includes(id) || !existingIds.has(id)) && !nextRestorations.has(id)) {
-      nextRestorations.set(id, now);
-    }
+    const explicit = restoredSet.has(id) || !existingIds.has(id) || conflicts.has(id);
+    if (!explicit) continue;
+    nextConflicts.delete(id);
+    if (nextRestorations.has(id)) continue;
+    nextRestorations.set(id, now);
+    const marker = deletionMarkers.get(id);
+    if (isMarkerActive(marker)) nextRevisions.set(id, activeDeletionRevision(marker));
+    else nextRevisions.delete(id);
   }
   const restorationsChanged = nextRestorations.size !== restorations.size
     || [...nextRestorations].some(([id, at]) => restorations.get(id) !== at);
+  const revisionsChanged = nextRevisions.size !== restorationRevisions.size
+    || [...nextRevisions].some(([id, revision]) => restorationRevisions.get(id) !== revision);
+  const conflictsChanged = nextConflicts.size !== conflicts.size
+    || [...nextConflicts].some(([id, info]) => JSON.stringify(conflicts.get(id)) !== JSON.stringify(info));
   const includeSettings = payload?.settings && typeof payload.settings === "object";
   const nextSettings = includeSettings ? { ...settings, ...payload.settings } : settings;
+  const hasJournal = restoredIds.length > 0 || removedIds.length > 0;
 
   // Write nodes last. Never prune backups to make room for an import.
   const undo = [];
@@ -597,12 +767,22 @@ export function importData(payload, { mode = "replace" } = {}) {
     undo.push([key, previous]);
   };
   try {
-    if (affected.length) stage(RESTORE_IDS_KEY, JSON.stringify(affected));
+    if (hasJournal) {
+      // Direction-aware journal: replacement removals are never replayed as
+      // intentional restorations.
+      stage(RESTORE_IDS_KEY, JSON.stringify({ version: 2, restored: restoredIds, removed: removedIds }));
+    }
     stage(SEEDED_KEY, "1");
     if (includeSettings) stage(SETTINGS_KEY, JSON.stringify(nextSettings));
     stage(DELETED_KEY, JSON.stringify([...nextDeletes]));
     if (restorationsChanged) {
       stage(RESTORATIONS_KEY, nextRestorations.size ? JSON.stringify(Object.fromEntries(nextRestorations)) : "{}");
+    }
+    if (revisionsChanged) {
+      stage(RESTORATION_REVISIONS_KEY, nextRevisions.size ? JSON.stringify(Object.fromEntries(nextRevisions)) : "{}");
+    }
+    if (conflictsChanged) {
+      stage(CONFLICTS_KEY, nextConflicts.size ? JSON.stringify(Object.fromEntries(nextConflicts)) : "{}");
     }
     localStorage.setItem(NODES_KEY, JSON.stringify(nextNodes));
   } catch {
@@ -626,9 +806,15 @@ export function importData(payload, { mode = "replace" } = {}) {
   for (const id of nextDeletes) tombstones.add(id);
   restorations.clear();
   for (const [id, at] of nextRestorations) restorations.set(id, at);
+  restorationRevisions.clear();
+  for (const [id, revision] of nextRevisions) restorationRevisions.set(id, revision);
+  conflicts.clear();
+  for (const [id, info] of nextConflicts) conflicts.set(id, info);
   if (restorationsChanged && !restorations.size) persistRestorations();
+  if (revisionsChanged && !restorationRevisions.size) persistRestorationRevisions();
+  if (conflictsChanged && !conflicts.size) persistConflicts();
   storageState = "ok";
-  if (affected.length) localStorage.removeItem(RESTORE_IDS_KEY);
+  if (hasJournal) localStorage.removeItem(RESTORE_IDS_KEY);
   emit();
   return nodes.length;
 }
@@ -639,6 +825,14 @@ export function clearAll() {
   if (restorations.size) {
     restorations.clear();
     persistRestorations();
+  }
+  if (restorationRevisions.size) {
+    restorationRevisions.clear();
+    persistRestorationRevisions();
+  }
+  if (conflicts.size) {
+    conflicts.clear();
+    persistConflicts();
   }
   persistTombstones();
   persistNodes();

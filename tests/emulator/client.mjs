@@ -54,11 +54,15 @@ const actions = {
   beforeFlush(id) { store.remove(id); store.importData(backup); },
   pauseDelete() { gate.ack = Promise.withResolvers(); },
   releaseDelete() { gate.ack.resolve(); gate.ack = null; },
+  pauseTx() { gate.txPause = Promise.withResolvers(); },
+  releaseTx() { gate.txPause?.resolve(); gate.txPause = null; },
   hold() { gate.hold = true; },
   release() { gate.hold = false; for (const send of gate.queue.splice(0)) send(); },
   state(id) {
     return { meta: local(id)?.meta ?? null, queue: store.pendingDeletes(), sync: sync.syncStatus(),
-      started: gate.started, finished: gate.finished, waiting: gate.queue.length };
+      started: gate.started, finished: gate.finished, waiting: gate.queue.length,
+      txWaiting: gate.txWaiting, restoring: store.isRestoring(id),
+      conflict: Boolean(store.restorationConflict(id)) };
   },
   async marker(id) {
     const snap = await getDocFromServer(deletionDocument(user.uid, id));

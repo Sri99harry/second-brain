@@ -297,6 +297,73 @@ try {
     secondMarker?.state === "deleted" && secondMarker?.revisions?.length === 3
       && secondMarker.revisions[2].action === "deleted");
 
+  const txId = "tx-merge-probe";
+  await A("edit", txId, initial);
+  await converge(txId, initial);
+  await B("hold");
+  await B("pauseTx");
+  await B("edit", txId, { rating: 8 });
+  await until("paused B transaction", async () => (await B("state", txId)).txWaiting);
+  await A("edit", txId, { status: "Done" });
+  await until("A concurrent field committed", async () => (await remote(txId))?.status === "Done");
+  await B("releaseTx");
+  await until("B transactional merge committed",
+    async () => matches(await remote(txId), { status: "Done", rating: 8 }));
+  await B("release");
+  await converge(txId, { status: "Done", rating: 8 });
+  const [txA, txB, txServer] = await observe(txId);
+  check("transaction merges concurrent server fields before write",
+    [txA.meta, txB.meta, txServer].every(m => matches(m, { status: "Done", rating: 8 })),
+    JSON.stringify({ A: txA.meta, B: txB.meta, server: txServer }));
+
+  const revId = "rev-bound-probe";
+  await A("edit", revId, initial);
+  await converge(revId, initial);
+  await A("remember");
+  await B("remember");
+  await A("remove", revId);
+  await converge(revId, null);
+  const firstRev = await A("marker", revId);
+  await A("sleep");
+  await A("restore");
+  await B("restore");
+  await until("B restores first revision", async () => {
+    const b = await B("state", revId);
+    return b.meta?.rating === 4 && b.sync === "synced" && matches(await remote(revId), initial);
+  });
+  await B("remove", revId);
+  await until("B deletes second revision", async () => {
+    const b = await B("state", revId);
+    return b.meta === null && b.sync === "synced" && (await remote(revId)) === null;
+  });
+  const secondRev = await B("marker", revId);
+  await A("wake");
+  await until("A reconciles conflict", async () => {
+    const a = await A("state", revId);
+    return a.conflict && a.meta?.rating === 4 && a.sync === "synced";
+  });
+  await delay(900);
+  const revoked = await A("state", revId);
+  const revokedServer = await remote(revId);
+  const revokedMarker = await A("marker", revId);
+  check("older restoration intent cannot supersede a later deletion revision",
+    revoked.meta?.rating === 4 && revoked.conflict && revokedServer === null
+      && revokedMarker?.state === "deleted" && revokedMarker?.revisions?.length === 3
+      && secondRev?.state === "deleted" && secondRev?.revisions?.length === 3
+      && firstRev?.state === "deleted" && firstRev?.revisions?.length === 1,
+    JSON.stringify({ local: revoked.meta, conflict: revoked.conflict, server: revokedServer,
+      marker: revokedMarker?.state, revisions: revokedMarker?.revisions?.length }));
+  await A("restore");
+  await until("explicit restoration reconciles conflict", async () => {
+    const a = await A("state", revId);
+    return a.meta?.rating === 4 && !a.conflict && a.sync === "synced"
+      && matches(await remote(revId), initial);
+  });
+  const reconciledMarker = await A("marker", revId);
+  check("explicit restoration supersedes the current deletion revision",
+    reconciledMarker?.state === "superseded" && reconciledMarker?.revisions?.length === 4,
+    JSON.stringify({ state: reconciledMarker?.state, revisions: reconciledMarker?.revisions?.length }));
+
   const timeoutId = "timeout-probe";
   await A("edit", timeoutId, initial);
   await converge(timeoutId, initial);
