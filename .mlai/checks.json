@@ -1,0 +1,54 @@
+{
+  "qa": true,
+  "rules": [
+    {
+      "id": "r1",
+      "kind": "command",
+      "name": "Node regression tests pass",
+      "command": "node --test tests/*.test.mjs",
+      "compare": true
+    },
+    {
+      "id": "r2",
+      "kind": "protect",
+      "name": "Production Firebase configuration untouched",
+      "paths": "**/firebase-config.js"
+    },
+    {
+      "id": "r3",
+      "kind": "check",
+      "name": "Preserve regression coverage",
+      "text": "Existing tests must not be deleted, skipped, disabled or weakened without explicit user approval. Compare the final test changes against the starting baseline."
+    },
+    {
+      "id": "r4",
+      "kind": "check",
+      "name": "Permanent regression tests",
+      "text": "Every bug fix must include permanent automated regression coverage that reproduces the original failure and verifies the correction."
+    },
+    {
+      "id": "r5",
+      "kind": "check",
+      "name": "Accurate verification reports",
+      "text": "Reported test counts and results must match actual execution against the final working tree. Clearly disclose failed, skipped, temporary and unexecuted tests."
+    },
+    {
+      "id": "r6",
+      "kind": "check",
+      "name": "Production safety",
+      "text": "Do not access or modify production Firebase data, security rules or deployment settings during development without explicit user approval."
+    },
+    {
+      "id": "r7",
+      "kind": "check",
+      "name": "Respect task scope",
+      "text": "Do not introduce unrelated changes, redesigns, refactoring or dependency upgrades. Preserve pre-existing unrelated workspace changes."
+    },
+    {
+      "id": "r8",
+      "kind": "check",
+      "name": "Accurate development log",
+      "text": "Update DEVELOPMENT_LOG.md for substantive project changes, including implementation details, verification results, unresolved issues and known limitations."
+    }
+  ]
+}

@@ -216,3 +216,14 @@ Tests added in `tests/stage2-corrective.test.mjs` (8 tests, including 8 boundary
 Verification (2026-12-16, final working tree): `node --test tests/*.test.mjs` — 67 passed, 0 failed, 0 skipped (51 existing + 8 new tests, 16 additional counted checks including subtests). `bash tests/emulator/run.sh` — 29 checks, 29 passed, 0 failed. Existing assertions were not removed, weakened, skipped or modified.
 
 Remaining limitations: recovery restores metadata for IDs touched by the interrupted import, not unrelated settings or seeded-flag changes; the journal digest compares the exact serialized node payload, so any external normalization before recovery simply leaves the import uncommitted and rolls metadata back. H04 and M01–M03 remain open as listed above.
+
+### Repository-level QA configuration (2026-12-16)
+
+Built on `09e1f25e72c987c0bfc4f88f6947c7660fa3e1bb` on `development`; uncommitted pending review. No application source, existing tests, production Firebase data, rules or deployment settings were changed.
+
+- **`.mlai/checks.json`** added with `qa: true` and the eight project rules: `r1` command (`node --test tests/*.test.mjs`, `compare: true`), `r2` protect (`**/firebase-config.js`), and `r3`–`r8` (`check` rules for regression coverage, permanent regression tests, accurate verification reports, production safety, task scope and the development log).
+- **Validation:** JSON parses with 8 rules (ids `r1`–`r8`; kinds `command`, `protect`, `check`; rule keys `id, kind, name, command, compare, paths, text`). The protected glob resolves to `js/firebase-config.js`. The file is not git-ignored.
+- **Verification run:** `node --test tests/*.test.mjs` — 67 tests, 67 passed, 0 failed, 0 skipped.
+- **Recognition and precedence — limitation:** whether ML Studio loads `.mlai/checks.json` and whether repository-level rules replace or are merged with application-level QA rules cannot be verified from inside the repository, because the application's configuration loader is not part of the project. The rules are written to be identical to the QA checks already applied to this chat, so they duplicate rather than contradict the application-level rules while overlap is unconfirmed.
+- **Retries and independent reviewer:** `.mlai/checks.json` has no fields for automatic retries or the independent reviewer; per the product documentation those are application-level settings (Work until done / review), not repository rules.
+- **Open items:** confirm loader recognition and merge behaviour in the ML Studio app; commit `.mlai/checks.json` and this log entry in a single change after review.
