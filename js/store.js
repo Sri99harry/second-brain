@@ -40,7 +40,7 @@ const subscribers = new Set();
 // a persisted device counter and merges adopt the higher revision.
 const REV_SEQ_KEY = "sb:v1:rev-seq";
 let revSeq = null;
-function nextRev() {
+function nextRev(existing) {
   if (revSeq === null) {
     try {
       revSeq = Number(localStorage.getItem(REV_SEQ_KEY) ?? 0) || 0;
@@ -48,6 +48,9 @@ function nextRev() {
       revSeq = 0;
     }
   }
+  // A restored or imported node may be ahead of this device's counter.
+  adoptRev(existing?.rev);
+  for (const revision of Object.values(existing?.fr ?? {})) adoptRev(revision);
   revSeq += 1;
   try {
     localStorage.setItem(REV_SEQ_KEY, String(revSeq));
@@ -856,7 +859,7 @@ export function save(input, { silent = false } = {}) {
   clean.tags = [...new Set([...clean.tags, ...extractTags(clean.content), ...extractTags(clean.title)])];
   // Allocate before the retirement attempt: a failed save still consumes the
   // sequence number, so a retried save orders strictly above any earlier write.
-  clean.rev = nextRev();
+  clean.rev = nextRev(existing);
   const base = stampFields(existing, clean, now);
 
   if (tombstones.has(base.id) || deletionOps.has(base.id)) {

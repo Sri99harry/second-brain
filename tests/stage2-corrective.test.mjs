@@ -1987,4 +1987,65 @@ test("U01 failed save keeps the draft and error visible on the current editor", 
   assert.match(view.querySelector("#title-error").textContent, /Couldn't save/);
   assert.equal(view.querySelector("#ed-title").value, "Changed Draft");
   assert.equal(view.querySelector("#ed-content").value, "unsaved body");
+
+  const latest = view.querySelector("#ed-title");
+  latest.focus();
+  latest.value = "Continued typing";
+  latest.dispatchEvent(new Event("input", { bubbles: true }));
+  latest.setSelectionRange(4, 9);
+  store.save(item("other"));
+  const current = view.querySelector("#ed-title");
+  assert.equal(current.value, "Continued typing");
+  assert.equal(view.ownerDocument.activeElement, current);
+  assert.deepEqual([current.selectionStart, current.selectionEnd], [4, 9]);
+  assert.equal(view.querySelector("#title-error").hidden, false);
+  assert.match(view.querySelector("#title-error").textContent, /Couldn't save/);
+});
+
+test("B04a same-millisecond clear beats an older value and permits a later add", () => {
+  const at = "2026-01-01T00:00:00.000Z";
+  const rated = core.stampFields(null, { ...baseDoc("movie", at), rev: 2, meta: { rating: 8 } }, at);
+  const cleared = core.stampFields(rated, { ...rated, rev: 4, meta: {} }, at);
+  const restored = core.stampFields(cleared, { ...cleared, rev: 5, meta: { rating: 3 } }, at);
+  for (const [a, b] of [[rated, cleared], [cleared, rated]]) {
+    const merged = core.mergeNodes(a, b);
+    assert.equal(Object.hasOwn(merged.meta, "rating"), false);
+    assert.equal(merged.fr["meta.rating"], 4);
+    assert.deepEqual(core.mergeNodes(merged, restored), restored);
+    assert.deepEqual(core.mergeNodes(restored, merged), restored);
+  }
+  const legacy = { ...rated };
+  delete legacy.rev;
+  delete legacy.fr;
+  assert.equal(core.mergeNodes(legacy, { ...legacy, meta: {} }).meta.rating, 8);
+});
+
+test("B04b fresh store advances loaded revisions before same-millisecond save and sync", async t => {
+  const at = "2026-01-01T00:00:00.000Z";
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(at) });
+  const original = core.stampFields(null, { ...baseDoc("movie", at), title: "Zulu", rev: 200 }, at);
+  disk.clear();
+  disk.set(prefix + "seeded", "1");
+  disk.set(prefix + "nodes", JSON.stringify([original]));
+  const fresh = await reloadStore();
+  const saved = fresh.save({ id: "movie", title: "Alpha" });
+  assert.ok(saved.rev > 200);
+  assert.equal(saved.fr.title, saved.rev);
+  assert.equal(saved.updatedAt, at);
+  const harness = await resetSyncHarness(t);
+  disk.set(prefix + "nodes", JSON.stringify([saved]));
+  store.boot();
+  globalThis.__serverNodes.set("movie", original);
+  await sync.startSync({ uid: "fixture" });
+  await harness.run();
+  assert.equal(store.get("movie").title, "Alpha");
+  assert.equal(globalThis.__serverNodes.get("movie").title, "Alpha");
+  assert.equal(sync.syncStatus(), "synced");
+  assert.equal((await reloadStore()).get("movie").title, "Alpha");
+
+  const newer = { ...saved, fr: { ...saved.fr, "meta.rating": 500 } };
+  disk.set(prefix + "nodes", JSON.stringify([newer]));
+  const next = (await reloadStore()).save({ id: "movie", title: "Another" });
+  assert.ok(next.fr.title > 500);
+  assert.equal(next.fr["meta.rating"], 500);
 });

@@ -1033,15 +1033,11 @@ function paraPanel(node) {
 export function renderNode(view, route) {
   const node = get(route.param);
   if (!node) {
-    editorFailures.delete(route.param);
     notFound(view, route.param);
     return;
   }
   if (route.query.get("edit") === "1") renderEditor(view, node);
-  else {
-    editorFailures.delete(node.id);
-    renderReader(view, node);
-  }
+  else renderReader(view, node);
 }
 
 function renderReader(view, node) {
@@ -1438,7 +1434,9 @@ function openBulkSheet(view, node) {
   );
 }
 
-const editorFailures = new Map();
+// Keep failure state only for the mounted form. Leaving the editor or
+// deleting the node discards that form and its draft.
+const failedEditors = new WeakMap();
 const SAVE_FAILED_MESSAGE =
   "Couldn't save — storage is full or blocked. Your changes are kept; try again.";
 
@@ -1463,12 +1461,11 @@ function captureEditorDraft(view) {
   return { values, focus, selection };
 }
 
-function applyEditorFailure(view, node) {
-  const failure = editorFailures.get(node.id);
-  if (!failure) return;
+function applyEditorFailure(view, node, draft) {
   const form = view.querySelector("#node-editor");
-  if (!form) return;
-  for (const entry of failure.values) {
+  if (!form || !draft) return;
+  failedEditors.set(form, node.id);
+  for (const entry of draft.values) {
     const element = view.querySelector(`#${entry.id}`);
     if (!element) continue;
     if (entry.type === "checkbox" || entry.type === "radio") {
@@ -1480,24 +1477,25 @@ function applyEditorFailure(view, node) {
   }
   const titleInput = view.querySelector("#ed-title");
   const titleError = view.querySelector("#title-error");
-  if (titleInput) {
-    if (failure.invalidTitle) titleInput.setAttribute("aria-invalid", "true");
-    else titleInput.removeAttribute("aria-invalid");
-  }
+  titleInput?.removeAttribute("aria-invalid");
   if (titleError) {
-    titleError.textContent = failure.message;
+    titleError.textContent = SAVE_FAILED_MESSAGE;
     titleError.hidden = false;
   }
-  const target = failure.focus ? view.querySelector(`#${failure.focus}`) : null;
+  const target = draft.focus ? view.querySelector(`#${draft.focus}`) : null;
   if (target) {
-    if (failure.selection && typeof target.setSelectionRange === "function") {
-      target.setSelectionRange(failure.selection.start, failure.selection.end);
+    if (draft.selection && typeof target.setSelectionRange === "function") {
+      target.setSelectionRange(draft.selection.start, draft.selection.end);
     }
     target.focus();
   }
 }
 
 function renderEditor(view, node) {
+  // Read the live controls just before replacing them, including any typing
+  // or selection changes since the last failed submission.
+  const previousForm = view.querySelector("#node-editor");
+  const pendingDraft = failedEditors.get(previousForm) === node.id ? captureEditorDraft(view) : null;
   const suggestions = all().filter((other) => other.id !== node.id);
 
   view.innerHTML = `
@@ -1689,26 +1687,18 @@ function renderEditor(view, node) {
     if (!saved || storageStatus() !== "ok") {
       // Storage refused the write: save() may have triggered a re-render, so
       // re-apply the draft and error to the editor currently in the view.
-      editorFailures.set(node.id, {
-        message: SAVE_FAILED_MESSAGE,
-        values: draft?.values ?? [],
-        focus: draft?.focus ?? null,
-        selection: draft?.selection ?? null,
-        invalidTitle: false,
-      });
-      applyEditorFailure(view, node);
+      applyEditorFailure(view, node, draft);
       return;
     }
-    editorFailures.delete(node.id);
+    failedEditors.delete(view.querySelector("#node-editor"));
     go(`/node/${saved.id}`);
   });
 
   view.querySelector("[data-delete-node]").addEventListener("click", () => {
     if (!window.confirm(`Delete “${node.title}”? This cannot be undone.`)) return;
-    editorFailures.delete(node.id);
     remove(node.id);
     go("/home");
   });
 
-  if (editorFailures.has(node.id)) applyEditorFailure(view, node);
+  if (pendingDraft) applyEditorFailure(view, node, pendingDraft);
 }

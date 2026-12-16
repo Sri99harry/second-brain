@@ -244,7 +244,13 @@ export function mergeNodes(localNode, remoteNode) {
       const absentSide = lHas ? "remote" : "local";
       const valueTime = lHas ? lTime : rTime;
       const absentTime = lHas ? rTime : lTime;
-      const valueKept = valueTime >= absentTime;
+      const valueRev = lHas ? lRev : rRev;
+      const absentRev = lHas ? rRev : lRev;
+      // Only a stamped absence represents a clear. Preserve the legacy
+      // value-wins rule when neither timestamp nor revision breaks the tie.
+      const clearStamp = lHas ? rStamp : lStamp;
+      const valueKept = !clearStamp || valueTime > absentTime
+        || (valueTime === absentTime && valueRev >= absentRev);
       if (valueKept) fields.set(path, clone(lHas ? localFields.get(path) : remoteFields.get(path)));
       const stamp = betterStamp(lStamp, rStamp);
       if (stamp !== undefined) stamps.set(path, stamp);
