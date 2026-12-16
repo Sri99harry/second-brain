@@ -343,10 +343,12 @@ function markerRevisions(previous) {
   return [];
 }
 
-export function nextDeletionMarker(id, previous, at) {
+export function nextDeletionMarker(id, previous, at, opId = null) {
   const when = String(at ?? new Date().toISOString());
   const revisions = markerRevisions(previous);
-  revisions.push({ action: "deleted", at: when });
+  const revision = { action: "deleted", at: when };
+  if (typeof opId === "string" && opId) revision.opId = opId;
+  revisions.push(revision);
   return {
     id: String(id),
     state: "deleted",
@@ -355,6 +357,62 @@ export function nextDeletionMarker(id, previous, at) {
     updatedAt: when,
     revisions,
   };
+}
+
+// Snapshot of the marker history a deletion intent was created against. A
+// later deletion may proceed over a restoration only when this base still
+// matches the authoritative history exactly.
+export function deletionContext(marker) {
+  const history = markerHistory(marker);
+  const last = history[history.length - 1] ?? null;
+  return {
+    state: !marker ? "none" : isMarkerActive(marker) ? "deleted" : "superseded",
+    revisions: history.length,
+    activeRevision: activeDeletionRevision(marker),
+    lastAction: last ? String(last.action ?? "") : "",
+    lastAt: last ? String(last.at ?? "") : "",
+  };
+}
+
+function sameDeletionContext(context, marker) {
+  if (!context || typeof context !== "object") return false;
+  const current = deletionContext(marker);
+  return Number(context.revisions) === current.revisions
+    && String(context.state ?? "") === current.state
+    && String(context.activeRevision ?? "") === String(current.activeRevision ?? "")
+    && String(context.lastAction ?? "") === current.lastAction
+    && String(context.lastAt ?? "") === current.lastAt;
+}
+
+// Resolve a durable deletion intent against the authoritative marker read
+// inside the server transaction. Operation identity in the revision history is
+// authoritative; timestamps, the current marker state and in-memory state are
+// never enough on their own.
+export function deletionOperationDecision(marker, op) {
+  const opId = typeof op?.opId === "string" ? op.opId : "";
+  const history = markerHistory(marker);
+  if (opId && history.some((revision) => revision && typeof revision === "object" && revision.opId === opId)) {
+    return {
+      action: "settle",
+      outcome: isMarkerActive(marker) ? "applied-active" : "applied-superseded",
+      reason: "operation-recorded",
+      opId,
+    };
+  }
+  if (!marker) return { action: "apply", outcome: "new", reason: "no-marker", opId };
+  if (isMarkerActive(marker)) {
+    return { action: "settle", outcome: "applied-active", reason: "marker-active", opId };
+  }
+  // A restored marker without this operation in its history may be an old
+  // intent whose acknowledgement was lost. Legacy intents and intents whose
+  // history base moved are held ambiguous instead of replayed or discarded.
+  if (!op || op.legacy === true || !opId) {
+    return { action: "ambiguous", outcome: "ambiguous-legacy", reason: "legacy-superseded", opId };
+  }
+  if (!sameDeletionContext(op.context, marker)) {
+    return { action: "ambiguous", outcome: "ambiguous-history", reason: "history-changed", opId };
+  }
+  return { action: "apply", outcome: "new-after-restoration", reason: "fresh-intent", opId };
 }
 
 export function nextRestorationMarker(id, previous, at) {

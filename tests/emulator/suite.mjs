@@ -414,6 +414,54 @@ try {
     reconciledMarker?.state === "superseded" && reconciledMarker?.revisions?.length === 4,
     JSON.stringify({ state: reconciledMarker?.state, revisions: reconciledMarker?.revisions?.length }));
 
+  const r03Id = "r03-replay";
+  await A("edit", r03Id, initial);
+  await converge(r03Id, initial);
+  await B("remember");
+  await A("pauseDelete");
+  await A("remove", r03Id);
+  await until("R03 deletion committed before acknowledgement", async () => {
+    const marker = await A("marker", r03Id);
+    return marker?.state === "deleted" && marker?.revisions?.length === 1
+      && typeof marker.revisions[0].opId === "string" && !(await remote(r03Id));
+  });
+  const r03First = await A("marker", r03Id);
+  await A("stop");
+  await B("restore");
+  await until("B restoration supersedes R03 deletion", async () => {
+    const marker = await B("marker", r03Id);
+    return marker?.state === "superseded" && marker?.revisions?.length === 2
+      && matches(await remote(r03Id), initial);
+  });
+  assert.equal(await A("start"), uid);
+  await until("A receives restored marker", async () => (await A("markerState", r03Id)) === "superseded");
+  await A("releaseDelete");
+  await until("A settles old deletion without replay", async () => {
+    const a = await A("state", r03Id);
+    return a.meta?.status === initial.status && a.meta?.rating === initial.rating
+      && !a.queue.length && a.sync === "synced";
+  });
+  await delay(700);
+  const [r03A, r03B, r03Server] = await observe(r03Id);
+  const r03Marker = await A("marker", r03Id);
+  check("R03 delayed acknowledgement after restart cannot replay deletion over restoration",
+    Boolean(r03A.meta) && Boolean(r03B.meta) && Boolean(r03Server)
+      && r03Marker?.state === "superseded"
+      && JSON.stringify(r03Marker.revisions.map(entry => entry.action)) === JSON.stringify(["deleted", "restored"])
+      && r03Marker.revisions[0].opId === r03First.revisions[0].opId
+      && r03A.sync === "synced" && !r03A.queue.length,
+    JSON.stringify({ A: r03A.meta, B: r03B.meta, server: r03Server, state: r03Marker?.state,
+      revisions: r03Marker?.revisions?.length, queue: r03A.queue }));
+  await A("remove", r03Id);
+  await converge(r03Id, null);
+  const r03Next = await A("marker", r03Id);
+  check("R03 new intentional deletion after restoration appends a fresh revision",
+    r03Next?.state === "deleted" && r03Next?.revisions?.length === 3
+      && r03Next.revisions[2].action === "deleted"
+      && typeof r03Next.revisions[2].opId === "string"
+      && r03Next.revisions[2].opId !== r03First.revisions[0].opId,
+    JSON.stringify({ state: r03Next?.state, revisions: r03Next?.revisions?.length }));
+
   const timeoutId = "timeout-probe";
   await A("edit", timeoutId, initial);
   await converge(timeoutId, initial);

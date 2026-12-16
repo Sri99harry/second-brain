@@ -860,3 +860,349 @@ test("R02 legitimate pending local changes survive synchronization restart", asy
   assert.equal(globalThis.__serverNodes.has("book"), false);
   assert.equal(store.isPendingDelete("book"), false);
 });
+
+
+test("R03 restart after an unacknowledged deletion does not replay it over a later restoration", async t => {
+  const { run } = await startSyncTest(t);
+  store.save(item("book"));
+  await run();
+  assert.ok(globalThis.__serverNodes.get("book"));
+
+  const gate = Promise.withResolvers();
+  globalThis.__ackGate = gate;
+  globalThis.__ackReached = Promise.withResolvers();
+  store.remove("book");
+  const pending = run();
+  await globalThis.__ackReached.promise;
+  const first = globalThis.__markers.get("book");
+  assert.equal(first.state, "deleted");
+
+  const restoredAt = new Date(Date.parse(first.deletedAt) + 10).toISOString();
+  const restored = core.nextRestorationMarker("book", first, restoredAt);
+  const live = core.stampFields(null, {
+    ...item("book"), createdAt: restoredAt, updatedAt: restoredAt,
+  }, restoredAt);
+  globalThis.__markers.set("book", restored);
+  globalThis.__serverNodes.set("book", live);
+
+  sync.stopSync();
+  globalThis.__ackGate = null;
+  globalThis.__ackReached = null;
+  gate.resolve();
+  await pending;
+
+  await sync.startSync({ uid: "fixture" });
+  await run();
+
+  const final = globalThis.__markers.get("book");
+  assert.equal(final.state, "superseded");
+  assert.deepEqual(final.revisions.map(entry => entry.action), ["deleted", "restored"]);
+  assert.ok(globalThis.__serverNodes.get("book"), "replayed deletion removed the restored server record");
+  assert.equal(store.isPendingDelete("book"), false);
+  assert.ok(store.get("book"), "restored record did not return locally");
+  assert.equal(store.deletionOperation("book"), null);
+});
+
+test("R03 lost acknowledgement after restart settles an already applied deletion without a duplicate revision", async t => {
+  const { run } = await startSyncTest(t);
+  store.save(item("book"));
+  await run();
+
+  const gate = Promise.withResolvers();
+  globalThis.__ackGate = gate;
+  globalThis.__ackReached = Promise.withResolvers();
+  store.remove("book");
+  const pending = run();
+  await globalThis.__ackReached.promise;
+  const first = globalThis.__markers.get("book");
+  const op = store.deletionOperation("book");
+  assert.ok(op?.opId);
+  assert.equal(first.revisions.length, 1);
+  assert.equal(first.revisions[0].opId, op.opId);
+
+  sync.stopSync();
+  globalThis.__ackGate = null;
+  globalThis.__ackReached = null;
+  gate.resolve();
+  await pending;
+
+  await sync.startSync({ uid: "fixture" });
+  await run();
+
+  const final = globalThis.__markers.get("book");
+  assert.equal(final.state, "deleted");
+  assert.equal(final.revisions.length, 1);
+  assert.equal(globalThis.__serverNodes.has("book"), false);
+  assert.equal(store.isPendingDelete("book"), false);
+  assert.equal(store.deletionOperation("book"), null);
+});
+
+test("R03 legacy pending deletion meeting a restored history is held ambiguous, not replayed or dropped", async t => {
+  const harness = await resetSyncHarness(t);
+  const r1 = core.nextDeletionMarker("book", null, "2026-01-01T00:00:00.000Z");
+  const restored = core.nextRestorationMarker("book", r1, "2026-01-02T00:00:00.000Z");
+  const live = core.stampFields(null, {
+    ...item("book"), createdAt: "2026-01-02T00:00:00.000Z", updatedAt: "2026-01-02T00:00:00.000Z",
+  }, "2026-01-02T00:00:00.000Z");
+  globalThis.__markers.set("book", restored);
+  globalThis.__serverNodes.set("book", live);
+  disk.set(prefix + "deleted", JSON.stringify(["book"]));
+  store.boot();
+
+  await sync.startSync({ uid: "fixture" });
+  await harness.run();
+
+  const final = globalThis.__markers.get("book");
+  assert.equal(final.state, "superseded");
+  assert.deepEqual(final.revisions.map(entry => entry.action), ["deleted", "restored"]);
+  assert.ok(globalThis.__serverNodes.get("book"), "legacy deletion replay deleted the restored server record");
+  assert.equal(store.isPendingDelete("book"), true);
+  const op = store.deletionOperation("book");
+  assert.equal(op?.status, "ambiguous");
+  assert.equal(op?.legacy, true);
+  assert.equal(sync.syncStatus(), "error");
+  assert.equal(store.flushableDeletes().includes("book"), false);
+});
+
+test("R03 stale deletion acknowledgement cannot clear a newer deletion intent", async t => {
+  const { run } = await startSyncTest(t);
+  store.save(item("book"));
+  await run();
+
+  const gate = Promise.withResolvers();
+  globalThis.__ackGate = gate;
+  globalThis.__ackReached = Promise.withResolvers();
+  store.remove("book");
+  const pending = run();
+  await globalThis.__ackReached.promise;
+
+  const restoredAt = new Date().toISOString();
+  const restored = core.nextRestorationMarker("book", globalThis.__markers.get("book"), restoredAt);
+  const live = core.stampFields(null, {
+    ...item("book"), createdAt: restoredAt, updatedAt: restoredAt,
+  }, restoredAt);
+  globalThis.__markers.set("book", restored);
+  globalThis.__serverNodes.set("book", live);
+  markerSnapshot([["book", restored]]);
+  store.dropTombstone("book");
+  notifyChange("modified", "book", live);
+  assert.ok(store.get("book"));
+
+  store.remove("book");
+  const newerOp = store.deletionOperation("book");
+  assert.ok(newerOp?.opId);
+
+  globalThis.__ackGate = null;
+  globalThis.__ackReached = null;
+  gate.resolve();
+  await pending;
+
+  assert.equal(store.isPendingDelete("book"), true);
+  assert.equal(store.deletionOperation("book")?.opId, newerOp.opId);
+
+  await run();
+  const final = globalThis.__markers.get("book");
+  assert.equal(final.state, "deleted");
+  assert.deepEqual(final.revisions.map(entry => entry.action), ["deleted", "restored", "deleted"]);
+  assert.equal(final.revisions[2].opId, newerOp.opId);
+  assert.equal(globalThis.__serverNodes.has("book"), false);
+  assert.equal(store.isPendingDelete("book"), false);
+});
+
+test("R03 deletion metadata persistence failure blocks server dispatch", async t => {
+  const { run } = await startSyncTest(t);
+  store.save(item("book"));
+  await run();
+  const original = localStorage.setItem;
+  const mock = t.mock.method(localStorage, "setItem", (key, value) => {
+    if (key === prefix + "deletion-ops") throw new Error("quota");
+    return original(key, value);
+  });
+
+  store.remove("book");
+  await run();
+
+  assert.ok(globalThis.__serverNodes.get("book"), "server was mutated before deletion metadata became durable");
+  assert.equal(globalThis.__markers.has("book"), false);
+  assert.equal(store.isPendingDelete("book"), true);
+  assert.equal(sync.syncStatus(), "error");
+
+  mock.mock.restore();
+  await run();
+  assert.equal(globalThis.__serverNodes.has("book"), false);
+  assert.equal(globalThis.__markers.get("book").state, "deleted");
+  assert.equal(store.isPendingDelete("book"), false);
+});
+
+test("R03 backup restoration clears deletion metadata and recovery preserves it before the node write", async t => {
+  disk.clear();
+  disk.set(prefix + "seeded", "1");
+  const s = await reloadStore();
+  s.save(item("book"));
+  s.remove("book");
+  const before = s.deletionOperation("book");
+  assert.ok(before?.opId);
+  assert.equal(JSON.parse(disk.get(prefix + "deletion-ops") || "{}").book?.opId, before.opId);
+
+  const setItem = localStorage.setItem;
+  const removeItem = localStorage.removeItem;
+  const current = s;
+  const diskView = disk;
+  let crashed = false;
+  localStorage.setItem = (key, value) => {
+    if (key === prefix + "nodes") {
+      crashed = true;
+      throw new Error("power lost");
+    }
+    diskView.set(key, value);
+  };
+  localStorage.removeItem = (key) => {
+    if (crashed) return;
+    diskView.delete(key);
+  };
+  try {
+    current.importData([item("book")]);
+  } catch (error) {
+    assert.match(error.message, /Backup import cancelled/);
+  } finally {
+    localStorage.setItem = setItem;
+    localStorage.removeItem = removeItem;
+  }
+
+  const recovered = await reloadStore();
+  assert.equal(recovered.isPendingDelete("book"), true);
+  assert.equal(recovered.deletionOperation("book")?.opId, before.opId);
+  const second = await reloadStore();
+  assert.equal(second.isPendingDelete("book"), true);
+  assert.equal(second.deletionOperation("book")?.opId, before.opId);
+
+  second.importData([item("book")]);
+  assert.equal(second.isPendingDelete("book"), false);
+  assert.equal(second.deletionOperation("book"), null);
+  assert.ok(second.get("book"));
+  second.remove("book");
+  const after = second.deletionOperation("book");
+  assert.ok(after?.opId);
+  assert.notEqual(after.opId, before.opId);
+});
+
+test("R03 a genuinely new deletion after a restoration is still applied", async t => {
+  const { run } = await startSyncTest(t);
+  store.save(item("book"));
+  await run();
+  store.remove("book");
+  await run();
+  assert.equal(store.isPendingDelete("book"), false);
+
+  const restoredAt = new Date().toISOString();
+  const restored = core.nextRestorationMarker("book", globalThis.__markers.get("book"), restoredAt);
+  const live = core.stampFields(null, {
+    ...item("book"), createdAt: restoredAt, updatedAt: restoredAt,
+  }, restoredAt);
+  globalThis.__markers.set("book", restored);
+  globalThis.__serverNodes.set("book", live);
+  markerSnapshot([["book", restored]]);
+  notifyChange("modified", "book", live);
+  assert.ok(store.get("book"));
+
+  store.remove("book");
+  await run();
+
+  const final = globalThis.__markers.get("book");
+  assert.equal(final.state, "deleted");
+  assert.deepEqual(final.revisions.map(entry => entry.action), ["deleted", "restored", "deleted"]);
+  assert.ok(final.revisions[2].opId);
+  assert.equal(globalThis.__serverNodes.has("book"), false);
+  assert.equal(store.isPendingDelete("book"), false);
+});
+
+
+test("R03 full reload retains persisted pending deletion metadata and applies an uncommitted deletion once", async t => {
+  const { run } = await startSyncTest(t);
+  store.save(item("book"));
+  await run();
+  store.remove("book");
+  const op = store.deletionOperation("book");
+  assert.ok(op?.opId);
+  assert.equal(JSON.parse(disk.get(prefix + "deletion-ops") || "{}").book?.opId, op.opId);
+
+  sync.stopSync();
+  store.boot();
+  assert.equal(store.isPendingDelete("book"), true);
+  assert.equal(store.deletionOperation("book")?.opId, op.opId);
+
+  await sync.startSync({ uid: "fixture" });
+  await run();
+
+  const marker = globalThis.__markers.get("book");
+  assert.equal(marker.state, "deleted");
+  assert.equal(marker.revisions.length, 1);
+  assert.equal(marker.revisions[0].opId, op.opId);
+  assert.equal(globalThis.__serverNodes.has("book"), false);
+  assert.equal(store.isPendingDelete("book"), false);
+  assert.equal(store.deletionOperation("book"), null);
+});
+
+test("R03 deletion operation decisions are deterministic across retries and concurrent restoration", () => {
+  const t1 = "2026-01-01T00:00:00.000Z";
+  const t2 = "2026-01-02T00:00:00.000Z";
+  const fresh = { opId: "op-fresh", at: t1, legacy: false, status: "pending", context: core.deletionContext(null) };
+  assert.equal(core.deletionOperationDecision(null, fresh).action, "apply");
+
+  const applied = core.nextDeletionMarker("x", null, t1, "op-fresh");
+  assert.equal(core.deletionOperationDecision(applied, fresh).outcome, "applied-active");
+  assert.equal(core.deletionOperationDecision(applied, fresh).outcome, "applied-active");
+
+  const reordered = {
+    state: applied.state,
+    revisions: applied.revisions.map(revision => ({ opId: revision.opId, at: revision.at, action: revision.action })),
+    updatedAt: applied.updatedAt,
+    supersededAt: applied.supersededAt,
+    deletedAt: applied.deletedAt,
+    id: applied.id,
+  };
+  assert.equal(core.deletionOperationDecision(reordered, fresh).outcome, "applied-active");
+
+  const restored = core.nextRestorationMarker("x", applied, t2);
+  assert.equal(core.deletionOperationDecision(restored, fresh).outcome, "applied-superseded");
+  assert.equal(core.deletionOperationDecision(restored, fresh).outcome, "applied-superseded");
+
+  const foreign = core.nextDeletionMarker("x", null, t1, "other-device");
+  const restoredAfterForeign = core.nextRestorationMarker("x", foreign, t2);
+  assert.equal(core.deletionOperationDecision(restoredAfterForeign, fresh).action, "ambiguous");
+
+  const legacy = { opId: "legacy-op", at: t1, legacy: true, status: "pending", context: core.deletionContext(null) };
+  assert.equal(core.deletionOperationDecision(restoredAfterForeign, legacy).action, "ambiguous");
+  assert.equal(core.deletionOperationDecision(restoredAfterForeign, legacy).outcome, "ambiguous-legacy");
+
+  const freshAfterRestore = {
+    opId: "op-new", at: t2, legacy: false, status: "pending", context: core.deletionContext(restored),
+  };
+  assert.equal(core.deletionOperationDecision(restored, freshAfterRestore).outcome, "new-after-restoration");
+  assert.equal(core.deletionOperationDecision(applied, freshAfterRestore).outcome, "applied-active");
+});
+
+test("R03 backup import rolls back when deletion metadata persistence fails", async t => {
+  disk.clear();
+  disk.set(prefix + "seeded", "1");
+  const s = await reloadStore();
+  s.save(item("book"));
+  s.remove("book");
+  const before = s.deletionOperation("book");
+  assert.ok(before?.opId);
+  const original = localStorage.setItem;
+  t.mock.method(localStorage, "setItem", (key, value) => {
+    if (key === prefix + "deletion-ops") throw new Error("quota");
+    return original(key, value);
+  });
+
+  assert.throws(() => s.importData([item("book")]), /Backup import cancelled/);
+  assert.equal(s.isPendingDelete("book"), true);
+  assert.equal(s.deletionOperation("book")?.opId, before.opId);
+  assert.equal(s.get("book"), null);
+
+  const fresh = await reloadStore();
+  assert.equal(fresh.isPendingDelete("book"), true);
+  assert.equal(fresh.deletionOperation("book")?.opId, before.opId);
+  assert.equal(fresh.get("book"), null);
+});

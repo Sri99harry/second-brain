@@ -15,20 +15,25 @@ import {
   all,
   applyDeletionMarkers,
   applyRemote,
+  ambiguousDeletes,
   clearRestoration,
+  deletionOperation,
   dropTombstone,
+  ensureDeletionOperation,
+  flushableDeletes,
   get,
   isPendingDelete,
   knownMarker,
+  markDeletionAmbiguous,
   markRestorationConflict,
   nodeMap,
-  pendingDeletes,
   restorationIntent,
   restorationIntentRecord,
   restorationIntents,
   subscribe,
 } from "./store.js";
 import {
+  deletionOperationDecision,
   isMarkerActive,
   mergeNodes,
   nextDeletionMarker,
@@ -147,7 +152,7 @@ function markerForConflict(decision, marker) {
 }
 
 function hasLocalWork() {
-  if (pendingDeletes().length > 0) return true;
+  if (flushableDeletes().length > 0) return true;
   return planLocalWrites(all(), remoteState, {
     blocked: activeMarkerIds(),
     restorations: restorationIntents(),
@@ -159,7 +164,10 @@ function updateStatus(localPending = false, token = session) {
   if (navigator.onLine === false) return setStatus("offline", token);
   if (!barrierOpen) return setStatus(barrierTimedOut ? "error" : "connecting", token);
   const pending = activeFlush || snapshotPending || localPending;
-  setStatus(pending ? "syncing" : "synced", token);
+  if (pending) return setStatus("syncing", token);
+  // A retained ambiguous deletion intent needs attention and must not be
+  // reported as fully synchronized.
+  setStatus(ambiguousDeletes().length > 0 ? "error" : "synced", token);
 }
 
 function openBarrierIfReady(token = session) {
@@ -481,7 +489,7 @@ async function flush(sessionToken = session) {
     return;
   }
   const owner = uid;
-  const deletes = pendingDeletes();
+  const deletes = flushableDeletes();
   const restorations = restorationIntents();
   const active = activeMarkerIds();
   const writes = planLocalWrites(all(), remoteState, {
@@ -504,31 +512,97 @@ async function flush(sessionToken = session) {
       if (!current()) return;
       // Earlier requests may have yielded while a backup cancelled this delete.
       if (!isPendingDelete(id)) continue;
+      if (!flushableDeletes().includes(id)) continue;
+      // Metadata must be durable before any server operation is dispatched.
+      const op = ensureDeletionOperation(id);
+      if (!op) {
+        activeFlush = null;
+        setStatus("error", sessionToken);
+        console.warn("[sync] deletion metadata not durable; upload paused");
+        return;
+      }
       awaitingRemoval.add(id);
-      const at = new Date().toISOString();
-      let marker;
+      const at = op.at || new Date().toISOString();
+      let result;
       try {
-        marker = await runTransaction(db, async (transaction) => {
+        result = await runTransaction(db, async (transaction) => {
           const markerRef = deletionDocument(owner, id);
+          const nodeRef = nodeDocument(owner, id);
           const snap = await transaction.get(markerRef);
           // An already dispatched transaction cannot be recalled, but an
           // obsolete session must not add new writes once it resumes.
           if (!isCurrentSession(sessionToken)) return null;
+          const latest = deletionOperation(id);
+          if (!latest || latest.opId !== op.opId) return { obsolete: true };
           const exists = typeof snap?.exists === "function" ? snap.exists() : Boolean(snap?.exists);
-          const previous = exists ? snap.data() : (deletionMarkers.get(id) ?? null);
-          const next = nextDeletionMarker(id, previous, at);
-          transaction.delete(nodeDocument(owner, id));
+          // Only the authoritative marker read in this transaction decides
+          // whether this operation already happened. In-memory state and
+          // timestamps are never authoritative here.
+          const previous = exists ? snap.data() : null;
+          const decision = deletionOperationDecision(previous, latest);
+          if (decision.action === "ambiguous") {
+            return { outcome: decision.outcome, marker: previous, node: null, opId: op.opId };
+          }
+          if (decision.action === "settle") {
+            let node = null;
+            if (decision.outcome === "applied-superseded") {
+              const nodeSnap = await transaction.get(nodeRef);
+              if (!isCurrentSession(sessionToken)) return null;
+              const nodeExists = typeof nodeSnap?.exists === "function" ? nodeSnap.exists() : Boolean(nodeSnap?.exists);
+              if (nodeExists) {
+                const data = nodeSnap.data();
+                if (data && typeof data === "object") node = { ...data, id };
+              }
+            }
+            return { outcome: decision.outcome, marker: previous, node, opId: op.opId };
+          }
+          const next = nextDeletionMarker(id, previous, at, op.opId);
+          transaction.delete(nodeRef);
           transaction.set(markerRef, next);
-          return next;
+          return { outcome: "applied", marker: next, node: null, opId: op.opId };
         });
       } catch (error) {
         if (current()) awaitingRemoval.delete(id);
         throw error;
       }
-      if (!current() || !marker) return;
-      remoteState.delete(id);
-      reconcileAckMarker(id, marker);
-      if (isPendingDelete(id)) dropTombstone(id);
+      if (!current()) {
+        awaitingRemoval.delete(id);
+        return;
+      }
+      if (!result) {
+        awaitingRemoval.delete(id);
+        return;
+      }
+      if (result.obsolete) {
+        awaitingRemoval.delete(id);
+        continue;
+      }
+      if (result.outcome === "ambiguous-legacy" || result.outcome === "ambiguous-history") {
+        if (isPendingDelete(id) && deletionOperation(id)?.opId === op.opId) {
+          markDeletionAmbiguous(id, op.opId);
+        }
+        awaitingRemoval.delete(id);
+        continue;
+      }
+      const acked = reconcileAckMarker(id, result.marker);
+      const settled = acked.stale ? (deletionMarkers.get(id) ?? result.marker) : result.marker;
+      const active = isMarkerActive(settled);
+      const stillOwn = isPendingDelete(id) && deletionOperation(id)?.opId === op.opId;
+      if (stillOwn) dropTombstone(id, op.opId);
+      if (active) {
+        remoteState.delete(id);
+      } else if (stillOwn) {
+        let incoming = result.node && typeof result.node === "object" ? result.node : null;
+        const held = remoteState.get(id);
+        if (held && !held.deleted) {
+          if (!incoming || Date.parse(held.updatedAt ?? 0) >= Date.parse(incoming.updatedAt ?? 0)) incoming = held;
+        }
+        if (incoming) {
+          remoteState.set(id, asRemoteState(incoming));
+          applyRemote([incoming]);
+        }
+      }
+      awaitingRemoval.delete(id);
     }
     for (const node of writes) {
       if (!current()) return;

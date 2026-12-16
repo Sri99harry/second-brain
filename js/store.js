@@ -5,6 +5,7 @@ import { titleKey, relaxedKey } from "./util.js";
 import {
   activeDeletionRevision,
   compareMarkers,
+  deletionContext,
   isMarkerActive,
   mergeNodes,
   restorationAuthorized,
@@ -16,6 +17,7 @@ const NODES_KEY = "sb:v1:nodes";
 const SETTINGS_KEY = "sb:v1:settings";
 const SEEDED_KEY = "sb:v1:seeded";
 const DELETED_KEY = "sb:v1:deleted";
+const DELETION_OPS_KEY = "sb:v1:deletion-ops";
 const RESTORE_IDS_KEY = "sb:v1:restore-ids";
 const RESTORATIONS_KEY = "sb:v1:restorations";
 const RESTORATION_REVISIONS_KEY = "sb:v1:restoration-revisions";
@@ -37,6 +39,13 @@ const subscribers = new Set();
 // Firestore confirms the delete, so an offline delete is not re-added by the
 // next snapshot.
 const tombstones = new Set((readJSON(DELETED_KEY, []) || []).filter((id) => typeof id === "string"));
+// Durable deletion operation identity and revision context for each pending
+// tombstone. Pre-R03 tombstones without an entry are treated as legacy.
+const deletionOps = new Map(
+  Object.entries(readJSON(DELETION_OPS_KEY, {}) || {})
+    .filter(([id, op]) => typeof id === "string" && op && typeof op === "object" && typeof op.opId === "string" && op.opId)
+    .map(([id, op]) => [id, cleanDeletionOp(op)]),
+);
 // Intentional restorations are durable local intent until the cloud transaction
 // supersedes the deletion marker. Ordinary edits and saves never add to this.
 const restorations = new Map(
@@ -237,12 +246,19 @@ export function applyDeletionMarkers(list, { authoritative = true, preserveLocal
     emit();
   }
   let queueChanged = false;
-  for (const id of active) {
-    if (tombstones.delete(id)) queueChanged = true;
+  let opsChanged = false;
+  // Only an authoritative listener may retire a pending deletion directly;
+  // an acknowledgement is retired by sync with its exact operation identity.
+  if (authoritative) {
+    for (const id of active) {
+      if (tombstones.delete(id)) queueChanged = true;
+      if (deletionOps.delete(id)) opsChanged = true;
+    }
   }
   if (queueChanged) persistTombstones();
+  if (opsChanged) persistDeletionOps();
   return {
-    changed: changed || queueChanged || conflictChanged || restorationChanged || revisionChanged,
+    changed: changed || queueChanged || opsChanged || conflictChanged || restorationChanged || revisionChanged,
     markers: new Map(deletionMarkers),
     active,
     accepted,
@@ -264,6 +280,99 @@ function persistTombstones(queue = tombstones) {
   }
 }
 
+function cleanDeletionOp(raw) {
+  const context = raw.context && typeof raw.context === "object"
+    ? {
+        state: String(raw.context.state ?? ""),
+        revisions: Number.isFinite(Number(raw.context.revisions)) ? Number(raw.context.revisions) : 0,
+        activeRevision: raw.context.activeRevision == null ? null : String(raw.context.activeRevision),
+        lastAction: String(raw.context.lastAction ?? ""),
+        lastAt: String(raw.context.lastAt ?? ""),
+      }
+    : null;
+  return {
+    opId: String(raw.opId),
+    at: typeof raw.at === "string" ? raw.at : "",
+    legacy: raw.legacy === true,
+    status: raw.status === "ambiguous" ? "ambiguous" : "pending",
+    context,
+  };
+}
+
+function persistDeletionOps(queue = deletionOps) {
+  try {
+    if (!queue.size) localStorage.removeItem(DELETION_OPS_KEY);
+    else localStorage.setItem(DELETION_OPS_KEY, JSON.stringify(Object.fromEntries(queue)));
+    return true;
+  } catch {
+    storageState = "error";
+    return false;
+  }
+}
+
+function newDeletionOpId() {
+  try {
+    if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
+  } catch {
+    /* non-secure context */
+  }
+  return `d_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function createDeletionOperation(id, { legacy = false } = {}) {
+  return {
+    opId: newDeletionOpId(),
+    at: new Date().toISOString(),
+    legacy: Boolean(legacy),
+    status: "pending",
+    context: deletionContext(deletionMarkers.get(id) ?? null),
+  };
+}
+
+function reloadDeletionState() {
+  tombstones.clear();
+  for (const id of readJSON(DELETED_KEY, []) || []) {
+    if (typeof id === "string") tombstones.add(id);
+  }
+  deletionOps.clear();
+  const stored = readJSON(DELETION_OPS_KEY, {}) || {};
+  for (const [id, raw] of Object.entries(stored)) {
+    if (typeof id !== "string" || !raw || typeof raw !== "object") continue;
+    if (typeof raw.opId !== "string" || !raw.opId) continue;
+    if (!tombstones.has(id)) continue;
+    deletionOps.set(id, cleanDeletionOp(raw));
+  }
+}
+
+export function deletionOperation(id) {
+  const op = deletionOps.get(id);
+  if (!op) return null;
+  return { ...op, context: op.context ? { ...op.context } : null };
+}
+
+// Durably record the operation before any server transaction starts. Returns
+// null when storage refuses the metadata so the caller must not dispatch.
+export function ensureDeletionOperation(id) {
+  if (!tombstones.has(id)) return null;
+  let op = deletionOps.get(id);
+  if (!op) {
+    op = createDeletionOperation(id, { legacy: true });
+    deletionOps.set(id, op);
+  }
+  if (!persistDeletionOps()) return null;
+  if (!persistTombstones()) return null;
+  return deletionOperation(id);
+}
+
+export function markDeletionAmbiguous(id, expectedOpId = null) {
+  const op = deletionOps.get(id);
+  if (!op) return false;
+  if (expectedOpId && op.opId !== expectedOpId) return false;
+  if (op.status === "ambiguous") return true;
+  op.status = "ambiguous";
+  return persistDeletionOps();
+}
+
 export function isPendingDelete(id) {
   return tombstones.has(id);
 }
@@ -272,8 +381,27 @@ export function pendingDeletes() {
   return [...tombstones];
 }
 
-export function dropTombstone(id) {
-  if (tombstones.delete(id)) persistTombstones();
+export function flushableDeletes() {
+  return [...tombstones].filter((id) => deletionOps.get(id)?.status !== "ambiguous");
+}
+
+export function ambiguousDeletes() {
+  return [...tombstones].filter((id) => deletionOps.get(id)?.status === "ambiguous");
+}
+
+export function dropTombstone(id, expectedOpId = null) {
+  if (expectedOpId !== null && expectedOpId !== undefined) {
+    const op = deletionOps.get(id);
+    if (op && op.opId !== expectedOpId) return false;
+  }
+  let changed = false;
+  if (tombstones.delete(id)) changed = true;
+  if (deletionOps.delete(id)) changed = true;
+  if (changed) {
+    persistTombstones();
+    persistDeletionOps();
+  }
+  return changed;
 }
 
 export function subscribe(fn) {
@@ -459,12 +587,14 @@ function recoverRestore(stored) {
   const rawNodes = hasDigest ? localStorage.getItem(NODES_KEY) : null;
   const nodesCommitted = hasDigest ? rawNodes !== null && digestText(rawNodes) === journal.nodes : null;
   let tombChanged = false;
+  let opsChanged = false;
   let restoredChanged = false;
   let revisionChanged = false;
   let conflictChanged = false;
   const reconcile = (id, intentional) => {
     if (live.has(id)) {
       if (tombstones.delete(id)) tombChanged = true;
+      if (deletionOps.delete(id)) opsChanged = true;
       if (intentional && !restorations.has(id)) {
         restorations.set(id, new Date().toISOString());
         restoredChanged = true;
@@ -487,6 +617,12 @@ function recoverRestore(stored) {
       const restoration = live.has(id) && typeof entry.restoration === "string" ? entry.restoration : null;
       const revision = restoration && typeof entry.revision === "string" ? entry.revision : null;
       const conflict = live.has(id) && entry.conflict && typeof entry.conflict === "object" ? entry.conflict : null;
+      const priorOp = entry.deletionOp && typeof entry.deletionOp === "object" ? cleanDeletionOp(entry.deletionOp) : null;
+      if (JSON.stringify(deletionOps.get(id) ?? null) !== JSON.stringify(priorOp)) {
+        if (priorOp) deletionOps.set(id, priorOp);
+        else deletionOps.delete(id);
+        opsChanged = true;
+      }
       if ((restorations.get(id) ?? null) !== restoration) {
         if (restoration === null) restorations.delete(id);
         else restorations.set(id, restoration);
@@ -505,14 +641,16 @@ function recoverRestore(stored) {
     }
   }
   const tombOk = tombChanged ? persistTombstones() : true;
+  const opsOk = opsChanged ? persistDeletionOps() : true;
   const restoreOk = restoredChanged ? persistRestorations() : true;
   const revisionOk = revisionChanged ? persistRestorationRevisions() : true;
   const conflictOk = conflictChanged ? persistConflicts() : true;
-  if (tombOk && restoreOk && revisionOk && conflictOk) localStorage.removeItem(RESTORE_IDS_KEY);
+  if (tombOk && opsOk && restoreOk && revisionOk && conflictOk) localStorage.removeItem(RESTORE_IDS_KEY);
 }
 
 export function boot() {
   const stored = readJSON(NODES_KEY, null);
+  reloadDeletionState();
   recoverRestore(stored);
   settings = { ...DEFAULT_SETTINGS, ...readJSON(SETTINGS_KEY, {}) };
 
@@ -587,7 +725,10 @@ export function save(input, { silent = false } = {}) {
   if (index >= 0) nodes[index] = base;
   else nodes.unshift(base);
 
-  if (tombstones.delete(base.id)) persistTombstones();
+  const dropped = tombstones.delete(base.id);
+  const droppedOp = deletionOps.delete(base.id);
+  if (dropped) persistTombstones();
+  if (droppedOp) persistDeletionOps();
   if (!silent) {
     persistNodes();
     emit();
@@ -608,11 +749,15 @@ export function remove(id, { silent = false } = {}) {
   nodes = nodes.filter((node) => node.id !== id);
   if (nodes.length !== before) {
     tombstones.add(id);
+    deletionOps.set(id, createDeletionOperation(id));
     const hadRestoration = restorations.delete(id);
     const hadRevision = restorationRevisions.delete(id);
     if (hadRestoration) persistRestorations();
     if (hadRevision || hadRestoration) persistRestorationRevisions();
     if (conflicts.delete(id)) persistConflicts();
+    // Persist identity and context with the tombstone; sync still refuses to
+    // dispatch until ensureDeletionOperation verifies the write was accepted.
+    persistDeletionOps();
     persistTombstones();
     if (!silent) {
       persistNodes();
@@ -787,6 +932,23 @@ export function importData(payload, { mode = "replace" } = {}) {
       removedIds.push(id);
     }
   }
+  const previousOps = new Map(deletionOps);
+  const nextOps = new Map(previousOps);
+  for (const id of restoredIds) nextOps.delete(id);
+  for (const id of removedIds) {
+    if (!nextOps.has(id)) nextOps.set(id, createDeletionOperation(id));
+  }
+  for (const id of [...nextOps.keys()]) {
+    if (!nextDeletes.has(id)) nextOps.delete(id);
+  }
+  const opsChangedIds = [...new Set([...previousOps.keys(), ...nextOps.keys()])]
+    .filter((id) => JSON.stringify(previousOps.get(id) ?? null) !== JSON.stringify(nextOps.get(id) ?? null));
+  // Existing operations that changed or disappear must be journaled with the
+  // metadata write so an interruption rolls them back before the node write.
+  // New operations for removed ids are persisted after the journal clears so
+  // a first-time import keeps its original seven write boundaries.
+  const opsRemovalChanged = [...previousOps.keys()].some((id) =>
+    JSON.stringify(previousOps.get(id) ?? null) !== JSON.stringify(nextOps.get(id) ?? null));
   const now = new Date().toISOString();
   const nextRestorations = new Map(restorations);
   for (const id of [...nextRestorations.keys()]) {
@@ -835,14 +997,15 @@ export function importData(payload, { mode = "replace" } = {}) {
   noteChanges(restorationRevisions, nextRevisions);
   noteChanges(conflicts, nextConflicts, (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null));
   const priorMeta = {};
-  for (const id of changedMeta) {
+  for (const id of new Set([...changedMeta, ...opsChangedIds])) {
     priorMeta[id] = {
       restoration: restorations.get(id) ?? null,
       revision: restorationRevisions.get(id) ?? null,
       conflict: conflicts.get(id) ?? null,
+      deletionOp: previousOps.get(id) ?? null,
     };
   }
-  const hasJournal = restoredIds.length > 0 || removedIds.length > 0 || changedMeta.size > 0;
+  const hasJournal = restoredIds.length > 0 || removedIds.length > 0 || changedMeta.size > 0 || opsChangedIds.length > 0;
   const targetNodes = JSON.stringify(nextNodes);
 
   // Write nodes last. Never prune backups to make room for an import.
@@ -867,6 +1030,9 @@ export function importData(payload, { mode = "replace" } = {}) {
     stage(SEEDED_KEY, "1");
     if (includeSettings) stage(SETTINGS_KEY, JSON.stringify(nextSettings));
     stage(DELETED_KEY, JSON.stringify([...nextDeletes]));
+    if (opsRemovalChanged) {
+      stage(DELETION_OPS_KEY, nextOps.size ? JSON.stringify(Object.fromEntries(nextOps)) : "{}");
+    }
     if (restorationsChanged) {
       stage(RESTORATIONS_KEY, nextRestorations.size ? JSON.stringify(Object.fromEntries(nextRestorations)) : "{}");
     }
@@ -896,6 +1062,8 @@ export function importData(payload, { mode = "replace" } = {}) {
   settings = nextSettings;
   tombstones.clear();
   for (const id of nextDeletes) tombstones.add(id);
+  deletionOps.clear();
+  for (const [id, op] of nextOps) deletionOps.set(id, op);
   restorations.clear();
   for (const [id, at] of nextRestorations) restorations.set(id, at);
   restorationRevisions.clear();
@@ -907,12 +1075,16 @@ export function importData(payload, { mode = "replace" } = {}) {
   if (conflictsChanged && !conflicts.size) persistConflicts();
   storageState = "ok";
   if (hasJournal) localStorage.removeItem(RESTORE_IDS_KEY);
+  if (!opsRemovalChanged && opsChangedIds.length) persistDeletionOps();
   emit();
   return nodes.length;
 }
 
 export function clearAll() {
-  for (const node of nodes) tombstones.add(node.id);
+  for (const node of nodes) {
+    tombstones.add(node.id);
+    deletionOps.set(node.id, createDeletionOperation(node.id));
+  }
   nodes = [];
   if (restorations.size) {
     restorations.clear();
@@ -926,6 +1098,7 @@ export function clearAll() {
     conflicts.clear();
     persistConflicts();
   }
+  persistDeletionOps();
   persistTombstones();
   persistNodes();
   try {

@@ -78,7 +78,8 @@ const actions = {
     const marker = snap.data();
     const reordered = {
       deletedAt: marker.deletedAt ?? null,
-      revisions: marker.revisions.map((revision) => ({ at: revision.at, action: revision.action })),
+      revisions: marker.revisions.map((revision) =>
+        Object.fromEntries(Object.entries(revision).reverse())),
       state: marker.state,
       supersededAt: marker.supersededAt ?? null,
       updatedAt: marker.updatedAt,
@@ -92,6 +93,9 @@ const actions = {
   markerKeys(id) {
     const marker = store.knownMarker(id);
     return marker ? Object.keys(marker) : null;
+  },
+  markerState(id) {
+    return store.knownMarker(id)?.state ?? null;
   },
   injectLive(id) {
     const at = new Date().toISOString();
