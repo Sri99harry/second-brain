@@ -897,3 +897,33 @@ Started on development at `c3f368a`. Reviewed the Cinema synchronization handove
 #### Next required stage
 
 Review internal Cinema type isolation, document and ID limits, owner enforcement, parent and link checks, first-merge conflicts and a versioned backup contract. M01 rejects Cinema types. The V3 dispatcher needs matching authoritative record/marker reads and immutable pinned attempts before any dispatch. Verify these contracts with isolated emulator clients. Independently authenticated sources, immutable outcomes, complete durable marker coverage, server-side late-commit fencing and verified legacy retirement remain unresolved. Controlled recovery and Cinema cloud publication remain disabled.
+
+### 2026-12-19 — Cinema cloud candidate and portable backup handover (paused, uncommitted)
+
+Stopped at the owner's usage-limit request. Branch development, local HEAD `8572a0c`, one commit ahead of the local origin/development reference. Changes below are unstaged. Preserve all five new files and the tracked edits. Other untracked files predate this work. No production Firebase, deployed rules, publication, import, controlled recovery, deployment or push.
+
+#### Work and file inventory
+
+- New `js/cinema/cloud-contract.js` and `js/cinema/merge-candidate.js` implement V3 record and marker validation, reversible cloud keys, exact prior revision and operation checks, conflict retention and detached scope projection. Edited `js/cinema/sync-records.js`, `js/store.js` and `js/sync-settlement.js` for observed bases, pending flight protection and route-specific settlement. Only the emulator fixture commits candidate merges.
+- New `security-corrections/cinema-v1.rules.inc` adds isolated owner-scoped records, terminal markers and single-use operation IDs to a temporary copy of M01. The baseline rules remain untouched. New `fixture-tests/v02-a13/cinema-live.mjs` and `cinema-probe.mjs` exercise the SDK in two synthetic Chrome origins. Edited `run-a13.ps1` and `m01-site.mjs` in that directory. The live transport is fixture-only.
+- Edited `backup-corrections/backup-format.mjs`, `backup-export.mjs`, `restore-preview.mjs`, `js/backup-export.js` and `js/views/settings.js` for device-only portable v3 with Cinema operations, legacy records, deletion history, counts and review-only preview. Exports without Cinema retain v2. Updated `index.html`, `sw.js`, `js/version-check.js`, `fixture-tests/m01.test.mjs`, `fixture-tests/v02-a13/m01-live.mjs` and `m01-preflight.test.mjs` for the coordinated offline build.
+- Edited `fixture-tests/use-integrated-sync.mjs` for historical synthetic ownership, storage enumeration, Web Locks on simulated restarts and M02 reconnection before A08 marker delivery. Original assertions and external files remain unchanged.
+
+#### Verification status
+
+- Final already-running `& .\fixture-tests\v02-a13\run-a13.ps1 -Cinema` completed with exit 0, 18/18 browser/emulator phases. Covered all 20 kinds across the three stores, repeat pulls, account and malformed-write refusals, stale revisions, deletion and replay, offline reload, competing edits, interrupted dispatch, restart, export and non-mutating preview. An intermediate rules version denied season ratings. The last edit moved field allowlists into individual type branches and the final run passed.
+- Before the final validation and flight edits, the previous 16 focused Node suites passed 126/126. Additional preview correction and integration suites passed 3/3 and 4/4. `backup-corrections/backup.test.mjs` passed 17/18 because a malformed v3 envelope produced the wrong rejection category. The decoder was corrected but that test has not been rerun. Final Node, syntax and whitespace verification remains outstanding.
+- Historical runs using `--import ./fixture-tests/use-integrated-sync.mjs` now pass 5/19 V3 and 6/20 V02. The remaining 25 individual cases stop at the deliberate import pause, with three additional failed parent groups. No other assertion failure remained. Import-dependent behavior is unverified. Keep the guard in place.
+
+#### Resume here
+
+First run `node --test --test-isolation=none --test-timeout=12000 backup-corrections/backup.test.mjs` against the corrected decoder. Then add focused negative tests for rehashed malformed Cinema backups, legacy completeness, stale bases, wrong-route settlement and linked-record conflicts. Recheck nested payload and parent validation, long IDs, legacy field compatibility and partial multi-scope writes before checkpointing. Re-run the focused Node suites, offline preflight and isolated Cinema mode, then check the intended diff only.
+
+The candidate provides no production transport or server restoration. Client-written replay tokens do not prove independent outcomes. Source authenticity, immutable operation evidence, full durable marker coverage, late-commit fencing, legacy retirement and backend/rules approval remain outstanding.
+
+### Cinema candidate verification resumed from 8572a0c
+
+- Corrected decoder regression passed 18/18. Ran 19 focused suites individually with `node --test --test-isolation=none --test-timeout=12000 <file>` and added `--experimental-vm-modules` for offline preflight. Total 156 passed, zero skipped or cancelled.
+- Added four checks to `fixture-tests/cinema-preview/sync-records.test.mjs` and one to `fixture-tests/sync-settlement.test.mjs`. Covered malformed rehashed v3 payloads, legacy records, pending deletions, long IDs, stale bases, parent identity, linked-row refusal, retry of a completed scope and wrong-route settlement. Scope retry does not establish cross-scope atomicity.
+- No runtime, rule or emulator fixture changes on resumption. Retained the preceding 18/18 isolated Chrome and emulator result. Syntax passed for 21 JavaScript files and the PowerShell runner. Targeted credential pattern scan found no matches.
+- The historical import-dependent scenarios above remain blocked and excluded from the focused total. No import, recovery, security or publication gate was relaxed. This checkpoint supersedes the paused working-tree status above and remains local only.

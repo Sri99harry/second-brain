@@ -43,6 +43,8 @@ export function site(sdk, liveM02 = false) {
   const files = new Map(routes);
   if (liveM02) {
     files.set("/js/firebase.js", 'export * from "/m02-firebase.mjs";');
+    files.set("/cinema-probe.mjs",read("cinema-probe.mjs"));
+    files.set("/js/cinema/merge-candidate.js",read("../../js/cinema/merge-candidate.js"));
     for (const name of ["m02-firebase.mjs", "m02-probe.mjs", "ownership-probe.mjs", "preview-probe.mjs"])
       files.set("/" + name, read(name));
   }

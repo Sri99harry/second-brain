@@ -277,11 +277,11 @@ function resolveCoverageAndSyncState({
 }
 
 /**
- * Export a version-2 backup from an ownership-verified, lease-fenced,
+ * Export a portable backup from an ownership-verified, lease-fenced,
  * coherent local (+ optional authoritative cloud) snapshot.
  *
- * Returns `{ backup, provenance }`. `backup` conforms strictly to M03.1 v2;
- * `provenance` is separate non-serialized export-time evidence.
+ * Keep the existing entry point for v2 callers. A Cinema section requires
+ * v3. Provenance is separate, non-serialized export-time evidence.
  */
 export async function exportVersion2Backup({
   backupId,
@@ -340,7 +340,8 @@ export async function exportVersion2Backup({
   if (pending.pendingUpsertIds === null) {
     fail("Backup export refused: incomplete pending write state");
   }
-  const settledPending = pendingIsEmpty(pending);
+  if (snapshot.cinema && snapshot.cinema.uid !== uid) fail("Cinema account changed");
+  const settledPending = !snapshot.cinema && pendingIsEmpty(pending);
 
   const {
     authoritativeCoverageVerified,

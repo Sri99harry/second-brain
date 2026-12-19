@@ -1860,6 +1860,15 @@ export function stats() {
 // Revision gaps are safe on refusal. A record and its pending operation
 // must never commit separately. Never emit these through the node subscriber.
 function prepareCinemaWrite(scope, before, after) {
+  // An unresolved Cinema flight pins the original payload as well as its
+  // operation ID. Editing it would coalesce a possibly dispatched operation.
+  const prefix = "sb:v1:sync-flight:" + encodeURIComponent(scope.uid) + ":";
+  for (let i = 0; i < localStorage.length; i++) {
+    const key = localStorage.key(i);
+    if (!key) throw Error("Cannot verify pending Cinema operations");
+    if (key.startsWith(prefix) && JSON.parse(localStorage.getItem(key)).route === "cinema-v1")
+      throw Error("Cinema synchronization is awaiting settlement.");
+  }
   const sync = stageCinemaRecords(scope, before, after, high => nextRev({rev:high}, true), recordVersion);
   if (sync) after.cinemaSync = sync;
   return after;

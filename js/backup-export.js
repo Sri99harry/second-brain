@@ -39,7 +39,9 @@ export async function exportSettingsBackup(user = auth?.currentUser) {
     if (!current() || !lease.current()) throw Error("Export authority changed");
     const local = store.captureBackupLocalState(uid);
     if (local.storageError || local.updateRequired) throw Error("Local storage requires attention");
-    const {nodes,deletionMarkers,pending,revisionHighWater} = local;
+    const {nodes,deletionMarkers,pending} = local;
+    const cinema = store.captureCinemaSyncState(uid);
+    const revisionHighWater = Math.max(local.revisionHighWater,cinema.revisionHighWater);
     const recovery = {drafts:local.drafts, stagedIds:local.stagedIds, stagedRecords:local.stagedRecords, failures:local.failures,
       quarantined:local.quarantined, updateRequired:local.updateRequired,
       ...exportSettlementEvidence(uid).evidence};
@@ -58,9 +60,11 @@ export async function exportSettingsBackup(user = auth?.currentUser) {
           && error?.message !== "Authoritative backup preview read timed out") throw Error("Server evidence unavailable");
       }
     }
-    if (!current() || !lease.current() || !same(local,store.captureBackupLocalState(uid)))
+    if (!current() || !lease.current() || !same(local,store.captureBackupLocalState(uid)) ||
+        !same(cinema,store.captureCinemaSyncState(uid)))
       throw Error("Local snapshot changed");
-    return {storageGeneration:generation(), localStore:{nodes,deletionMarkers,pending,revisionHighWater,recovery},
+    return {storageGeneration:generation(), localStore:{nodes,deletionMarkers,pending,revisionHighWater,recovery,
+        ...(cinema.operations.length || cinema.legacy.length ? {cinema} : {})},
       authoritativeEvidence};
   };
   const {backup,provenance} = await exportVersion2Backup({
@@ -68,5 +72,7 @@ export async function exportSettingsBackup(user = auth?.currentUser) {
     scope:"device", captureLocalState
   });
   if (!current() || !lease.current()) throw Error("Export authority changed");
-  return {json:canonicalJSON(backup), manifest:backup.manifest, provenance};
+  const json = canonicalJSON(backup);
+  if (new TextEncoder().encode(json).length > 20 * 1024 * 1024) throw Error("Backup exceeds preview limit");
+  return {json, manifest:backup.manifest, provenance};
 }

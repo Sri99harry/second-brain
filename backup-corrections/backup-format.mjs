@@ -1,4 +1,5 @@
 // M03.1. Browser Web Crypto and JSON only. No store, clock or I/O.
+import {validateCinemaSnapshot} from "../js/cinema/cloud-contract.js";
 const own = Object.hasOwn;
 const object = x => x !== null && typeof x === "object" && !Array.isArray(x);
 const string = x => typeof x === "string" && x.trim().length > 0;
@@ -113,7 +114,7 @@ function operation(op) {
     && ["deleted","restored",""].includes(c.lastAction) && (c.lastAt === "" || stamp(c.lastAt)));
 }
 function validate(data) {
-  shape(data, ["nodes","deletionMarkers","pending","revisionHighWater"], ["recovery"]);
+  shape(data, ["nodes","deletionMarkers","pending","revisionHighWater"], ["recovery","cinema"]);
   if (own(data,"recovery")) {
     const r = data.recovery;
     shape(r, ["drafts","stagedIds","stagedRecords","failures","quarantined","updateRequired","dispatches","suspensionIds","activeDispatches"]);
@@ -153,17 +154,25 @@ function validate(data) {
   dict(p.restorationRevisions, restorationRevision, "restoration revision");
   for (const k of Object.keys(p.restorationRevisions)) check(own(p.restorations,k), "unbound revision");
   dict(p.conflicts, object, "conflict");
-  return {nodes:live.size, markers:data.deletionMarkers.length, pendingDeletes:p.deletedIds.length};
+  const counts = {nodes:live.size, markers:data.deletionMarkers.length, pendingDeletes:p.deletedIds.length};
+  if (own(data,"cinema")) {
+    Object.assign(counts,validateCinemaSnapshot(data.cinema));
+    check(data.cinema.revisionHighWater <= data.revisionHighWater,"Cinema revision high-water");
+  }
+  return counts;
 }
 function validateEnvelope(b) {
   shape(b, ["app","version","backupId","exportedAt","manifest","data"]);
-  check(b.app === "second-brain" && b.version === 2 && string(b.backupId) && stamp(b.exportedAt), "header");
+  check(b.app === "second-brain" && b.version === (own(b.data,"cinema") ? 3 : 2)
+    && string(b.backupId) && stamp(b.exportedAt), "header");
   const m = b.manifest;
   shape(m, ["scope","accountScope","markerCoverage","syncState","counts"]);
   check(["device","account"].includes(m.scope) && (m.accountScope === null || string(m.accountScope))
     && ["partial","complete","unknown"].includes(m.markerCoverage)
     && ["unknown","pending","settled"].includes(m.syncState), "manifest");
   check(canonicalJSON(m.counts) === canonicalJSON(validate(b.data)), "counts");
+  if (b.version === 3) check(m.scope === "device" && m.accountScope === null &&
+    m.markerCoverage !== "complete" && m.syncState !== "settled","Cinema coverage");
   const p = b.data.pending;
   if (m.scope === "account") check(m.accountScope && m.markerCoverage === "complete"
     && p.pendingUpsertIds !== null && m.syncState !== "unknown", "incomplete account snapshot");
@@ -174,7 +183,7 @@ function validateEnvelope(b) {
 export async function createBackup({backupId, exportedAt, accountScope=null,
     scope="device", markerCoverage="unknown", syncState="unknown", data}) {
   const snapshot = copy(data);
-  const body = copy({app:"second-brain", version:2, backupId, exportedAt,
+  const body = copy({app:"second-brain", version:own(snapshot,"cinema") ? 3 : 2, backupId, exportedAt,
     manifest:{scope,accountScope,markerCoverage,syncState,counts:validate(snapshot)}, data:snapshot});
   validateEnvelope(body);
   return {...body, integrity:{algorithm:"SHA-256", digest:await sha256(body)}};
@@ -194,7 +203,7 @@ export async function decodeBackup(input) {
       pending:emptyPending(),revisionHighWater:null}, warnings:["unverified-legacy","unknown-history",
         ...(own(b,"settings") ? ["settings-excluded"] : [])]};
   }
-  check(object(b) && b.version === 2, "unsupported version");
+  check(object(b) && (b.version === 2 || (b.version === 3 && object(b.data?.cinema))), "unsupported version");
   const {integrity,...body} = b;
   shape(integrity, ["algorithm","digest"]);
   check(integrity.algorithm === "SHA-256" && /^[a-f0-9]{64}$/.test(integrity.digest)

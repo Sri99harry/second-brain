@@ -69,7 +69,7 @@ async function checkApp(tab, offline) {
       offline: requireOffline && !navigator.onLine,
       version: await queryControllerVersion(navigator.serviceWorker.controller),
       isolated: !cachesNow.includes("second-brain-v74") && cachesNow.includes("unrelated")
-        && cachesNow.includes("second-brain-v82-m03-cinema"),
+        && cachesNow.includes("second-brain-v82-m03-cinema-backup"),
       pinned: (await Promise.all(urls.map(url => sdk.match(url)))).every(r => r?.ok),
       disk: read("nodes"), quarantine: read("quarantined-nodes").map(x => x.raw),
       pending: Object.fromEntries(keys.map(key => [key, read(key)])),
@@ -79,7 +79,7 @@ async function checkApp(tab, offline) {
     };
   }, Object.keys(pending), sdkNames.map(name => cdn + name), offline);
   assert.deepEqual(result, {
-    offline, version: { buildId: "m03-cinema-v82", clientVersion: 82, cacheName: "second-brain-v82-m03-cinema" },
+    offline, version: { buildId: "m03-cinema-backup-v82", clientVersion: 82, cacheName: "second-brain-v82-m03-cinema-backup" },
     isolated: true, pinned: true, disk: [film, note], quarantine: [future], pending,
     draft: "draft", deletion: "pending-delete-01", restoration: "restore-01",
     state: "pending-sync", guarded: true

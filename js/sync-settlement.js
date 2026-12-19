@@ -1,6 +1,6 @@
 // Suspension requests have independent durable identities. Only the holder
 // of the matching request ID can release that request after settlement.
-export function createSettlement({storage, write, remove, owns, locks, fingerprint, uuid}) {
+export function createSettlement({storage, write, remove, owns, locks, fingerprint, uuid, route="nodes"}) {
   const flightPrefix = uid => "sb:v1:sync-flight:" + encodeURIComponent(uid) + ":";
   const pausePrefix = uid => "sb:v1:sync-suspension:" + encodeURIComponent(uid) + ":";
   const legacyKey = uid => "sb:v1:sync-paused:" + encodeURIComponent(uid);
@@ -65,6 +65,7 @@ export function createSettlement({storage, write, remove, owns, locks, fingerpri
       if (entries(uid).some(e => e.value.id === details.id)) throw Error("Unresolved dispatch for this record");
       const flightId = uuid(), key = flightPrefix(uid) + flightId;
       const value = {version:1, uid, flightId, ...details, candidates:[]};
+      if (route !== "nodes") value.route = route;
       durable(key, value);
       const arm = async (bn,bm,an,am) => {
         const [a,b,c,d] = await Promise.all([bn,bm,an,am].map(v => fingerprint(v ?? null)));
@@ -113,6 +114,8 @@ export function createSettlement({storage, write, remove, owns, locks, fingerpri
       const unresolved = [];
       for (const {key,value} of entries(uid)) {
         owner(uid);
+        // Never reconcile a Cinema attempt by reading an unrelated node pair.
+        if ((value.route ?? "nodes") !== route) { unresolved.push(value.flightId); continue; }
         if (!value.candidates.length) { remove(key); continue; }
         let pair;
         try { pair = await readPair(value.id); } catch {
@@ -161,7 +164,7 @@ export function createSettlement({storage, write, remove, owns, locks, fingerpri
     hasEvidence:uid => entries(uid).length > 0,
     exportEvidence:uid => ({
       dispatches:entries(uid).map(({value:v}) => ({flightId:v.flightId, kind:v.kind, id:v.id,
-        ...(v.opId ? {opId:v.opId} : {}), candidates:v.candidates})),
+        ...(v.route ? {route:v.route} : {}), ...(v.opId ? {opId:v.opId} : {}), candidates:v.candidates})),
       suspensionIds:suspensions(uid), activeDispatches:[...inFlight.values()].filter(f => f.uid === uid).length
     })};
 }

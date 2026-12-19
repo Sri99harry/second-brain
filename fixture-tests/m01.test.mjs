@@ -186,7 +186,7 @@ test("M01 update defers staged and memory-only drafts, allows verified work",asy
 
 const scope="https://app.invalid/brain/";
 const workerCode=read("sw.js");
-const cache="second-brain-v82-m03-cinema",sdk="second-brain-firebase-13.4.0",legacy="second-brain-v74";
+const cache="second-brain-v82-m03-cinema-backup",sdk="second-brain-firebase-13.4.0",legacy="second-brain-v74";
 function worker() {
   const handlers={}, calls=[];
   const entries=new Map();

@@ -8,6 +8,9 @@ import {createSettlement, fingerprint} from "../../js/sync-settlement.js";
 import * as store from "../../js/store.js";
 import {recordIssue} from "../../js/version-check.js";
 import {TYPES} from "../../js/parser.js";
+import {createBackup, decodeBackup, emptyPending, sha256} from "../../backup-corrections/backup-format.mjs";
+import {cloudPair, planCinemaPair, readCinemaPair} from "../../js/cinema/cloud-contract.js";
+import {mergeCinemaScope} from "../../js/cinema/merge-candidate.js";
 
 const disk = new Map(), uid = "synthetic:A/1", movie = "demo-0", series = "demo-8";
 const details = id => store.openCinemaDetails(id);
@@ -43,6 +46,77 @@ test.beforeEach(async () => {
   await boot();
 });
 test.afterEach(close);
+
+function portable(cinema=state()) {
+  return createBackup({backupId:"fixture",exportedAt:new Date().toISOString(),syncState:"pending",
+    data:{nodes:store.all(),deletionMarkers:[],pending:emptyPending(),cinema,
+      revisionHighWater:Math.max(cinema.revisionHighWater,store.captureBackupLocalState(uid).revisionHighWater)}});
+}
+
+test("portable v3 preserves legacy rows and pending deletes, including IDs too long for cloud",async()=>{
+  disk.set(detailKey(movie),JSON.stringify({version:1,ratingData:null,viewingData:{version:1,
+    sessions:[{id:"legacy",note:"unchanged"}]}}));
+  notebook().savePerson("p".repeat(220),{favorite:true,notes:"local"});
+  details(series).save({wantToRewatch:true});
+  details(series).save({wantToRewatch:false});
+  const before=state();
+  assert.throws(()=>cloudPair(op("person_pref"),uid));
+  const backup=await decodeBackup(await portable());
+  assert.equal(backup.version,3);
+  assert.deepEqual(backup.data.cinema,before);
+  assert.equal(backup.manifest.counts.cinemaLegacy,1);
+  assert.equal(backup.manifest.counts.cinemaDeletes,1);
+  assert.deepEqual(state(),before);
+});
+
+test("rehashed v3 files cannot change scope, nested identities, clocks or coverage",async()=>{
+  notebook().saveCharacter({id:"profile",portrayals:[{titleId:movie,key:"role"}]});
+  const backup=await portable();
+  for(const change of [
+    (c,o)=>o.ownerUid="foreign",
+    (c,o)=>o.record.meta.value.portrayals[0].titleCreatedAt=null,
+    (c,o)=>o.record.fr["meta.value"]++,
+    (c,o)=>c.operations.push(o),
+    c=>c.markerCoverage="complete",
+    c=>c.publicationEnabled=true,
+  ]) {
+    const {integrity,...body}=structuredClone(backup);
+    change(body.data.cinema,body.data.cinema.operations[0]);
+    integrity.digest=await sha256(body);
+    await assert.rejects(decodeBackup({...body,integrity}),/Cinema/);
+  }
+});
+
+test("a newer counter cannot replace an unrelated server operation or title incarnation",()=>{
+  const editor=details(movie);
+  editor.save({viewingData:{version:1,sessions:[{id:"v",note:"old"}]}});
+  const prior=op("viewing"), pair=cloudPair(prior,uid);
+  const remote=readCinemaPair(uid,pair[0].id,pair);
+  editor.save({viewingData:{version:1,sessions:[{id:"v",note:"new"}]}});
+  const next=op("viewing");
+  next.base={rev:prior.rev,opId:crypto.randomUUID()};
+  assert.equal(planCinemaPair(uid,next,remote),"conflict");
+  next.base.opId=prior.opId;
+  assert.equal(planCinemaPair(uid,next,remote),"update");
+  pair[0].meta.scope.titleCreatedAt="2020-01-01T00:00:00.000Z";
+  assert.throws(()=>readCinemaPair(uid,pair[0].id,pair));
+});
+
+test("linked rows refuse partial projection and retry without duplicating a completed scope",()=>{
+  const book=notebook();
+  book.saveReference({id:"ref",titleId:movie,techniqueIds:[],screenshots:[]});
+  book.saveEntry({id:"entry",titleId:movie,referenceId:"ref",text:"note"});
+  details(movie).save({wantToRewatch:true});
+  const rewatch=op("rewatch");
+  const apply=data=>mergeCinemaScope(rewatch.record.meta.scope,data,[rewatch],store.recordVersion).data;
+  const done=apply({version:1,ratingData:null,viewingData:null});
+  const empty={version:1,entries:[],references:[],techniques:[]};
+  const merge=rows=>mergeCinemaScope({uid,store:"notebook"},empty,rows,store.recordVersion);
+  assert.throws(()=>merge([op("journal")]),/Unresolved/);
+  assert.equal(empty.entries.length,0);
+  assert.deepEqual(apply(done),done);
+  assert.equal(merge([op("journal"),op("art_ref")]).data.entries.length,1);
+});
 
 test("legacy movies and series remain byte-stable, inspection has no migration or cache side effects", () => {
   const original = disk.get("sb:v1:nodes");

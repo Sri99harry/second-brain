@@ -1,5 +1,7 @@
 # V02-A13 uses the installed SDK lab and a new local run directory.
-param([switch]$M01, [switch]$M02, [switch]$R03, [switch]$Barrier, [switch]$Ownership, [switch]$Settlement, [switch]$Preview)
+param([switch]$M01, [switch]$M02, [switch]$R03, [switch]$Barrier, [switch]$Ownership, [switch]$Settlement, [switch]$Preview, [switch]$Cinema)
+if ($Cinema -and $PSBoundParameters.Count -ne 1) { throw "Use -Cinema alone." }
+if ($Cinema) { $M01 = $true }
 if ($Preview -and ($M01 -or $M02 -or $R03 -or $Barrier -or $Ownership -or $Settlement)) { throw "Use -Preview alone." }
 if ($Preview) { $M01 = $true }
 if ($Settlement -and ($M01 -or $M02 -or $R03 -or $Barrier -or $Ownership)) { throw "Use -Settlement alone." }
@@ -51,6 +53,15 @@ if ($M01 -or $R03 -or $Barrier) {
     Copy-Item -LiteralPath $source -Destination $run
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath "$run\firestore.m01.rules").Hash -ne $hash) {
         throw 'M01 rules copy mismatch.'
+    }
+    if ($Cinema) {
+        $entry = 'cinema-live.mjs'
+        $fragment = Get-Content -Raw -LiteralPath "$PSScriptRoot\..\..\security-corrections\cinema-v1.rules.inc"
+        $baseline = Get-Content -Raw -LiteralPath $source
+        $anchor = '    // Default deny'
+        if ($baseline.IndexOf($anchor) -lt 0) { throw 'Missing M01 insertion point' }
+        $baseline.Replace($anchor, $fragment + [Environment]::NewLine + $anchor) |
+            Set-Content -LiteralPath "$run\firestore.m01.rules" -Encoding ASCII
     }
     $local = @{
         firestore = @{ rules = 'firestore.m01.rules' }
@@ -120,7 +131,9 @@ while ($true) {
     if (!$read.Wait((Get-RemainingMilliseconds))) { throw 'Emulator output timed out.' }
     $line = $read.Result
     if ($null -eq $line) { break }
-    if ($Barrier -and $line -cmatch '^BARRIER status=(connecting|error|syncing|synced|offline) nodePresent=(true|false) markerState=(deleted|other) revisions=\d+ queued=\d+ restoring=(true|false) operation=(true|false) pending=(true|false) txStarted=\d+ txFinished=\d+$') {
+    if ($Cinema -and $line -cmatch '^(PASS|FAIL) CINEMA [a-zA-Z0-9 -]+$') {
+        Write-Output $line
+    } elseif ($Barrier -and $line -cmatch '^BARRIER status=(connecting|error|syncing|synced|offline) nodePresent=(true|false) markerState=(deleted|other) revisions=\d+ queued=\d+ restoring=(true|false) operation=(true|false) pending=(true|false) txStarted=\d+ txFinished=\d+$') {
         Write-Output $line
     } elseif ($line -cmatch '^FAIL A13 [A-Za-z0-9 ()_/-]+ expected=[A-Za-z0-9_.?-]+ actual=[A-Za-z0-9_.?-]+$') {
         Write-Output $line
@@ -176,7 +189,7 @@ if ($Preview -and ($previewFailed -or ($previewPassed -join ',') -ne ($previewEx
 if ($Settlement -and ($settlementFailed -or ($settlementPassed -join ',') -ne ($settlementExpected -join ','))) { throw 'Missing or failed settlement verification.' }
 if (!$Preview -and !$Settlement -and !$Ownership -and !$summary) { throw 'No passing A13 summary received.' }
 if ($Ownership -and ($ownFailed -or ($ownPassed -join ',') -ne ($ownExpected -join ','))) { throw 'Missing or failed ownership verification.' }
-if (!$Preview -and !$Settlement -and $M01 -and (($passed -join ',') -ne ($expected -join ',') -or $failed.Count -ne 0 -or
+if (!$Cinema -and !$Preview -and !$Settlement -and $M01 -and (($passed -join ',') -ne ($expected -join ',') -or $failed.Count -ne 0 -or
     (!$Ownership -and $a13 -ne 'Checks: 35 Passed: 35 Failed: 0'))) { throw 'Missing or failed Stage 8H verification.' }
 if ($M02 -and ($m02Failed -or ($m02Passed -join ',') -ne ($m02Expected -join ','))) {
     throw 'Missing or failed M02 verification.'
@@ -187,7 +200,7 @@ $result = 'PASS'
         # Stop only this invocation's CLI and its descendants on timeout.
         & "$env:SystemRoot\System32\taskkill.exe" /PID $proc.Id /T /F 2>$null | Out-Null
     }
-    if ($M01 -and !$M02 -and !$Ownership -and !$Settlement -and !$Preview) {
+    if (!$Cinema -and $M01 -and !$M02 -and !$Ownership -and !$Settlement -and !$Preview) {
         $log = Join-Path $PSScriptRoot '..\..\DEVELOPMENT_LOG.md'
         $date = [DateTime]::UtcNow.ToString('yyyy-MM-dd HH:mm:ss')
         $record = @(

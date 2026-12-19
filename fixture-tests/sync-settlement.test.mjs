@@ -7,11 +7,26 @@ function fixture() {
   const disk=new Map(), locks=testLocks();
   let owner="A";
   const storage={get length(){return disk.size;},key:i=>[...disk.keys()][i]??null,getItem:k=>disk.get(k)??null};
-  const make=()=>createSettlement({storage,locks,owns:uid=>uid===owner,
+  const make=route=>createSettlement({storage,locks,route,owns:uid=>uid===owner,
     write:(k,v)=>disk.set(k,v),remove:k=>disk.delete(k),fingerprint:async v=>JSON.stringify(v),
     uuid:()=>String(++serial)});
   return {api:make(),make,disk,switchTo:uid=>{owner=uid;}};
 }
+test("ordinary node settlement never consumes a Cinema flight",async()=>{
+  const {api,make}=fixture(), cinema=make("cinema-v1");
+  await assert.rejects(cinema.dispatch("A",{kind:"upsert",id:"film"},async arm=>{
+    await arm(null,null,{id:"film"},null);
+    throw Error("Lost response");
+  }));
+  let reads=0;
+  const pair=async()=>{reads++;return [{id:"film"},null];};
+  assert.equal((await api.reconcile("A",pair)).settled,false);
+  assert.equal(reads,0);
+  assert.ok(api.hasEvidence("A"));
+  assert.equal((await cinema.reconcile("A",pair)).settled,true);
+  assert.equal(reads,1);
+  assert.ok(api.suspended("A"));
+});
 test("overlapping requests require their own authority and stale releases cannot clear another",async()=>{
   const {api,make}=fixture(), other=make();
   const a=api.pause("A"), b=other.pause("A");

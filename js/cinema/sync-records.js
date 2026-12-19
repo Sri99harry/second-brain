@@ -26,7 +26,7 @@ export function checkCinemaScope(scope, data) {
 
 // Keys are reversible and unambiguous even for JSON person/assessment IDs.
 // Neither ordering, title text, provider ID nor the device determines identity.
-function project(scope, data) {
+export function project(scope, data) {
   const records = new Map();
   const {uid, store, titleId, titleCreatedAt} = scope;
   checkCinemaScope(scope, data);
@@ -105,7 +105,7 @@ function project(scope, data) {
 
 // Reconstruct the append-only history using the same V3 marker functions
 // that created it. A local marker can never authorize a server restoration.
-function verifyHistory(id, marker) {
+export function verifyHistory(id, marker) {
   if (marker === null) return;
   check(marker?.id === id && Array.isArray(marker.revisions) && marker.revisions.length);
   let prior = null;
@@ -126,7 +126,7 @@ function verifyHistory(id, marker) {
 
 // Detect a partial edit by an incompatible local writer, including a removed
 // pending delete. V3's change detector is not authentication or a receipt.
-function snapshotVersion(records, pending, versionOf) {
+export function snapshotVersion(records, pending, versionOf) {
   return versionOf({records:Object.fromEntries(records), pending});
 }
 
@@ -174,6 +174,7 @@ export function stageCinemaRecords(scope, before, after, nextRevision, versionOf
     const opId = crypto.randomUUID();
     const head = {id, rev, opId, at, createdAt:previous?.createdAt ?? at, createdRev:previous?.createdRev ?? rev,
       kind:record ? "upsert" : "delete", marker:prior};
+    if (previous?.base) head.base = previous.base;
     if (!record) {
       head.context = deletionContext(prior);
       check(deletionOperationDecision(prior, head).action === "apply");
@@ -193,7 +194,7 @@ export function stageCinemaRecords(scope, before, after, nextRevision, versionOf
 
 // Rebuild V3 clocks without duplicating the body in storage. Identity fields
 // keep their original revision. The entire personal value changes as a unit.
-function stampRecord(record, head) {
+export function stampRecord(record, head) {
   const {value, ...identity} = record.meta;
   const base = {...record, createdAt:head.createdAt};
   const initial = stampFields(null, {...base, meta:identity, rev:head.createdRev}, head.createdAt);

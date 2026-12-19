@@ -118,6 +118,10 @@ export async function createRestorePreview(
   }
 
   const globalBlockers = new Set(destinationCapture.captureBlockers ?? []);
+  if (decoded.data.cinema) {
+    globalBlockers.add("cinema-review-only");
+    if (decoded.data.cinema.uid !== destinationCapture.accountScope) globalBlockers.add("account-mismatch");
+  }
   if (!decoded.verified) globalBlockers.add("unverified-source-backup");
   if (!decoded.manifest.accountScope) globalBlockers.add("unknown-source-account");
   else if (decoded.manifest.accountScope !== destinationCapture.accountScope) {
@@ -281,6 +285,8 @@ export async function createRestorePreview(
   }
 
   const counts = {
+    ...(decoded.data.cinema ? {cinemaRecords:decoded.manifest.counts.cinemaRecords,
+      cinemaDeletes:decoded.manifest.counts.cinemaDeletes, cinemaLegacy:decoded.manifest.counts.cinemaLegacy} : {}),
     publicationCandidates: publicationCandidates.length,
     missingRecords: missingRecords.length,
     conflicts: conflicts.length,
@@ -525,6 +531,8 @@ export function previewDisplay(artifact) {
     return {id:labels.get(row.id), reason:safePreviewReasons([row.reason])[0]};
   });
   return deepFreeze({publicationCandidates:rows(artifact.publicationCandidates), unchanged:rows(artifact.unchanged),
+    ...(artifact.source.version === 3 ? {cinema:{reviewOnly:true,records:artifact.counts.cinemaRecords,
+      deletions:artifact.counts.cinemaDeletes,legacy:artifact.counts.cinemaLegacy}} : {}),
     conflicts:rows(artifact.conflicts), unsupportedRecords:rows(artifact.unsupportedRecords),
     deletionRestrictions:rows(artifact.deletionRestrictions), globalBlockers:safePreviewReasons(artifact.globalBlockers)});
 }

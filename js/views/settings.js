@@ -236,7 +236,9 @@ export function renderSettings(view) {
       link.click();
       link.remove();
       setTimeout(() => URL.revokeObjectURL(url), 2000);
-      status.textContent = "Exported " + manifest.counts.nodes + " nodes · device scope · integrity checked · source unverified.";
+      const cinema = manifest.counts.cinemaRecords == null ? "" :
+        " · " + manifest.counts.cinemaRecords + " Cinema records · " + manifest.counts.cinemaDeletes + " Cinema deletions";
+      status.textContent = "Exported " + manifest.counts.nodes + " nodes" + cinema + " · device scope · integrity checked · source unverified.";
       toast("Backup downloaded");
     } catch {
       status.textContent = "Export could not be completed safely. Check ownership, storage and synchronization, then retry.";
@@ -278,6 +280,12 @@ export function renderSettings(view) {
         + " · Unchanged: " + preview.unchanged.length + " · Conflicts: " + preview.conflicts.length
         + " · Restricted: " + (preview.unsupportedRecords.length + preview.deletionRestrictions.length);
       panel.append(summary);
+      if (preview.cinema) {
+        const cinema = document.createElement("p");
+        cinema.textContent = "Cinema review only · " + preview.cinema.records + " records including " +
+          preview.cinema.legacy + " legacy · " + preview.cinema.deletions + " deletions. No Cinema changes will be applied.";
+        panel.append(cinema);
+      }
       const details = document.createElement("ul");
       for (const [label, rows] of [["Potential addition",preview.publicationCandidates],
           ["Unchanged",preview.unchanged],["Conflict",preview.conflicts],
