@@ -1,6 +1,12 @@
-# Recovery backend contracts · Through Batch 6
+# Recovery backend contracts · Through Firebase F1
 
-Local ES modules only. No callable registration, SDK initialization, production keys or app imports of the backend. See [the existing handoff](INTEGRATION.md) for the independent client gates.
+Only [firebase-local](firebase-local/) registers callable adapters and initializes Firebase SDKs for local verification. No production keys or app imports of the backend. See [the existing handoff](INTEGRATION.md) for the independent client gates.
+
+## F1 local verification
+
+From `recovery-corrections/firebase-local` use Node 24, `npm ci --ignore-scripts` and `npm test` with Firebase CLI 16.0.1 on PATH. The test targets only `demo-second-brain-f1` with loopback Auth and Functions emulators. The adapter checks the raw token against the Auth emulator, including account status, and requires a matching non-anonymous UID. Only the UID and parsed request data enter the registry. Approval, clock, signatures and storage stay server-side.
+
+The Functions emulator loads all eight handlers and exercises registerExport over HTTP. Each worker has independent synthetic memory. For the stateful flow the test serves the same eight onCall handlers over loopback HTTP with one SQLite fixture and Auth emulator accounts. The emulator accepts unsigned test tokens. This verifies local routing and authorization only. No shared Firebase persistence, production identity assurance or activation is provided.
 
 ## Callable boundary
 
