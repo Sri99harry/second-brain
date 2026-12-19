@@ -5,6 +5,7 @@ import {RECOVERY_POLICY} from "./recovery-manifest.mjs";
 import {bindSourceProvenance} from "./recovery-source.mjs";
 import {bindAttemptProvenance} from "./recovery-attempt.mjs";
 import {assessMigration} from "./deletion-history.mjs";
+import {requireRetirement} from "./writer-migration.mjs";
 
 const utf8 = new TextEncoder();
 const text = s => typeof s === "string" && s.length > 0 && s === s.trim();
@@ -62,7 +63,7 @@ export function parseRecoveryRequest(name, {auth,data} = {}) {
 
 // The trusted reader must resolve the current policy and retirement evidence
 // independently and return one consistent view, including the active grant pin.
-export async function validateOperationGrant(owner, grant, uid, operationId, now) {
+export async function validateOperationGrant(owner, grant, uid, operationId, now, retirement) {
   owner = detach(owner);
   grant = detach(grant);
   exact(owner,["uid","writerGeneration","policyVersion","retirementId","grantDigest"]);
@@ -79,12 +80,14 @@ export async function validateOperationGrant(owner, grant, uid, operationId, now
   bounded(owner);
   bounded(grant);
   check(owner.grantDigest === await sha256(grant));
+  requireRetirement(retirement,grant,now);
   return grant;
 }
 
 // signMessage receives canonical UTF-8 bytes and returns raw P-256 r || s.
 // Only claims derived by the existing trusted readers can reach this port.
-export function bindLocalEvidenceEndpoints({issuer,publicKey,signMessage,readAtomic,now,db,historyKey}) {
+export function bindLocalEvidenceEndpoints({issuer,publicKey,signMessage,readAtomic,now,db,historyKey,retirementKey}) {
+  const retirement={db,retirementKey,publicKey,historyKey};
   check(text(issuer) && publicKey?.type === "public" && publicKey.algorithm?.name === "ECDSA" &&
     publicKey.algorithm.namedCurve === "P-256" && publicKey.usages.includes("verify") &&
     [signMessage,readAtomic,now].every(fn => typeof fn === "function"));
@@ -97,7 +100,7 @@ export function bindLocalEvidenceEndpoints({issuer,publicKey,signMessage,readAto
       ["uid","owner","grant","snapshot","history"]);
     const {owner,grant,snapshot,attempt} = evidence;
     check(evidence.uid === uid);
-    await validateOperationGrant(owner,grant,uid,operationId,now());
+    await validateOperationGrant(owner,grant,uid,operationId,now(),retirement);
     exact(snapshot,["uid","atomic","nodesComplete","durableMarkerCoverage","fromCache",
       "hasPendingWrites","backupId","exportedAt","data"]);
     bounded(snapshot);
@@ -119,12 +122,14 @@ export function bindLocalEvidenceEndpoints({issuer,publicKey,signMessage,readAto
     // for prior outcomes, including marker skips, at their own historical cut.
     check(receipt || migration.eligible);
     const bytes = utf8.encode(canonicalJSON(claim));
+    check(requireRetirement(retirement,grant,now())===migration.origin);
     const raw = await signMessage(bytes.slice());
     check(raw instanceof Uint8Array && raw.length === 64);
     const signature = new Uint8Array(raw);
     check(await crypto.subtle.verify({name:"ECDSA",hash:"SHA-256"},publicKey,signature,bytes));
     const finished = now();
     check(count(finished) && grant.issuedAt <= finished && finished < grant.expiresAt);
+    check(requireRetirement(retirement,grant,finished)===migration.origin);
     return Object.freeze({claim,signature:Array.from(signature,b=>b.toString(16).padStart(2,"0")).join("")});
   }
   return Object.freeze({source:req=>resolve("source",req),receipt:req=>resolve("receipt",req)});

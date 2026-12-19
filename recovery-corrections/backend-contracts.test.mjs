@@ -5,6 +5,8 @@ import {mkdtempSync,unlinkSync,rmdirSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {assessMigration} from "./deletion-history.mjs";
+import {bindOrdinaryV3} from "./ordinary-v3.mjs";
+import {bindWriterMigration} from "./writer-migration.mjs";
 import {nextDeletionMarker,nextRestorationMarker} from "../js/sync-core.js";
 import {canonicalJSON, createBackup, emptyPending, sha256} from "../backup-corrections/backup-format.mjs";
 import {bindLocalEvidenceEndpoints, parseRecoveryRequest, protectedPaths,
@@ -27,7 +29,21 @@ async function attest(evidence,challenge,{events=[],current=[],exportCount=0,
   return {...evidence,history:{events,current,origin,exportCount,attemptCount,signature,
     complete:true,atomic:true,fromCache:false,hasPendingWrites:false}};
 }
-async function fixture() {
+const retirementIssuer=await crypto.subtle.generateKey({name:"ECDSA",namedCurve:"P-256"},false,["sign","verify"]);
+async function fixture(db=new DatabaseSync(":memory:")) {
+  const retirementKey=retirementIssuer.publicKey;
+  bindOrdinaryV3({db,now:()=>10});
+  db.prepare("INSERT INTO v3_authority VALUES(?,?,?,?,?,?)").run(uid,6,2,null,"synthetic-origin",await sha256([]));
+  const control=bindWriterMigration({db,retirementKey,now:()=>10});
+  const fence=control.revoke(uid,6);
+  const writer={uid,writerId:"current",active:true,writerGeneration:7,policyVersion:2,
+    issuedAt:10,expiresAt:30,scope:"ordinary-v3"};
+  const statement={domain:"second-brain/writer-retirement/v1",fence,writerDigest:await sha256(writer),
+    issuedAt:10,expiresAt:30,directNodesDenied:true,directMarkersDenied:true,
+    offlineReplayDenied:true,priorDispatchFenced:true};
+  const signature=Buffer.from(await crypto.subtle.sign(algorithm,retirementIssuer.privateKey,
+    new TextEncoder().encode(canonicalJSON(statement)))).toString("hex");
+  control.activate(uid,fence.retirementId,writer,{issuedAt:10,expiresAt:30,signature});
   const node={id,type:"movie",title:"Local",content:"",tags:[],links:[],meta:{},
     createdAt:at,updatedAt:at,rev:1};
   const data={nodes:[node],deletionMarkers:[],revisionHighWater:1,
@@ -35,7 +51,7 @@ async function fixture() {
   const file=await createBackup({backupId:"export",exportedAt:at,accountScope:uid,
     scope:"account",markerCoverage:"complete",syncState:"settled",data});
   const sourceDigest=file.integrity.digest;
-  const scope={uid,writerGeneration:7,policyVersion:2,retirementId:"synthetic"};
+  const scope={uid,writerGeneration:7,policyVersion:2,retirementId:fence.retirementId};
   const grant={...scope,operationId,sourceDigest,storageGeneration:4,active:true,
     policy:"additions-only",candidateIds:[id],issuedAt:10,expiresAt:20};
   const owner={...scope,grantDigest:await sha256(grant)};
@@ -47,7 +63,7 @@ async function fixture() {
   const evidence={uid,owner,grant,snapshot};
   const reads=[],signed=[],log={};
   const ports={issuer:"local",publicKey:keys.publicKey,now:()=>15,
-    db:new DatabaseSync(":memory:"),historyKey:authority.publicKey,
+    db,retirementKey,historyKey:authority.publicKey,
     readAtomic:async(...args)=>{
       reads.push(args.slice(0,3));
       return attest(args[2] ? {...evidence,attempt} : evidence,args[3],log);
@@ -58,7 +74,7 @@ async function fixture() {
     }};
   const source={auth:{uid},data:{operationId,backupInput:canonicalJSON(file)}};
   const receipt={auth:{uid},data:{...source.data,attemptId}};
-  return {owner,grant,snapshot,attempt,ports,reads,signed,source,receipt,log,evidence,
+  return {owner,grant,snapshot,attempt,ports,reads,signed,source,receipt,log,evidence,control,
     api:bindLocalEvidenceEndpoints(ports)};
 }
 
@@ -84,8 +100,8 @@ test("strict authenticated intents have no mutation endpoints or caller-selected
 });
 
 test("current owner pin, policy, retirement, lifetime and both generations are mandatory",async()=>{
-  const {owner,grant}=await fixture();
-  const validate=(o,g,t=15)=>validateOperationGrant(o,g,uid,operationId,t);
+  const {owner,grant,ports}=await fixture();
+  const validate=(o,g,t=15)=>validateOperationGrant(o,g,uid,operationId,t,ports);
   assert.ok(Object.isFrozen(await validate(owner,grant,10)));
   for (const t of [9,20,NaN]) await assert.rejects(validate(owner,grant,t));
   for (const change of [{grantDigest:null},{writerGeneration:8},{retirementId:"new"},{policyVersion:3}])
@@ -142,8 +158,28 @@ test("invalid signer output fails closed",async()=>{
   const {ports,source}=await fixture();
   for (const size of [64,71]) await assert.rejects(bindLocalEvidenceEndpoints({
     ...ports,signMessage:async()=>new Uint8Array(size)}).source(source));
-  const times=[15,20];
+  const times=[15,15,20];
   await assert.rejects(bindLocalEvidenceEndpoints({...ports,now:()=>times.shift()}).source(source));
+});
+
+test("unverified retirement, pending work and mid-signing revocation block evidence release",async()=>{
+  const f=await fixture();
+  for (const retirementKey of [undefined,keys.publicKey,authority.publicKey]) {
+    const api=bindLocalEvidenceEndpoints({...f.ports,retirementKey});
+    await assert.rejects(api.source(f.source));
+    await assert.rejects(api.receipt(f.receipt));
+  }
+  f.control.queue({uid},"offline",{writerGeneration:6,id});
+  await assert.rejects(f.api.source(f.source));
+  assert.equal(f.signed.length,0);
+  const g=await fixture();
+  const revoked=bindLocalEvidenceEndpoints({...g.ports,signMessage:async bytes=>{
+    g.control.revoke(uid,7);
+    return g.ports.signMessage(bytes);
+  }});
+  await assert.rejects(revoked.source(g.source),/retirement/);
+  await assert.rejects(g.api.receipt(g.receipt),/retirement/);
+  assert.equal(g.signed.length,1);
 });
 
 const deleted=nextDeletionMarker(id,null,at,"delete-0001");
@@ -177,11 +213,11 @@ test("no markers and complete flags cannot replace fresh independent owner-bound
 });
 
 test("a reopened local database rejects a freshly signed empty rollback and isolates owners",async()=>{
-  const f=await fixture();
   const dir=mkdtempSync(join(tmpdir(),"synthetic-history-"));
   const path=join(dir,"history.sqlite");
   const db=new DatabaseSync(path);
   try {
+    const f=await fixture(db);
     Object.assign(f.log,{events:[deleted],current:[deleted]});
     await assert.rejects(bindLocalEvidenceEndpoints({...f.ports,db}).source(f.source));
     db.close();

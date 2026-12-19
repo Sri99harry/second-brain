@@ -1,4 +1,4 @@
-# Recovery backend contracts · Through Batch 3A
+# Recovery backend contracts · Through Batch 3B
 
 Local ES modules only. No callable registration, SDK initialization, production keys or app imports of the backend. See [the existing handoff](INTEGRATION.md) for the independent client gates.
 
@@ -55,6 +55,17 @@ Requests carry `kind` (upsert, delete or restore), `id`, `writerGeneration`, `ba
 
 Deletion clears the local node body and retains its creation timestamp and revision for restoration. The transaction appends the original marker image and advances the protected digest together with the current marker. Explicit V3 restoration must match the active deletion, preserve identity and advance revision. Ordinary upsert cannot restore. The final checks replay the full ledger, compare marker and record images, and recheck the writer grant before commit. This local full replay is for correctness testing. It supplies no recovery coverage proof.
 
-## Migration boundary
+## Local migration and interruption handling
+
+[writer-migration.mjs](writer-migration.mjs) runs on the same isolated SQLite database as the ordinary adapter. Only the trusted host calls these methods. The host selects the legacy or ordinary adapter at binding time. The legacy simulation requires a tracked dispatch and closes permanently for that owner at the first fence. It models the two mutation paths through M01 node and marker transitions. No deployed rules or installed clients are inspected.
+
+1. Persist the exact owner-scoped operation before dispatch. Keep the source queue until durable acceptance. A duplicate operation with changed content fails. The node, marker, history and outbox commit digest settle in one transaction. Inspect the entry after lost acknowledgement.
+2. Revoke the expected generation under the same writer lock. Advance the generation, clear the grant pin and store a unique fence atomically. On restart, resume from that fence. A prior commit remains recorded. A prior dispatch arriving later cannot commit.
+3. Activate only against the matching fence and a separately pinned P-256 signature covering owner, origin, policy, generations, replacement grant digest, validity window and enforcement against direct node and marker writes, offline replay and earlier dispatches. An interrupted activation leaves the writer fenced. Only tests issue these statements.
+4. Inspect unresolved operations. Cross-generation or changed-writer dispatch requires explicit trusted-host review of the original payload, operation, owner and destination grant. The review digest identifies the reviewed content and must never be accepted as authorization from a client. Only the generation can change. A conflicting base stays unresolved for manual reconciliation.
+
+Recovery grant validation rechecks the signed retirement record against current authority and blocks on any unresolved outbox entry. The evidence endpoints also compare the history origin and recheck before signing and before release. This local simulation cannot establish real device queue completeness or production retirement.
+
+## Live migration boundary
 
 Keep ordinary V3 sync, M01 rules, record IDs, queues, revisions and atomic marker transitions unchanged. A future approved cutover requires authoritative history, equivalent backend M01 validation, generation checks at commit, and enforced denial of every direct legacy mutation route including offline replay. Require independent retirement evidence before grants. Keep ordinary intentional restoration separate. No cutover, import or publication in this batch.

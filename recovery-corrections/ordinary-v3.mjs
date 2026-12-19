@@ -2,6 +2,7 @@
 import {createHash} from "node:crypto";
 import {canonicalJSON} from "../backup-corrections/backup-format.mjs";
 import {backendFields} from "./backend-contracts.mjs";
+import {initializeMigration,checkDispatch} from "./writer-migration.mjs";
 import {initializeHistorySchema,verifyMarkerLedger} from "./deletion-history.mjs";
 import {recoveryDocumentIssue} from "./recovery-document.mjs";
 import {deletionContext,deletionOperationDecision,mergeNodes,nextDeletionMarker,
@@ -17,6 +18,7 @@ function requireWrite(ok) {
 // The host seeds protected authority and a matching ledger head separately.
 // A null body retains only revision and identity for an explicitly deleted ID.
 function initialize(db) {
+  initializeMigration(db);
   initializeHistorySchema(db);
   db.exec(`CREATE TABLE IF NOT EXISTS v3_authority (
     owner TEXT PRIMARY KEY, writerGeneration INTEGER NOT NULL, policyVersion INTEGER NOT NULL,
@@ -109,10 +111,11 @@ function propose(input,row,marker,at) {
 
 // auth is verified host context, never supplied inside request data. SQLite's
 // writer lock spans all reads and writes. No awaited work inside the transaction.
-export function bindOrdinaryV3({db,now}) {
+export function bindOrdinaryV3({db,now,legacy=false}) {
   initialize(db);
   return function write({auth,data}) {
     const uid=auth?.uid;
+    const operation=auth?.dispatchId;
     const grant=detach(auth?.writerGrant);
     const input=detach(data);
     exact(input,["kind","id","writerGeneration","baseRev","baseMarker","node","intent"]);
@@ -122,6 +125,7 @@ export function bindOrdinaryV3({db,now}) {
     try {
       const time=now();
       const state=authorize(db,uid,grant,writerGeneration,time);
+      checkDispatch(db,uid,operation,input,grant,legacy);
       const {events,latest}=readLedger(db,uid,state);
       const marker=latest.get(id) ?? null;
       const read=db.prepare("SELECT rev,createdAt,body FROM v3_records WHERE owner=? AND id=?");
@@ -146,6 +150,7 @@ export function bindOrdinaryV3({db,now}) {
         same(read.get(uid,id),{rev,createdAt,body}) &&
         same(readLedger(db,uid,final).latest.get(id) ?? null,result.marker));
       const response=detach(result);
+      checkDispatch(db,uid,operation,input,grant,legacy,response);
       authorize(db,uid,grant,writerGeneration,now());
       db.exec("COMMIT");
       return response;

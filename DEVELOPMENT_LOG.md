@@ -978,3 +978,9 @@ The candidate provides no production transport or server restoration. Client-wri
 - Added an isolated SQLite transaction adapter for generation-bound ordinary upsert, delete and explicit V3 restoration. It checks owner, grant lifetime, policy, revision, exact marker and retained history, then verifies staged images and authority before commit. Reused V3 merge and intent helpers, Batch 1 validation and Batch 2 retention.
 - Focused ordinary-v3 and backend-contracts tests passed 19/19. Covered stale dispatch, expiry, field merge, M01 restrictions, re-deletion, history conflicts, revision limits and atomic rollback. Partial field stamps required omitting generated undefined merge entries locally.
 - Synthetic local state only. Live routes, rules, queues, personal records and recovery gates remain untouched. No billing, provisioning, production access, activation, push or deployment. Legacy migration and retirement remain deferred to Batch 3B.
+
+### Local writer migration and retirement · Batch 3B from c680566
+
+- Added a durable generation fence, restartable cutover and independent retirement verification in the isolated SQLite backend. Tracked writes preserve original operations and commit their settlement digest atomically. Unresolved work blocks recovery authority. Stale replay requires explicit review and unchanged base checks.
+- Focused writer-migration, ordinary-v3 and backend-contracts suites passed 25/25. Covered delayed legacy dispatch, offline reconnect, lost acknowledgement, restart, activation rollback, generation revocation and retirement checks during signing.
+- Synthetic retirement evidence only. No live sync or rules changes, real account access, billing, provisioning, activation, push or deployment. Batch 4 has not started.
