@@ -18,7 +18,7 @@ import {
 } from "./firebase.js";
 import { saveFirebaseKey } from "./firebase-config.js";
 import { startSync, stopSync, requestSynchronizationSuspension, inspectSynchronizationSettlement, retrySynchronizationSettlement, requestCompatibleSyncResume, captureRecoverySettlementInspection } from "./sync.js";
-import { captureRecoveryDurableSnapshot } from "./store.js";
+import { captureLocalOwner, captureRecoveryDurableSnapshot } from "./store.js";
 import { generation, withExclusiveStorageAccess } from "./storage-coordination.js";
 import { withControlledRecoveryHandoff } from "../recovery-corrections/recovery-handoff.mjs";
 import { authorizeLocalOwner, closeStore, flush, canReloadForUpdate, hasLocalOwner, readOnlyTitles, waitForWriterRelease, LOCAL_OWNER_KEY } from "./store.js";
@@ -274,13 +274,13 @@ function handOver(user, onSignedIn) {
   unlockBackground();
   document.title = "Second Brain — Night Index";
 
+  const owns = captureLocalOwner(user.uid);
   endPolicy = watchCompatibility({
+    uid:user.uid,
+    current:()=>unlocked && writerUid === user.uid && auth?.currentUser?.uid === user.uid && owns(),
     listen: (next, error) => onSnapshot(doc(db, "appMeta", "compatibility"),
       { includeMetadataChanges: true }, next, error),
-    start: () => {
-      if (unlocked && writerUid === user.uid && auth?.currentUser?.uid === user.uid && hasLocalOwner(user.uid))
-        startSync(user).catch(() => console.warn("[sync] start failed"));
-    },
+    start: grant => startSync(user,grant).catch(() => console.warn("[sync] start failed")),
     pause: stopSync,
     report: status => window.dispatchEvent(new CustomEvent("sb:compatibility", { detail: status })),
   });
@@ -381,7 +381,7 @@ let recoverySession = null;
 export async function withControlledRecoveryInspection(task) {
   const uid = writerUid;
   if (!uid || !unlocked || auth?.currentUser?.uid !== uid || !hasLocalOwner(uid) ||
-      typeof task !== "function") throw Error("Verified recovery session required");
+      !endPolicy?.authorized(uid) || typeof task !== "function") throw Error("Verified recovery session required");
   const token = {}, epoch = authGeneration;
   recoverySession = token;
   const current = () => recoverySession === token && authGeneration === epoch &&

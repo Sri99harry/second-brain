@@ -1,4 +1,5 @@
 import {installTestLocks} from "./storage-lock-fixture.mjs";
+import {fixturePolicy} from "./sync-policy.mjs";
 // node --test --test-isolation=none fixture-tests/m01.test.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -61,7 +62,7 @@ async function fixture(t, records=[], owner="local") {
   let tick;
   t.mock.method(globalThis,"setTimeout",(fn,ms)=>{if(ms===400) tick=fn; return 0;});
   t.after(()=>y.stopSync());
-  return {s,y,disk,callbacks,writes,start:()=>y.startSync({uid:"local"}),run:()=>tick?.()};
+  return {s,y,disk,callbacks,writes,start:()=>y.startSync({uid:"local"},fixturePolicy("local")),run:()=>tick?.()};
 }
 
 test("M01 version floors, explicit retirement and malformed policy",()=>{
@@ -72,6 +73,81 @@ test("M01 version floors, explicit retirement and malformed policy",()=>{
   assert.equal(check({minClientVersion:78,minProtocolVersion:2}).compatible,true);
   assert.equal(check({recommendedVersion:next}).status,"update-recommended");
   assert.equal(evaluateClientCompatibility({clientVersion:74,protocolVersion:2}).compatible,false);
+});
+
+test("M01 retirement enforces embedded floors and canonical block lists",()=>{
+  const weak={minClientVersion:1,minProtocolVersion:0};
+  const check=(client,policy=weak)=>evaluateClientCompatibility({...currentBuild,...client},policy);
+  assert.equal(check({}).minClientVersion,78);
+  assert.equal(check({}).minProtocolVersion,2);
+  assert.ok(check({clientVersion:78}).compatible);
+  for(const clientVersion of [77,"v77.999",77.5,"tag-v999-fake","9007199254740993"])
+    assert.equal(check({clientVersion}).uploadAllowed,false);
+  for(const protocolVersion of [1,"2",2.5,Infinity,true])
+    assert.equal(check({protocolVersion}).readAllowed,false);
+  assert.equal(check({clientVersion:"v078.0"},{blockedVersions:[78]}).compatible,false);
+  assert.equal(check({clientVersion:78},{blockedVersions:["V78.00"]}).compatible,false);
+  for(const policy of [null,[],false,{minClientVersion:null},{minProtocolVersion:"2"},
+    {blockedVersions:"78"},{blockedVersions:[null]},{blockedBuilds:[false]}])
+    assert.equal(check({},policy).reason,"invalid-policy");
+});
+
+test("M01 policy revocation fences direct starts, stale grants and in-flight writes",async t=>{
+  const {s,y,callbacks,writes,run}=await fixture(t,[old]);
+  s.boot();
+  const user={uid:"local"};
+  for(const grant of [undefined,true,{},fixturePolicy("other")])
+    await y.startSync(user,grant);
+  assert.deepEqual(callbacks,{});
+  let send,fail,grant,started;
+  const close=watchCompatibility({uid:user.uid,listen:(f,e)=>{send=f;fail=e;return ()=>{};},
+    start:value=>{grant=value;started=y.startSync(user,value);},pause:y.stopSync,report:()=>{}});
+  const policy=(data,exists=true)=>send({exists:()=>exists,data:()=>data,
+    metadata:{fromCache:false,hasPendingWrites:false}});
+  policy({},false);
+  assert.equal(close.resume(),false);
+  policy({});await started;
+  const stale=grant;
+  assert.ok(callbacks.nodes);
+  s.save({...old,title:"keep pending"});
+  lab.tx=async cb=>cb({get:async()=>{
+    policy({blockedBuilds:[currentBuild.buildId]});
+    return {exists:()=>false};
+  },set:()=>writes.push("unexpected"),delete:()=>writes.push("unexpected")});
+  await run();
+  assert.deepEqual(writes,[]);
+  assert.equal(s.get(old.id).title,"keep pending");
+  assert.equal(close.resume(),false);
+  assert.deepEqual(callbacks,{});
+  policy({});await started;
+  assert.notEqual(grant,stale);
+  y.stopSync();
+  await y.startSync(user,stale);
+  assert.deepEqual(callbacks,{});
+  policy(null);assert.equal(close.resume(),false);
+  fail();policy({});assert.equal(close.resume(),false);
+  close();
+});
+
+test("M01 policy loses authority on missing, cached, pending or unreadable evidence",()=>{
+  let send,owned=true;
+  const close=watchCompatibility({uid:"local",current:()=>owned,
+    listen:next=>{send=next;return ()=>{};},start:()=>{},pause:()=>{},report:()=>{}});
+  const fresh={exists:()=>true,data:()=>({}),metadata:{fromCache:false,hasPendingWrites:false}};
+  for(const invalid of [{exists:()=>false},{metadata:{fromCache:true,hasPendingWrites:false}},
+    {metadata:{fromCache:false,hasPendingWrites:true}},{data:()=>{throw Error("unreadable");}}]){
+    send(fresh);
+    assert.equal(close.authorized("local"),true);
+    assert.equal(close.authorized("other"),false);
+    send({...fresh,...invalid});
+    assert.equal(close.authorized("local"),false);
+    assert.equal(close.resume(),false);
+  }
+  send(fresh);owned=false;
+  assert.equal(close.authorized("local"),false);
+  owned=true;send(fresh);
+  assert.equal(close.resume(),false);
+  close();
 });
 
 test("M01 policy requires fresh authorization and revokes an active session",()=>{
@@ -186,7 +262,7 @@ test("M01 update defers staged and memory-only drafts, allows verified work",asy
 
 const scope="https://app.invalid/brain/";
 const workerCode=read("sw.js");
-const cache="second-brain-v82-m03-cinema-backup",sdk="second-brain-firebase-13.4.0",legacy="second-brain-v74";
+const cache="second-brain-v82-m03-policy",sdk="second-brain-firebase-13.4.0",legacy="second-brain-v74";
 function worker() {
   const handlers={}, calls=[];
   const entries=new Map();
@@ -277,6 +353,22 @@ test("M01 manual activation waits for other tabs to close",async()=>{
   self.clients.matchAll=async()=>[{id:"a",url:scope},{id:"b",url:scope}];
   await fire("message",message);
   assert.deepEqual(calls,["skip","OTHER_CLIENTS"]);
+});
+
+test("M01 policy shell rejects legacy v82 caches and mismatched worker versions",async()=>{
+  let actual;
+  worker().fire("message",{data:{type:"GET_VERSION"},ports:[{postMessage:value=>{actual=value;}}]});
+  assert.equal(actual.buildId,currentBuild.buildId);
+  assert.equal(actual.cacheName,cache);
+  for(const info of [actual,{...actual,buildId:"m03-cinema-backup-v82"},
+    {...actual,clientVersion:77},{...actual,cacheName:"second-brain-v82-m03-cinema-backup"}]){
+    const events=[];
+    const workers={controller:{postMessage:(_,ports)=>ports[0].postMessage(info)},
+      addEventListener(){},register:async()=>null};
+    await coordinateUpgrade({workers,build:currentBuild.buildId,start:()=>events.push("start"),
+      pause:()=>events.push("pause"),notify:why=>events.push(why),reload:()=>assert.fail()});
+    assert.deepEqual(events,info===actual?["start"]:["pause","mixed"]);
+  }
 });
 
 test("M01 mixed home blocks boot and pauses before a single controller reload",async()=>{

@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {registerHooks} from "node:module";
 import {installTestLocks} from "./storage-lock-fixture.mjs";
+import {fixturePolicy} from "./sync-policy.mjs";
 
 const disk = new Map();
 let fault = "", chain = Promise.resolve();
@@ -85,7 +86,7 @@ test("account mismatch preserves all durable work and denies access",async()=>{
   assert.equal((await store.authorizeLocalOwner(B)).reason,"account-mismatch");
   assert.throws(()=>store.pendingDeletes(),/ownership/);
   assert.throws(()=>store.save({type:"note",title:"wrong"}),/ownership/);
-  await sync.startSync(B); assert.equal(callbacks.length,0);
+  await sync.startSync(B,fixturePolicy(B.uid)); assert.equal(callbacks.length,0);
   assert.deepEqual([...disk],before);
   assert.ok((await store.authorizeLocalOwner(A)).ok);
   store.boot(); assert.ok(store.pendingDeletes().includes("a"));
@@ -94,7 +95,7 @@ test("revocation fences old callbacks and prevents further uploads",async()=>{
   reset(); await openA();
   navigator.onLine=true;
   disk.set("sb:v1:sync-owner",A.uid);
-  await sync.startSync(A);
+  await sync.startSync(A,fixturePolicy(A.uid));
   const stale=callbacks.slice();
   assert.equal(stale.length,2);
   await store.authorizeLocalOwner(B);

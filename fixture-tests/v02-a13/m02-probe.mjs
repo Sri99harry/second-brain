@@ -1,4 +1,5 @@
 // Disposable browser fixture, synthetic identities and loopback SDK only.
+import {fixturePolicy} from "/sync-policy.mjs";
 import * as store from "/js/store.js";
 import * as sync from "/js/sync.js";
 import {db, login, disableNetwork, enableNetwork, gate, nodeDocument, deletionDocument} from "/adapter.mjs";
@@ -13,7 +14,7 @@ export async function start() {
   localStorage.setItem("sb:v1:seeded", "1");
   localStorage.setItem("sb:v1:sync-owner", user.uid);
   store.boot();
-  await sync.startSync(user);
+  await sync.startSync(user,fixturePolicy(user.uid));
 }
 export function state(id) {
   return {status: sync.syncStatus(), title: store.get(id)?.title ?? null,

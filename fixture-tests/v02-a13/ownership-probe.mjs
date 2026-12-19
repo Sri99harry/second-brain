@@ -1,4 +1,5 @@
 // Loopback-only fixture. All identities and records are synthetic.
+import {fixturePolicy} from "/sync-policy.mjs";
 import * as store from "/js/store.js";
 import * as sync from "/js/sync.js";
 import {auth, db, login, disableNetwork, enableNetwork, nodesCollection,
@@ -21,7 +22,7 @@ export async function start() {
   if (!(await store.authorizeLocalOwner(original)).ok) throw Error("Ownership denied");
   localStorage.setItem("sb:v1:seeded", "1");
   store.boot();
-  await sync.startSync(original);
+  await sync.startSync(original,fixturePolicy(original.uid));
 }
 export function seed() {
   store.save({id:"j1-delete", type:"note", title:"Synthetic deletion"});
@@ -57,7 +58,7 @@ export async function mismatch() {
   const result = await store.authorizeLocalOwner(other);
   const bootDenied = denied(() => store.boot());
   const readDenied = denied(() => store.all());
-  await sync.startSync(other);
+  await sync.startSync(other,fixturePolicy(other.uid));
   const [nodes, markers] = await Promise.all([
     getDocsFromServer(nodesCollection(other.uid)),
     getDocsFromServer(deletionsCollection(other.uid))
@@ -74,7 +75,7 @@ export async function offlineBoot() {
   const user = auth.currentUser;
   if (!user || !(await store.authorizeLocalOwner(user)).ok) return false;
   store.boot();
-  await sync.startSync(user);
+  await sync.startSync(user,fixturePolicy(user.uid));
   return navigator.onLine === false && sync.syncStatus() !== "synced"
     && store.get("j1-pending")?.title === "Synthetic pending"
     && store.deletionOperation("j1-delete")?.opId === operation
@@ -104,7 +105,7 @@ export async function legacy() {
   const before = snapshot();
   const result = await store.authorizeLocalOwner(user);
   const blocked = denied(() => store.boot());
-  await sync.startSync(user);
+  await sync.startSync(user,fixturePolicy(user.uid));
   const [nodes, markers] = await Promise.all([
     getDocsFromServer(nodesCollection(user.uid)), getDocsFromServer(deletionsCollection(user.uid))
   ]);

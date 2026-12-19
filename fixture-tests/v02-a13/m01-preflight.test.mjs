@@ -13,8 +13,8 @@ test("bounded fixture switches from historical worker to current shell", () => {
   assert.equal(hash, "83939a16b562e9ea6a03b434b39f1bacc52a1688");
   assert.match(server.serve("/js/app.js"), /Stale app/);
   server.upgrade();
-  assert.match(server.serve("/index.html").toString(), /name="sb-build" content="m03-cinema-backup-v82"/);
-  assert.match(server.serve("/sw.js").toString(), /second-brain-v82-m03-cinema-backup/);
+  assert.match(server.serve("/index.html").toString(), /name="sb-build" content="m03-policy-v82"/);
+  assert.match(server.serve("/sw.js").toString(), /second-brain-v82-m03-policy/);
   assert.equal(server.serve("/DEVELOPMENT_LOG.md"), undefined);
   assert.equal(server.serve("/../index.html"), undefined);
   assert.match(server.serve("/js/firebase.js"), /Offline fixture/);

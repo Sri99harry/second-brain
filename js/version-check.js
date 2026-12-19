@@ -1,13 +1,14 @@
 // M01 compatibility policy. Server rules independently protect stored data.
 export const CLIENT_VERSION = 82;
-export const CLIENT_BUILD_ID = "m03-cinema-backup-v82";
+export const CLIENT_BUILD_ID = "m03-policy-v82";
+export const CLIENT_CACHE_NAME = "second-brain-v82-m03-policy";
 export const PROTOCOL_VERSION = 2;
 export const SUPPORTED_NODE_SCHEMA_VERSION = 1;
 export const RETIRED_MAX_CLIENT_VERSION = 77;
 
 export function parseVersionSegments(input) {
   if (typeof input === "number") {
-    return Number.isFinite(input) && input >= 0 ? [input] : null;
+    return Number.isSafeInteger(input) && input >= 0 ? [input] : null;
   }
   if (typeof input !== "string") return null;
   const trimmed = input.trim();
@@ -16,7 +17,8 @@ export function parseVersionSegments(input) {
   const cacheMatch = /(?:^|-)v(\d+(?:\.\d+)*)(?:$|-)/i.exec(trimmed);
   const candidate = cacheMatch ? cacheMatch[1] : trimmed.replace(/^v/i, "");
   if (!/^\d+(?:\.\d+)*$/.test(candidate)) return null;
-  return candidate.split(".").map((part) => Number(part));
+  const parts = candidate.split(".").map(Number);
+  return parts.every(Number.isSafeInteger) ? parts : null;
 }
 
 /**
@@ -39,49 +41,56 @@ export function compareVersions(left, right) {
   return 0;
 }
 
+const versionValue = v => (typeof v === "number" ||
+  (typeof v === "string" && /^v?\d+(?:\.\d+)*$/i.test(v.trim()))) && !!parseVersionSegments(v);
+const buildValue = v => typeof v === "string" && !!v.trim();
+const record = v => !!v && typeof v === "object" &&
+  (Object.getPrototypeOf(v) === Object.prototype || Object.getPrototypeOf(v) === null);
+
 export function evaluateClientCompatibility(clientInfo = {}, serverPolicy = {}) {
+  if (!record(clientInfo)) clientInfo = {};
+  const validPolicy = record(serverPolicy) && [
+    ["minClientVersion",versionValue], ["recommendedVersion",versionValue],
+    ["minProtocolVersion",v => Number.isSafeInteger(v) && v >= 0],
+    ["latestBuildId",buildValue],
+    ["blockedVersions",v => Array.isArray(v) && v.every(versionValue)],
+    ["blockedBuilds",v => Array.isArray(v) && v.every(buildValue)]
+  ].every(([key,valid]) => !Object.hasOwn(serverPolicy,key) || valid(serverPolicy[key]));
+  if (!validPolicy) serverPolicy = {};
   const clientVersion = clientInfo.clientVersion ?? null;
-  const clientProtocol = Number(clientInfo.protocolVersion ?? 0) || 0;
+  const clientProtocol = clientInfo.protocolVersion;
   const buildId = typeof clientInfo.buildId === "string" ? clientInfo.buildId.trim() : "";
 
-  const minClientVersion = serverPolicy.minClientVersion ?? (RETIRED_MAX_CLIENT_VERSION + 1);
-  const minProtocolVersion = serverPolicy.minProtocolVersion ?? PROTOCOL_VERSION;
+  const floor = RETIRED_MAX_CLIENT_VERSION + 1;
+  const minClientVersion = compareVersions(serverPolicy.minClientVersion, floor) > 0
+    ? serverPolicy.minClientVersion : floor;
+  const minProtocolVersion = Math.max(serverPolicy.minProtocolVersion ?? 0, PROTOCOL_VERSION);
   const recommendedVersion = serverPolicy.recommendedVersion ?? minClientVersion;
   const latestBuildId = typeof serverPolicy.latestBuildId === "string" ? serverPolicy.latestBuildId.trim() : "";
-  const blockedBuilds = new Set(Array.isArray(serverPolicy.blockedBuilds) ? serverPolicy.blockedBuilds : []);
-  const blockedVersions = new Set(
-    (Array.isArray(serverPolicy.blockedVersions) ? serverPolicy.blockedVersions : []).map((v) =>
-      String(v).trim().toLowerCase(),
-    ),
-  );
-
-  const normalizedClientTag = clientVersion == null ? "" : String(clientVersion).trim().toLowerCase();
-  const parsedClient = parseVersionSegments(clientVersion);
 
   let status = "compatible";
   let reason = "ok";
 
-  if (!parseVersionSegments(minClientVersion) || !Number.isSafeInteger(minProtocolVersion)
-      || minProtocolVersion < 0) {
+  if (!validPolicy) {
     status = "update-required";
     reason = "invalid-policy";
-  } else if (!parsedClient) {
+  } else if (!versionValue(clientVersion)) {
     status = "update-required";
     reason = "missing-client-version";
-  } else if (blockedVersions.has(normalizedClientTag) || blockedVersions.has(`v${parsedClient.join(".")}`)) {
+  } else if (serverPolicy.blockedVersions?.some(v => compareVersions(v,clientVersion) === 0)) {
     status = "update-required";
     reason = "explicitly-blocked-version";
-  } else if (buildId && blockedBuilds.has(buildId)) {
+  } else if (serverPolicy.blockedBuilds?.some(v => !buildId || v.trim() === buildId)) {
     status = "update-required";
     reason = "explicitly-blocked-build";
-  } else if (compareVersions(parsedClient.join("."), minClientVersion) < 0) {
+  } else if (compareVersions(clientVersion, minClientVersion) < 0) {
     status = "update-required";
     reason = "client-version-retired";
-  } else if (clientProtocol < minProtocolVersion) {
+  } else if (!Number.isSafeInteger(clientProtocol) || clientProtocol < minProtocolVersion) {
     status = "update-required";
     reason = "protocol-version-retired";
   } else if (
-    (recommendedVersion != null && compareVersions(parsedClient.join("."), recommendedVersion) < 0) ||
+    compareVersions(clientVersion, recommendedVersion) < 0 ||
     (latestBuildId && buildId && latestBuildId !== buildId)
   ) {
     status = "update-recommended";
@@ -138,38 +147,62 @@ export function recordIssue(raw, types, {firestore = false} = {}) {
 
 // The live policy watcher belongs to the authenticated session. A cached
 // permissive document cannot authorize firstMerge or resume a retired client.
-export function watchCompatibility({ listen, start, pause, report }) {
+const grants = new WeakMap();
+export function hasSyncPolicy(grant, uid) {
+  return !!uid && grants.get(grant)?.(uid) === true;
+}
+
+export function watchCompatibility({ uid, current, listen, start, pause, report }) {
   let closed = false;
-  let running = false, authorized = false;
+  let running = false, grant = null, failed = false;
+  function active() {
+    if (closed || failed) return false;
+    try { if (!current || current() === true) return true; }
+    catch { /* lost ownership requires a new authenticated watcher */ }
+    failed = true;
+    grant = null;
+    return false;
+  }
   function block(reason) {
-    authorized = false;
+    grant = null;
     if (running) pause();
     running = false;
     report(reason);
   }
   const unsubscribe = listen(snapshot => {
-    if (closed) return;
-    const policy = snapshot.exists() ? snapshot.data() : {};
-    const check = evaluateClientCompatibility(currentBuild, policy);
+    if (closed || failed) return;
+    let check;
+    try {
+      if (active() && snapshot.exists() === true)
+        check = evaluateClientCompatibility(currentBuild, snapshot.data() ?? null);
+    } catch { /* unreadable policy revokes any previous grant */ }
+    if (!check) return block("policy-unavailable");
     if (!check.compatible) return block(check.status);
     if (snapshot.metadata?.fromCache !== false || snapshot.metadata?.hasPendingWrites !== false) {
       return block("waiting-for-policy");
     }
-    authorized = true;
-    report(check.status);
-    if (!running) {
-      running = true;
-      start();
+    if (!grant) {
+      const issued = Object.freeze({});
+      grant = issued;
+      grants.set(issued, owner => owner === uid && grant === issued && active());
     }
-  }, () => { if (!closed) block("policy-unavailable"); });
+    report(check.status);
+    if (!running && grant && active()) {
+      running = true;
+      start(grant);
+    }
+  }, () => {
+    if (!closed) { failed = true; block("policy-unavailable"); }
+  });
   const close = () => {
-    closed = true; authorized = false;
+    closed = true; grant = null;
     unsubscribe();
     if (running) pause();
   };
   close.resume = () => {
-    if (closed || !authorized) return false;
-    running = true; start(); return true;
+    if (!grant || !active()) return false;
+    running = true; start(grant); return true;
   };
+  close.authorized = owner => hasSyncPolicy(grant,owner);
   return close;
 }

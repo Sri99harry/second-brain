@@ -62,6 +62,7 @@ for (const name of ["store", "sync", "sync-core", "version-check", "parser", "ca
 files.set("/js/seed.js", "export function seedNodes(){throw Error('Unexpected seed')}");
 files.set("/js/firebase.js", readFileSync(new URL("adapter.mjs", import.meta.url)));
 files.set("/client.mjs", readFileSync(new URL("client.mjs", import.meta.url)));
+files.set("/sync-policy.mjs", readFileSync(new URL("../sync-policy.mjs", import.meta.url)));
 for (const mod of ["app", "auth", "firestore"]) {
   const path = "/sdk/firebase-" + mod + ".js";
   files.set(path, readFileSync(join(env.SB_TEST_TOOLS, path), "utf8")

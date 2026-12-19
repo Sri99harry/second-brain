@@ -419,7 +419,8 @@ test("V3 listener needs both server snapshots and loses coverage on disconnect",
     data.set("sb:v1:sync-owner",markerOwner);
     sync=await import("../js/sync.js");
     const {listeners}=await import(firebase);
-    await sync.startSync({uid:markerOwner});
+    const {fixturePolicy}=await import("../fixture-tests/sync-policy.mjs");
+    await sync.startSync({uid:markerOwner},fixturePolicy(markerOwner));
     const metadata={fromCache:false,hasPendingWrites:false};
     listeners.deletions({metadata,size:1,docs:[{id:deleted.id,data:()=>deleted,
       ref:{parent:{path:"users/test-owner/deletions"}}}]});

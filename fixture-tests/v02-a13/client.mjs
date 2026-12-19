@@ -1,3 +1,4 @@
+import {fixturePolicy} from "/sync-policy.mjs";
 import * as store from "/js/store.js";
 import * as sync from "/js/sync.js";
 import { confirmedDoc, replayLive, replayMarker } from "/js/firebase.js";
@@ -53,7 +54,7 @@ const actions = {
     localStorage.setItem("sb:v1:seeded", "1");
     store.boot();
     gate.hold = hold;
-    await sync.startSync(user);
+    await sync.startSync(user,fixturePolicy(user.uid));
     return user.uid;
   },
   async disconnect() { await disableNetwork(db); },
@@ -65,7 +66,7 @@ const actions = {
     await terminate(db);
     await clearIndexedDbPersistence(db);
   },
-  async wake() { await enableNetwork(db); await sync.startSync(user); },
+  async wake() { await enableNetwork(db); await sync.startSync(user,fixturePolicy(user.uid)); },
   edit,
   remove(id) { store.remove(id); },
   remember() { backup = JSON.parse(JSON.stringify(store.exportData())); },
@@ -92,7 +93,7 @@ const actions = {
     }
     localStorage.setItem("sb:v1:seeded", "1");
     store.boot();
-    sync.startSync(user).catch(() => {});
+    sync.startSync(user,fixturePolicy(user.uid)).catch(() => {});
     return user.uid;
   },
   captureLive(id) {

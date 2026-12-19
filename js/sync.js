@@ -1,6 +1,7 @@
 // Keeps the local cache and Firestore in step. The local cache stays the thing
 // the UI reads: whatever happens to the network, the app already has the notes.
 import {createSettlement, fingerprint} from "./sync-settlement.js";
+import {hasSyncPolicy} from "./version-check.js";
 import {
   configured,
   db,
@@ -506,15 +507,16 @@ function openBarrierIfReady(token = session) {
   scheduleFlush(token);
 }
 
-export async function startSync(user) {
-  if (!configured || !db || !user || !hasLocalOwner(user.uid)) return;
+export async function startSync(user, grant) {
+  if (!configured || !db || !user || !hasLocalOwner(user.uid) || !hasSyncPolicy(grant,user.uid)) return;
   if (!compatible(all())) return;
   if (uid === user.uid && ownerLease?.()) return;
   stopSync();
   const token = beginSession();
   reconcileMarkers([], { authoritative: true });
   uid = user.uid;
-  ownerLease = captureLocalOwner(uid);
+  const owns = captureLocalOwner(uid);
+  ownerLease = () => owns() && hasSyncPolicy(grant,uid);
   try {
     if (settlement.suspended(uid)) { setStatus("error", token); return; }
     if (settlement.hasEvidence(uid)) {

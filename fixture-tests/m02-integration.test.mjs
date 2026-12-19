@@ -1,4 +1,5 @@
 import {installTestLocks} from "./storage-lock-fixture.mjs";
+import {fixturePolicy} from "./sync-policy.mjs";
 // Synthetic SDK boundary. No Firebase or network imports.
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -91,7 +92,7 @@ async function fixture(t) {
   const sync = await import(new URL("js/sync.js" + suffix, root));
   store.boot();
   t.after(() => sync.stopSync());
-  await sync.startSync({uid: "test"});
+  await sync.startSync({uid: "test"},fixturePolicy("test"));
   const send = kind => streams[kind].at(-1).next(snapshot(kind));
   const ready = () => { send("nodes"); send("markers"); };
   const drain = async () => {
@@ -102,7 +103,7 @@ async function fixture(t) {
 
 test("paired recovery rejects stale callbacks and duplicate starts", async t => {
   const f = await fixture(t);
-  await f.sync.startSync({uid: "test"});
+  await f.sync.startSync({uid: "test"},fixturePolicy("test"));
   assert.equal(streams.nodes.length, 1);
   const old = streams.nodes[0];
   f.ready();

@@ -14,8 +14,9 @@ export async function start(name="stage8j4") {
   store.boot();
   // Synthetic live policy drives the same compatibility watcher used by the gate.
   policyWatch = watchCompatibility({
-    listen:next => { policyNext=next; next({exists:()=>false, metadata:{fromCache:false,hasPendingWrites:false}}); return ()=>{}; },
-    start:()=> { starts++; policyStart = sync.startSync(user); }, pause:()=>sync.stopSync(), report:()=>{}
+    uid:user.uid,
+    listen:next => { policyNext=next; next({exists:()=>true,data:()=>({}),metadata:{fromCache:false,hasPendingWrites:false}}); return ()=>{}; },
+    start:grant=> { starts++; policyStart = sync.startSync(user,grant); }, pause:()=>sync.stopSync(), report:()=>{}
   });
   window.addEventListener("sb:resume-compatible-sync", event => {
     if (event.detail?.uid === user.uid) policyWatch.resume();
@@ -194,7 +195,7 @@ export async function offlineRevisionExport() {
       && localStorage.getItem("sb:v1:rev-seq") === counter;
   } finally {
     restore(); await enableNetwork(db);
-    await sync.startSync(user);
+    if (policyWatch.resume()) await policyStart;
   }
 }
 

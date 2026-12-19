@@ -27,6 +27,18 @@ The accepted manifest, journal, authority bridge and create-only transaction log
 
 The current host deliberately refuses legacy-retirement verification. No trusted retirement attestation exists. Therefore the production handoff cannot start. Do not replace this check with a flag or infer retirement from successful lock acquisition.
 
+### Local compatibility checks and server retirement requirements
+
+The guarded shell uses build `m03-policy-v82` and a distinct worker cache. Startup checks the HTML build and the controlling worker's build, client version and cache. The built-in minimums remain client 78 and protocol 2. Higher server minimums and explicit blocks win. A recommended version remains advisory.
+
+Ordinary sync requires an existing, readable `appMeta/compatibility` document from a settled server snapshot. Missing documents pause sync even on a first installation. An empty document applies the embedded minimums. The watcher binds an in-memory grant to the authenticated owner and writer session. Revocation invalidates the grant, including for resume and transaction continuations. Preserve local queues while blocked. The recovery host also checks the live watcher before its separate retirement refusal.
+
+These checks apply to cooperating code. Older installed bundles can ignore the watcher, and client code can simulate policy input. Before authorizing recovery, the server must enforce all of the following.
+
+- Protect policy administration and require a trusted, revocable writer authorization bound to the owner, current policy and writer generation. Client-reported versions, browser locks and cached policy are insufficient.
+- Fence every legacy mutation route, including direct node and marker writes, queued offline writes and delayed retries. Enforce the active writer generation at commit time via reviewed rules or a controlled backend. Preserve ordinary authorized V3 writes and atomic marker rules.
+- Independently verify that prior writers cannot commit, bind that evidence to the recovery grant and recheck it during handoff and transactional publication. Test an old client reconnecting and a write already submitted before revocation. A local pause cannot recall a dispatched commit.
+
 `js/store.js` captures a detached snapshot while the verified ordinary writer is open, compares records and durable pending/draft/quarantine state against storage, and rejects staged writes, failures, unexplained queues and unfinished restore journals. It rechecks the exact pinned storage values under the exclusive lock. The store retains a per-owner union of observed deletion IDs in local storage. Both active and superseded IDs exclude additions. A fresh full server listener view must cover that entire union with the sync barrier open. Resets, deltas, individual acknowledgements, missing IDs and failed persistence cannot establish coverage. The snapshot pins the index, owner, generation and marker observation epoch across writer release. Only this local check earns `verified`. All other captures remain `memory-only` and cannot clear an addition. The index cannot prove historical server completeness or substitute for the transactional marker check. The read-only settlement facade in `js/sync.js` retains the existing independent suspension and dispatch evidence checks without granting ordinary write authority.
 
 `recovery-document.mjs` applies the shared strict Firestore document validator to the exact payload and intersects application types with the reviewed M01 rules' supported types. It does not rewrite revisions or redact content. The reviewed rules are not proof of deployed rules or a successful SDK write.

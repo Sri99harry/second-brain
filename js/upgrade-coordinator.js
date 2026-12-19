@@ -1,6 +1,11 @@
 // Load the app graph only after checking the installed shell. An old v74
 // controller cannot answer GET_VERSION, so never run new code against it.
-import { CLIENT_BUILD_ID } from "./version-check.js";
+import { CLIENT_BUILD_ID, CLIENT_CACHE_NAME, CLIENT_VERSION } from "./version-check.js";
+
+function matchesShell(info) {
+  return info?.buildId === CLIENT_BUILD_ID && info.clientVersion === CLIENT_VERSION &&
+    info.cacheName === CLIENT_CACHE_NAME;
+}
 
 export async function queryControllerVersion(controller, { timeoutMs = 1000, MessageChannelCtor = globalThis.MessageChannel } = {}) {
   if (!controller || typeof controller.postMessage !== "function" || typeof MessageChannelCtor !== "function") {
@@ -63,7 +68,7 @@ export async function coordinateUpgrade({ workers, build, start, pause, reload, 
   }
   if (workers) {
     workers.addEventListener("controllerchange", async () => {
-      if (!initial && !applying && (await queryControllerVersion(workers.controller))?.buildId === build) return;
+      if (!initial && !applying && matchesShell(await queryControllerVersion(workers.controller))) return;
       reloadOnce(); // Includes #/home. Durable store keys stay intact.
     });
     workers.addEventListener("message", event => {
@@ -86,7 +91,7 @@ export async function coordinateUpgrade({ workers, build, start, pause, reload, 
   const controller = workers?.controller;
   const info = controller && await queryControllerVersion(controller);
   if (reloaded) return;
-  if (build !== CLIENT_BUILD_ID || (controller && info?.buildId !== CLIENT_BUILD_ID)) {
+  if (build !== CLIENT_BUILD_ID || controller !== workers?.controller || (controller && !matchesShell(info))) {
     pause();
     notify("mixed", upgrade);
     return;

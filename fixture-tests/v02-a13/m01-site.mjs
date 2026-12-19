@@ -42,6 +42,7 @@ export function site(sdk, liveM02 = false) {
   let upgraded = false;
   const files = new Map(routes);
   if (liveM02) {
+    files.set("/sync-policy.mjs",read("../sync-policy.mjs"));
     files.set("/js/firebase.js", 'export * from "/m02-firebase.mjs";');
     files.set("/cinema-probe.mjs",read("cinema-probe.mjs"));
     files.set("/js/cinema/merge-candidate.js",read("../../js/cinema/merge-candidate.js"));
