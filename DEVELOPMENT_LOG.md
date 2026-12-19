@@ -966,3 +966,9 @@ The candidate provides no production transport or server restoration. Client-wri
 - Added isolated callable request schemas, protected owner/export/grant/attempt contracts, grant pin and lifetime checks, and a pinned signing interface over existing v1 source and receipt adapters. Mutation intents parse only. See recovery-corrections/BACKEND.md for Firestore limits, IAM and migration boundaries.
 - Focused Node verification passed 34/34 across backend-contracts, recovery-source and recovery-integration. Synthetic evidence and ephemeral keys only. Durable enforcement and authenticated Firebase transport remain unimplemented.
 - No sync, M01 rules, record ID or activation changes. No cloud access to project resources, provisioning, billing changes, push or deployment. Batch 2 remains pending approval.
+
+### Recovery deletion history · Batch 2 from 433fc7e
+
+- Added local append-only SQLite retention for original active and superseded marker images. The Batch 1 evidence endpoints now require independently signed inception coverage, exact export and attempt boundaries, and a matching current marker view. Unproven coverage and previously marked candidates block source approval.
+- Targeted backend, source and integration tests passed 40/40, including synthetic disk reopen, rollback, owner isolation, legacy supersession, replay and receipt checks. See recovery-corrections/BACKEND.md for the trust boundary. Only tests issue history proofs. No real account history was inspected or inferred.
+- No app, M01 rules, user data or sync changes. No activation, provisioning, billing changes, production access, push or deployment. Batch 3 has not started.

@@ -1,6 +1,6 @@
-# Recovery backend contracts · Batch 1
+# Recovery backend contracts · Batches 1–2
 
-Local ES modules only. No callable registration, SDK initialization, keys, persistence or app imports of the backend. See [the existing handoff](INTEGRATION.md) for the independent client gates.
+Local ES modules only. No callable registration, SDK initialization, production keys or app imports of the backend. See [the existing handoff](INTEGRATION.md) for the independent client gates.
 
 ## Callable boundary
 
@@ -14,7 +14,17 @@ Only a trusted Firebase callable host may supply verified `request.auth.uid`. Th
 | receipt | operationId, attemptId, backupInput | Derive a terminal claim from closed evidence |
 | create, cancel | operationId, attemptId, id, contentDigest | Parse only. No target payload or outcome accepted |
 
-`backupInput` is serialized JSON for comparison. Only the authenticated UID and operation and optional attempt IDs reach `readAtomic`. The adapter must load the grant by owner and operation, then resolve its export by digest within the same consistent server view. It must independently verify current policy and retirement evidence. Missing or inconsistent evidence fails closed. Synthetic flags cannot establish these facts.
+`backupInput` is serialized JSON for comparison. The host calls `readAtomic(uid, operationId, attemptId, challenge)` with a fresh random challenge. The adapter must load the grant by owner and operation, then resolve its export by digest within the same consistent server view. It must independently verify current policy and retirement evidence. Missing or inconsistent evidence fails closed. Synthetic flags cannot establish these facts.
+
+## Historical coverage and migration eligibility
+
+[deletion-history.mjs](deletion-history.mjs) requires a separately pinned P-256 history authority. Only tests issue synthetic attestations. The signed v1 statement binds the challenge, UID, account incarnation, grant and optional attempt digests, ordered full marker image count and digest, and sequence boundaries at export and attempt. The authority must have independent evidence of every deletion and restoration from account inception through the challenged atomic read. A signature authenticates that statement. It cannot reconstruct lost events.
+
+Replay must match the exact export marker set, the attempt's before and after marker, and the full current collection at their respective boundaries. Reject unknown origins, incomplete views, omissions, divergent prefixes, invalid transitions and histories beyond M01's 17-revision limit. Keep both legacy images when a superseded marker's restoration timestamp disappears from the next modern revision. Never synthesize an earlier image from the latest marker.
+
+An injected local SQLite database retains the origin and every accepted original marker image by owner and sequence. Prefix comparison and append share one transaction. The database stores no node payloads. Tests use memory and a temporary synthetic database. A future server store needs equivalent protected retention. Neither a local database nor a past proof supplies fresh authority.
+
+The eligibility result covers deletion history only. Every ID ever marked remains excluded, including superseded IDs. One excluded candidate blocks approval of the entire requested subset. A verified earlier outcome or marker skip can still be reported at its signed sequence boundary. No receipt authorizes a new write. An empty history requires the same independent inception evidence. Without that evidence the account remains blocked, even if current markers are empty. No real account has been assessed.
 
 ## Proposed protected Firestore records
 
@@ -39,4 +49,4 @@ Use a dedicated read-only evidence identity with [Firestore IAM](https://firebas
 
 ## Migration boundary
 
-Keep ordinary V3 sync, M01 rules, record IDs, queues, revisions and atomic marker transitions unchanged. A future approved cutover requires authoritative history, equivalent backend M01 validation, generation checks at commit, and enforced denial of every direct legacy mutation route including offline replay. Require independent retirement evidence before grants. Keep ordinary intentional restoration separate. No history reconstruction, cutover, import or publication in this batch.
+Keep ordinary V3 sync, M01 rules, record IDs, queues, revisions and atomic marker transitions unchanged. A future approved cutover requires authoritative history, equivalent backend M01 validation, generation checks at commit, and enforced denial of every direct legacy mutation route including offline replay. Require independent retirement evidence before grants. Keep ordinary intentional restoration separate. No cutover, import or publication in this batch.

@@ -4,6 +4,7 @@ import {deepFreeze} from "../backup-corrections/destination-capture.mjs";
 import {RECOVERY_POLICY} from "./recovery-manifest.mjs";
 import {bindSourceProvenance} from "./recovery-source.mjs";
 import {bindAttemptProvenance} from "./recovery-attempt.mjs";
+import {assessMigration} from "./deletion-history.mjs";
 
 const utf8 = new TextEncoder();
 const text = s => typeof s === "string" && s.length > 0 && s === s.trim();
@@ -81,16 +82,17 @@ export async function validateOperationGrant(owner, grant, uid, operationId, now
 
 // signMessage receives canonical UTF-8 bytes and returns raw P-256 r || s.
 // Only claims derived by the existing trusted readers can reach this port.
-export function bindLocalEvidenceEndpoints({issuer,publicKey,signMessage,readAtomic,now}) {
+export function bindLocalEvidenceEndpoints({issuer,publicKey,signMessage,readAtomic,now,db,historyKey}) {
   check(text(issuer) && publicKey?.type === "public" && publicKey.algorithm?.name === "ECDSA" &&
     publicKey.algorithm.namedCurve === "P-256" && publicKey.usages.includes("verify") &&
     [signMessage,readAtomic,now].every(fn => typeof fn === "function"));
   async function resolve(name, request) {
     const {uid,operationId,attemptId,backupInput} = parseRecoveryRequest(name,request);
     const receipt = name === "receipt";
-    const evidence = detach(await readAtomic(uid,operationId,attemptId));
-    exact(evidence,receipt ? ["uid","owner","grant","snapshot","attempt"] :
-      ["uid","owner","grant","snapshot"]);
+    const challenge = crypto.randomUUID();
+    const evidence = detach(await readAtomic(uid,operationId,attemptId,challenge));
+    exact(evidence,receipt ? ["uid","owner","grant","snapshot","attempt","history"] :
+      ["uid","owner","grant","snapshot","history"]);
     const {owner,grant,snapshot,attempt} = evidence;
     check(evidence.uid === uid);
     await validateOperationGrant(owner,grant,uid,operationId,now());
@@ -110,6 +112,10 @@ export function bindLocalEvidenceEndpoints({issuer,publicKey,signMessage,readAto
     } else {
       claim = await bindSourceProvenance({issuer,readServerEvidence})(operationId,backupInput);
     }
+    const migration = await assessMigration({db,historyKey,challenge,evidence});
+    // A newly marked ID blocks source approval. Preserve truthful receipts
+    // for prior outcomes, including marker skips, at their own historical cut.
+    check(receipt || migration.eligible);
     const bytes = utf8.encode(canonicalJSON(claim));
     const raw = await signMessage(bytes.slice());
     check(raw instanceof Uint8Array && raw.length === 64);
