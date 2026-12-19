@@ -72,8 +72,8 @@ export function mountCinemaDetail(container, { node, extended, ratingSummary, on
       const cards = list(t.providers[k]).filter(name).map(p => `<div class="cd-provider">${image(p?.logo || p?.logoUrl, "cd-provider-logo", "")}<span>${esc(name(p))}</span></div>`).join("");
       return cards ? `<div class="cd-provider-group"><strong>${l}</strong><div>${cards}</div></div>` : "";
     }).join("") : "";
-  const providers = t.providers ? `<p class="cd-region">${esc(t.providers.region || "")}</p>` +
-    (providerGroups || (t.providers.listed === false ? `<p class="cd-note">Not listed on TMDB for this region.</p>` : `<p class="cd-note">No offers returned for this region.</p>`)) +
+  const providers = t.providers ? `<p class="cd-region">${esc(t.providers.region || "")} ${t.providers.stale?"· Stale · last known":""} ${t.providers.updated?"· Updated "+esc(new Date(t.providers.updated).toLocaleString()):""}</p>` +
+    (providerGroups || (t.providers.lookup==="failed"?"Provider lookup failed.":t.providers.listed === false ? `<p class="cd-note">Availability unknown for this region.</p>` : `<p class="cd-note">No offers returned for this region.</p>`)) +
     (url(t.providers.link) ? `<a class="cd-link" href="${esc(url(t.providers.link))}" target="_blank" rel="noopener noreferrer">Availability details</a>` : "") : "";
   const summary = ratingSummary;
   const score = summary?.displayScore ?? summary?.score ?? summary?.rating;
@@ -94,7 +94,7 @@ export function mountCinemaDetail(container, { node, extended, ratingSummary, on
       ${section("Overview", `<p class="cd-synopsis">${esc(t.synopsis || "No synopsis available.")}</p><div class="cd-metadata">${t.releaseDate ? plainFact("Released",[t.releaseDate]) : ""}${fact("Genres",t.genres,"genre")}${fact("Languages",t.languages,"language")}${fact("Production countries",t.countries,"country")}${plainFact("Format",t.format)}${plainFact("Industries",t.industries)}${plainFact("Regions",t.regions)}${t.sourceType ? plainFact("Source type",[t.sourceType]) : ""}${typeof t.tmdbRating === "number" ? `<div class="cd-fact"><strong>TMDB</strong><span>${esc(Number(t.tmdbRating).toFixed(1))}${t.tmdbVoteCount != null ? ` · ${esc(Number(t.tmdbVoteCount).toLocaleString("en-US"))} votes` : ""}</span></div>` : ""}</div>`)}
       ${section("Cast & crew", (cast ? `<div class="cd-grid">${cast}</div>` : "") + (credits || [t.directors,t.creators,t.composers,t.cinematographers,t.editors,t.producers].some(v => v.length) ? `<div class="cd-credits">${fact("Directors",t.directors) + credits + fact("Creators",t.creators) + fact("Composers",t.composers) + fact("Cinematographers",t.cinematographers) + fact("Editors",t.editors) + fact("Producers",t.producers)}</div>` : ""))}
       ${section("Seasons & episodes", seasons)}
-      ${section("Trailers", trailers)}${section("Watch providers", providers)}
+      ${section("Trailers", trailers)}${section("Watch providers", providers + '<p><a class="cd-link" href="#/cinema/upcoming">Upcoming releases and regional availability</a></p>')}
       ${section("Personal journal", textItems(t.journal) + action("Add journal entry","journal"))}
       ${section("Scenes & quotes", textItems(t.scenes) + textItems(t.quotes) + screenshots + action("Add scene or quote","scene"))}
       ${section("Adaptations & related titles", related.map((r,i) => `<article class="cd-item">${esc(name(r) || r.title)} <small>${esc(r.relation || "")}</small>${action("Open","related",i)}</article>`).join(""))}

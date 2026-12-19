@@ -1,5 +1,6 @@
 // Cinema-only read model. Never pass the projected object to store.save().
 import { all, get, isPendingDelete, openCinemaDetails, restorationIntent } from "../store.js";
+import { observe, regionalHistory, scheduleHistory } from "./upcoming/model.js";
 import { tmdbDetailFull } from "../media.js";
 import { applyManualTmdbPick, tmdbCoordinator, TMDB_FIELDS } from "../tmdb-refresh-guard.js";
 
@@ -101,7 +102,7 @@ export function existingMatch(nodes, pick, except = null) {
     (n.meta?.mediaType || kindOf(n)) === pick.mediaType && Number(n.meta?.tmdbId) === Number(pick.tmdbId));
 }
 
-export function providerUpdate(node, data = initial(), detail, fromAdd = false) {
+export function providerUpdate(node, data = initial(), detail, fromAdd = false, region = detail.watchProviders?.region) {
   if (!Number.isSafeInteger(Number(detail.tmdbId)) || Number(detail.tmdbId)<=0 ||
       detail.mediaType !== kindOf(node) || (node.meta?.mediaType && node.meta.mediaType !== detail.mediaType) ||
       [node.meta?.tmdbId,data.tmdbId].some(id=>id && Number(id)!==Number(detail.tmdbId))) {
@@ -139,6 +140,14 @@ export function providerUpdate(node, data = initial(), detail, fromAdd = false) 
     else next.provider[key] = mergeKnown(next.provider[key],value);
     next.updated[key] = now;
   }
+  const before=metadataFor(node,data).node, after=metadataFor(node,next).node;
+  next.schedule=scheduleHistory(before.meta,after.meta,detail,data.schedule,now);
+  if(region){
+    next.regions={...data.regions};
+    const prior=before.meta.watchProviders?.region;
+    if(prior && !next.regions[prior])next.regions[prior]=regionalHistory(before,data,prior);
+    next.regions[region]=observe(before,data,region,detail.watchProviders,now);
+  }
   next.checkedAt = now;
   return next;
 }
@@ -161,12 +170,21 @@ export async function refreshMetadata(id, pick, region = "IN", load = tmdbDetail
     if (existingMatch(cinemaRecords(),pick,id)) throw Error("That TMDB title already exists in Cinema.");
   };
   check();
-  let response;
+  let response, failure;
   const result = await applyManualTmdbPick({
     titleId:id, pick, replace:false, getNode:get, isDeleted:isPendingDelete,
     restorationIntent, coordinator:tmdbCoordinator,
     detail:async (request,signal) => {
-      response = await load(request,signal,{region});
+      try {
+        response = await load(request,signal,{region});
+      } catch(error) {
+        // A failed check must pass the same ownership, request and revision
+        // guards as a successful one. Never establish a link on failure.
+        const linked=metadataFor(node,local.metadata).node.meta.tmdbId;
+        if(error?.name==="AbortError" || !linked || Number(linked)!==Number(pick.tmdbId)) throw error;
+        failure=error;
+        return {mediaType:pick.mediaType,tmdbId:pick.tmdbId};
+      }
       if (!response || Number(response.tmdbId)!==Number(pick.tmdbId) || response.mediaType!==pick.mediaType) {
         throw Error("TMDB returned conflicting details.");
       }
@@ -174,10 +192,17 @@ export async function refreshMetadata(id, pick, region = "IN", load = tmdbDetail
     },
     commit:() => {
       check();
-      local.save({metadata:providerUpdate(node,local.metadata,response)});
+      if(failure){
+        const data=local.metadata ?? initial();
+        const title=metadataFor(node,data).node;
+        const observation=observe(title,data,region,null,new Date().toISOString(),true);
+        const schedule=scheduleHistory(title.meta,title.meta,{},data.schedule,observation.latest.observedAt);
+        local.save({metadata:{...data,schedule,regions:{...data.regions,[region]:observation}}});
+      } else local.save({metadata:providerUpdate(node,local.metadata,response,false,region)});
       return node;
     },
   });
   if (!result.applied) throw Error("Metadata was not saved ("+result.reason+"). Reopen the title and try again.");
+  if(failure) throw failure;
   return response;
 }

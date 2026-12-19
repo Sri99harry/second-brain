@@ -1,3 +1,4 @@
+import { regionalRow } from "../cinema/upcoming/model.js";
 import { mountMetadata } from "./cinema-metadata.js";
 import { cinemaRecords as all } from "../cinema/metadata.js";
 import { openCinemaNotebook, backlinksOf, getSettings, openCinemaDetails } from "../store.js";
@@ -133,7 +134,14 @@ function extendedFor(node) {
     };
   }
   // Cast fallback: legacy name-only `actors` when no TMDB cast is stored.
-  const profiles=openCinemaNotebook().characters;
+  const book=openCinemaNotebook();
+  const region=book.upcoming.find(r=>r.id==="preferences")?.region || "IN";
+  const row=regionalRow(node,openCinemaDetails(node.id).metadata,region);
+  if (row.listing || row.checked || meta.watchProviders?.region) {
+    extended.watchProviders={...(row.listing || {listed:false}),region,stale:row.stale,
+      updated:row.updated,lookup:row.state};
+  }
+  const profiles=book.characters;
   const choices=castChoices([node]);
   const storedCast = Array.isArray(meta.cast) ? meta.cast : [];
   extended.cast=storedCast.map((actor,index)=>{

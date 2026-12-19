@@ -1855,13 +1855,13 @@ export function openCinemaNotebook() {
   const key = "sb:v1:cinema-notebook:" + encodeURIComponent(uid);
   let raw = localStorage.getItem(key);
   let data = raw === null ? {version:1, entries:[], references:[], techniques:[]} : JSON.parse(raw);
-  data = {people:[], assessments:[], characters:[], ...data};
+  data = {upcoming:[], people:[], assessments:[], characters:[], ...data};
   const titles = new Map(all().filter(n => ["movie","series"].includes(n.type)).map(n => [n.id,n]));
   function validate(value) {
     const validList = rows => Array.isArray(rows) && rows.every(r => typeof r?.id === "string" && r.id)
       && new Set(rows.map(r => r.id)).size === rows.length;
     if (value?.version !== 1 || !validList(value.entries) || !validList(value.references) ||
-        !validList(value.people) || !validList(value.assessments) || !validList(value.characters) ||
+        !validList(value.upcoming) || !validList(value.people) || !validList(value.assessments) || !validList(value.characters) ||
         value.assessments.some(a=>a.id!==a.key || !a.titleId || a.episodeNumber!=null) ||
         value.characters.some(c=>!Array.isArray(c.portrayals) || !c.portrayals.length ||
           c.portrayals.some(p=>!p?.titleId || !p.key)) ||
@@ -1883,7 +1883,7 @@ export function openCinemaNotebook() {
   const visible = row => !row.titleId || (titles.has(row.titleId) &&
     titles.get(row.titleId).createdAt === row.titleCreatedAt);
   function snapshot() {
-    return structuredClone({entries:data.entries.filter(visible),
+    return structuredClone({upcoming:data.upcoming.filter(visible), entries:data.entries.filter(visible),
       references:data.references.filter(visible), techniques:data.techniques,
       people:Object.fromEntries(data.people.map(p=>[p.id,p])),
       assessments:data.assessments.filter(visible),
@@ -1923,6 +1923,15 @@ export function openCinemaNotebook() {
   }
   return {
     ...snapshot(),
+    saveUpcoming: ({region,enabledSince,deliveredKeys}) => {
+      if (!/^[A-Z]{2}$/.test(region) || !Array.isArray(deliveredKeys)) throw Error("Invalid availability preferences.");
+      return change("upcoming","preferences",{id:"preferences",region,enabledSince,deliveredKeys});
+    },
+    followSeries: (titleId,on) => {
+      if (titles.get(titleId)?.type!=="series") throw Error("Select a series.");
+      const id=JSON.stringify([titleId,titles.get(titleId).createdAt]);
+      return change("upcoming",id,on?{id,titleId}:null);
+    },
     savePerson: (id,info) => change("people",id,{id,favorite:!!info.favorite,notes:String(info.notes??"").trim()}),
     saveAssessment: a => change("assessments",a.key,{...a,id:a.key}),
     saveCharacter: profile => change("characters",profile.id,profile),

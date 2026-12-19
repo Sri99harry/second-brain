@@ -20,24 +20,31 @@ export function upcomingReleases({titles=[],followedSeriesIds=[],seasonDetailsBy
     seen.add(String(t.id));
     const m=t.meta||{}, fmt=m.formatId || t.type || "";
     if(format && String(fmt)!==String(format))continue;
-    const add=(kind,name,date,seasonNumber=null,episodeNumber=null)=>{
+    const add=(kind,name,date,seasonNumber=null,episodeNumber=null,estimated=false)=>{
       const releaseDate=isoDay(date), days=countdown(releaseDate,today);
       if(days!==null && days<0 || days===null && !includeUnknown)return;
-      rows.push({titleId:t.id,title:t.title,format:fmt,kind,name,releaseDate,days,seasonNumber,episodeNumber});
+      const key=seasonNumber==null?"title":episodeNumber==null?seasonNumber:seasonNumber+"."+episodeNumber;
+      const entry=t.schedule?.[key];
+      const history=entry?.date===releaseDate?entry:null;
+      rows.push({history,estimated,titleId:t.id,title:t.title,format:fmt,kind,name,releaseDate,days,seasonNumber,episodeNumber});
     };
-    add("title",t.title,releaseDatesByTitle[t.id] || m.releaseDate || m.firstAirDate || m.airDate);
+    const date=releaseDatesByTitle[t.id] || m.releaseDate || m.firstAirDate || m.airDate;
+    const year=/^\d{4}$/.test(String(m.year))?Number(m.year):null;
+    if(isoDay(date) || (!year || year>=Number(today.slice(0,4))) && !["completed","watching","currently watching","dropped"].includes(String(m.status).toLowerCase())){
+      add("title",t.title,date,null,null,m.releaseDateEstimated || (!isoDay(date) && year));
+    }
     if(!followed.has(String(t.id)))continue;
     const seasons=seasonDetailsByTitle[t.id] || m.seasonDetails || [];
     const seenSeasons=new Set();
-    for(const s of seasons){
-      if(s.seasonNumber==null || seenSeasons.has(s.seasonNumber))continue;
+    for(const s of Array.isArray(seasons)?seasons:[]){
+      if(s?.seasonNumber==null || seenSeasons.has(s.seasonNumber))continue;
       seenSeasons.add(s.seasonNumber);
-      add("season",s.name || `Season ${s.seasonNumber}`,s.airDate,s.seasonNumber);
+      add("season",s.name || `Season ${s.seasonNumber}`,s.airDate,s.seasonNumber,null,s.airDateEstimated);
       const seenEpisodes=new Set();
-      for(const e of s.episodes||[]){
-        if(e.episodeNumber==null || seenEpisodes.has(e.episodeNumber))continue;
+      for(const e of Array.isArray(s.episodes)?s.episodes:[]){
+        if(e?.episodeNumber==null || seenEpisodes.has(e.episodeNumber))continue;
         seenEpisodes.add(e.episodeNumber);
-        add("episode",e.name || `Episode ${e.episodeNumber}`,e.airDate,s.seasonNumber,e.episodeNumber);
+        add("episode",e.name || `Episode ${e.episodeNumber}`,e.airDate,s.seasonNumber,e.episodeNumber,e.airDateEstimated);
       }
     }
   }
@@ -94,4 +101,63 @@ export function availabilityRows(titles,snapshots=[],region=DEFAULT_REGION){
     return {titleId:title.id,title:title.title,current,previous,...providerState(current,region),
       change:availabilityChange(previous,current,region)};
   });
+}
+
+// Store only the latest observation, last usable listing and latest transition per country.
+export const watchlisted=t=>["to watch","yet to watch"].includes(String(t.meta?.status||"").trim().toLowerCase());
+
+export function regionalHistory(title,data,region){
+  if(data?.tmdbId && Number(title.meta.tmdbId)!==data.tmdbId)return {};
+  const saved=data?.regions?.[region];
+  if(saved)return saved;
+  const p=title.meta.watchProviders;
+  if(p?.region!==region)return {};
+  const latest={titleId:title.id,region,watchProviders:p,observedAt:data?.updated?.watchProviders};
+  return {latest,known:p.listed===true?latest:null};
+}
+
+export function observe(title,data,region,offers,at,failed=false){
+  if(!/^[A-Z]{2}$/.test(region))throw Error("Use a two-letter country code.");
+  const old=regionalHistory(title,data,region);
+  const latest={id:at,titleId:title.id,region,observedAt:at,
+    watchProviders:offers?.region===region?offers:null,status:failed?"failed":"checked"};
+  const state=providerState(latest,region).state;
+  if(state==="unknown"||state==="failed")return {...old,latest};
+  const change=availabilityChange(old.known,latest,region);
+  const event=state==="unavailable"?null:change?.from==="unavailable"?
+    (watchlisted(title)?{previous:old.known,current:latest}:null):old.event;
+  return {latest,known:latest,event,change:change?{...change,at}:old.change};
+}
+
+export function regionalRow(title,data,region){
+  const {latest,known,event,change}=regionalHistory(title,data,region);
+  const current=providerState(latest,region);
+  const stale=!!known && (!known.observedAt || ["unknown","failed"].includes(current.state));
+  return {titleId:title.id,title:title.title,state:current.state,stale,change,
+    checked:latest?.observedAt,updated:known?.observedAt,listing:known?.watchProviders,
+    providers:providerState(known,region).providers,event:!stale && current.state==="available"?event:null};
+}
+
+function dateMap(meta){
+  const dates={title:isoDay(meta.releaseDate)};
+  for(const s of Array.isArray(meta.seasonDetails)?meta.seasonDetails:[]){
+    if(s?.seasonNumber==null)continue;
+    dates[s.seasonNumber]=isoDay(s.airDate);
+    for(const e of s.episodes||[])dates[s.seasonNumber+"."+e.episodeNumber]=isoDay(e.airDate);
+  }
+  return dates;
+}
+
+export function scheduleHistory(before,after,incoming,history={},at){
+  const old=dateMap(before), current=dateMap(after), supplied=dateMap(incoming);
+  const result={};
+  for(const [key,date] of Object.entries(current)){
+    if(!date)continue;
+    const prev=history[key];
+    if(supplied[key]!==date && prev?.date!==date)continue;
+    result[key]={date,updated:supplied[key]===date?at:prev?.updated,
+      stale:!!prev?.updated && !supplied[key],
+      previous:old[key] && old[key]!==date?old[key]:prev?.previous};
+  }
+  return result;
 }

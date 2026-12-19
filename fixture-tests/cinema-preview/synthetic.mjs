@@ -23,6 +23,8 @@ export function seedNodes() {
     return {id:"demo-"+n,type,title,content:"",tags:[],links:[],createdAt:date,updatedAt:date,
       meta:{...(n===5 ? {} : {formatId}),genres:n===2 ? [genre,"Adventure"] : [genre],originalLanguage:language,languages:[language,"English"],
         productionCountries:[country],industries:[industry],year:2015+n%10,runtime:80+n,
+        ...(n===2||n===7?{tmdbId:9001+n,mediaType:n===7?"tv":"movie",year:null}:{}),
+        ...(n===5?{year:new Date().getFullYear()+1}:{}),
         directors:[names[(n+1)%4]],actors:[actor],
         writers:{story:[writer],screenplay:[writer],dialogue:n===0?[person(0)]:[]},
         crew:{directors:[person(n+1)],editors:[{tmdbId:201,name:"Ash Rae"}],

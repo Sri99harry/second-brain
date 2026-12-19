@@ -1,4 +1,4 @@
-import { get, openCinemaDetails, captureLocalOwner } from "../store.js";
+import { get, openCinemaNotebook, openCinemaDetails, captureLocalOwner } from "../store.js";
 import { esc } from "../util.js";
 import { hasTmdbKey, searchTmdbAny } from "../media.js";
 import { editable, lists, kindOf, metadataFor, manualUpdate, refreshMetadata } from "../cinema/metadata.js";
@@ -30,7 +30,7 @@ export function mountMetadata(root, id, redraw) {
     <p class="hint">Saved on this device for this account. Existing values and manual corrections are protected. Empty provider responses keep previous details.</p>
     <p class="hint">${linked ? esc("TMDB "+kind+" #"+linked) : "No TMDB match linked"}${data?.checkedAt ? " · Checked "+esc(data.checkedAt.slice(0,10)) : ""}</p>
     ${available ? `<form data-lookup>
-      <label class="label">Availability country (two-letter code)<input name="region" class="input" required pattern="[A-Za-z]{2}" maxlength="2" value="${esc(meta.watchProviders?.region || "IN")}"></label>
+      <label class="label">Availability country (two-letter code)<input name="region" class="input" required pattern="[A-Za-z]{2}" maxlength="2" value="${esc(openCinemaNotebook().upcoming.find(r=>r.id==="preferences")?.region || meta.watchProviders?.region || "IN")}"></label>
       ${linked ? "" : `<label class="label">Title to find<input class="input" name="query" required value="${esc(node.title)}"></label>`}
       <button class="btn btn-primary" type="submit">${linked ? "Refresh TMDB" : "Find on TMDB"}</button>
       <div data-matches></div></form>` : '<p class="hint">TMDB lookup is not configured. Manual editing works offline.</p>'}

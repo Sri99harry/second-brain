@@ -434,7 +434,8 @@ function watchProvidersFromTmdb(data, region) {
   const results = data?.["watch/providers"]?.results;
   if (!results || typeof results !== "object" || Array.isArray(results)) return null;
   const entry = results[region];
-  if (entry && ["flatrate","free","ads","rent","buy"].some(k=>entry[k]!=null && !Array.isArray(entry[k]))) return null;
+  if (entry && ["flatrate","free","ads","rent","buy"].some(k=>entry[k]!=null && (!Array.isArray(entry[k]) ||
+    entry[k].some(item=>typeof item?.provider_name!=="string" || !item.provider_name.trim())))) return null;
   if (Object.hasOwn(results,region) && (!entry || typeof entry !== "object" || Array.isArray(entry))) return null;
   if (!entry) {
     return { region, listed: false, link: "", flatrate: [], free: [], ads: [], rent: [], buy: [] };
@@ -535,7 +536,17 @@ export async function tmdbDetailFull(pick, signal, { region = DEFAULT_WATCH_REGI
         continue;
       }
       const known = Object.fromEntries(Object.entries(season).filter(([,v]) => v != null && v !== ""));
-      seasonDetails.push({...summary, ...known, episodeCount:summary.episodeCount ?? (season.episodes.length || null)});
+      const count=summary.episodeCount ?? (season.episodes.length || null);
+      const announced=summary.episodes?.[0];
+      if (announced) {
+        const match=season.episodes.find(e=>e.episodeNumber===announced.episodeNumber);
+        if (!match && !season.episodes.some(e=>e.tmdbId && e.tmdbId===announced.tmdbId)) {
+          season.episodes.push(announced);
+        } else if (match && !match.airDate && (!match.tmdbId || !announced.tmdbId || match.tmdbId===announced.tmdbId)) {
+          match.airDate=announced.airDate;
+        }
+      }
+      seasonDetails.push({...summary, ...known, episodeCount:count});
     } catch (error) {
       if (error?.name === "AbortError") throw error;
       seasonDetails.push(summary);
@@ -563,6 +574,18 @@ export function detailFromTmdb(data, pick = {}, { region = DEFAULT_WATCH_REGION 
   const average = data.vote_average != null && Number.isFinite(Number(data.vote_average)) ? Number(data.vote_average) : null;
   const languageCode = String(data.original_language ?? "").trim().toLowerCase();
   const seasonDetails = kind === "tv" ? seasonDetailsFromTmdb(data.seasons) : [];
+  // TMDB may announce the next episode before publishing the full season.
+  const next = kind === "tv" && data.next_episode_to_air;
+  if (next && Number.isSafeInteger(next.season_number) && next.season_number >= 0 &&
+      (next.show_id == null || Number(next.show_id) === Number(data.id))) {
+    const number = next.season_number;
+    const [episode] = seasonFromTmdb({season_number:number, episodes:[next]}).episodes;
+    if (episode) {
+      const summary = seasonDetails.find(s=>s.seasonNumber === number);
+      if (summary) summary.episodes = [episode];
+      else seasonDetails.push({seasonNumber:number, episodes:[episode]});
+    }
+  }
   const trailers = trailersFromTmdb(data.videos);
   const watchProviders = watchProvidersFromTmdb(data, region);
 
