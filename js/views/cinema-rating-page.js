@@ -1,10 +1,7 @@
-// Glue for Antigravity's 75-point Rating Editor (js/cinema/ratings/rating-editor.js).
-// Edits are held in the volatile preview overlay only; no title record is
-// written and nothing is persisted or synced in this stage.
-import { all } from "../store.js";
+import { all, openCinemaDetails } from "../store.js";
 import { esc, go } from "../util.js";
 import { mountRatingEditor } from "../cinema/ratings/rating-editor.js";
-import { previewOverlay, savePreviewRating } from "../cinema/ratings/preview-store.js";
+import { previewOverlay } from "../cinema/ratings/preview-store.js";
 
 function cinemaTitles() {
   return all().filter((node) => node.type === "movie" || node.type === "series");
@@ -26,6 +23,7 @@ function legacyFor(node) {
 export function ratingEditorConfigFor(node, targetRef = {}) {
   const meta = node.meta || {};
   const overlay = previewOverlay(node.id);
+  const viewingSessions = (overlay.viewingData ?? meta.viewingHistory)?.sessions ?? [];
   return {
     titleId: node.id,
     titleName: node.title || "Untitled",
@@ -39,12 +37,13 @@ export function ratingEditorConfigFor(node, targetRef = {}) {
     runtime: meta.runtime ?? null,
     episodeRuntime: meta.episodeRuntime ?? null,
     ratingData: overlay.ratingData ?? meta.cinemaRating ?? null,
-    targetRef,
+    viewingSessions,
+    targetRef: { ...targetRef, viewingId: viewingSessions.find(s => s.id === targetRef.viewingId)?.id },
   };
 }
 
 function parseTarget(options) {
-  const target = {};
+  const target = {viewingId: options.viewingId};
   if (options.scope === "season" && Number.isFinite(Number(options.seasonNumber))) {
     target.seasonNumber = Number(options.seasonNumber);
   }
@@ -71,24 +70,18 @@ export function renderCinemaRatingPage(view, titleId, options = {}) {
   banner.className = "cinema-readonly stage2-preview-note";
   banner.setAttribute("role", "note");
   banner.textContent =
-    "Preview session: ratings saved here are kept in memory for this session only. Persisting ratings to title records arrives in a later stage; stored legacy ratings are preserved.";
+    "Advanced ratings save on this device for this account. Your basic rating is preserved.";
   const host = document.createElement("div");
   host.className = "stage2-rating-editor";
   view.append(banner, host);
 
   let editor = null;
   const backPath = `/cinema/title/${encodeURIComponent(node.id)}`;
+  const local = openCinemaDetails(node.id);
   const config = {
     ...ratingEditorConfigFor(node, parseTarget(options)),
     ...(options.scope ? { scope: options.scope } : {}),
-    onSave: (payload) => {
-      savePreviewRating(node.id, payload.ratingData);
-      console.info("[cinema] rating kept in preview session (not persisted)", node.id, payload.scope, payload.summary?.total ?? null);
-    },
-    onDelete: (payload) => {
-      if (payload && "ratingData" in payload) savePreviewRating(node.id, payload.ratingData);
-      console.info("[cinema] rating removed from preview session (not persisted)", node.id);
-    },
+    persistRating: ratingData => local.save({ratingData}),
     onCancel: () => go(backPath),
   };
   editor = mountRatingEditor(host, config);

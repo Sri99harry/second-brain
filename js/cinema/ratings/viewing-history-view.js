@@ -122,6 +122,18 @@ export function mountViewingHistory(container, initialConfig = {}) {
     return null;
   }
 
+  function persistViewing(result) {
+    try {
+      config.persistViewing?.({viewingData: result.viewingData, ratingData: result.ratingData});
+      return true;
+    } catch (error) {
+      feedbackMsg = "";
+      errorMsg = error.message || "Could not save viewing history.";
+      render();
+      return false;
+    }
+  }
+
   function emitSave(action, session, summary) {
     config.onSave?.({
       action,
@@ -474,6 +486,7 @@ export function mountViewingHistory(container, initialConfig = {}) {
         linkedRatingPolicy: policy,
       });
       if (!res.removed) return;
+      if (!persistViewing(res)) return;
       viewingData = res.viewingData;
       if (res.ratingData) ratingData = res.ratingData;
       pendingDeleteId = null;
@@ -534,6 +547,7 @@ export function mountViewingHistory(container, initialConfig = {}) {
           },
           { kind: isSeries ? "series" : "movie" },
         );
+        if (!persistViewing(res)) return;
         viewingData = res.viewingData;
         const wasEdit = Boolean(editingSessionId);
         resetForm();
@@ -574,6 +588,7 @@ export function mountViewingHistory(container, initialConfig = {}) {
         datePrecision: "unknown",
         useKnownRuntimes: false,
       });
+      if (!persistViewing(res)) return;
       viewingData = res.viewingData;
       const summary = currentSummary();
       feedbackMsg =
@@ -603,6 +618,7 @@ export function mountViewingHistory(container, initialConfig = {}) {
         datePrecision: "unknown",
         useKnownRuntimes: false,
       });
+      if (!persistViewing(res)) return;
       viewingData = res.viewingData;
       expandedSeasons.add(seasonNumber);
       const summary = currentSummary();
@@ -644,6 +660,7 @@ export function mountViewingHistory(container, initialConfig = {}) {
         },
         { kind: "series" },
       );
+      if (!persistViewing(res)) return;
       viewingData = res.viewingData;
       const summary = currentSummary();
       feedbackMsg = completed

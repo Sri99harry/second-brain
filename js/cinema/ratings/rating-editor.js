@@ -816,6 +816,7 @@ export function mountRatingEditor(container, initialConfig = {}) {
         targetRef = { viewingId: selectedViewingId || null };
       }
 
+      if (!persistRating(result.ratingData)) return;
       ratingData = result.ratingData;
       editingId = result.entry.id;
       const summary = currentSummary();
@@ -831,6 +832,18 @@ export function mountRatingEditor(container, initialConfig = {}) {
     } catch (err) {
       errorMessage = err?.message || "Could not save rating.";
       render();
+    }
+  }
+
+  function persistRating(next) {
+    try {
+      config.persistRating?.(next);
+      return true;
+    } catch (error) {
+      statusMessage = "";
+      errorMessage = error.message || "Could not save this rating.";
+      render();
+      return false;
     }
   }
 
@@ -852,6 +865,7 @@ export function mountRatingEditor(container, initialConfig = {}) {
     }
 
     if (!result.removed) return;
+    if (!persistRating(result.ratingData)) return;
     ratingData = result.ratingData;
     if (editingId === entryId) loadEntryIntoDraft(null);
     const summary = currentSummary();
@@ -987,6 +1001,7 @@ export function mountRatingEditor(container, initialConfig = {}) {
         note: unfinishedNoteDraft,
         watchedMinutes: unfinishedMinutesDraft ? Number(unfinishedMinutesDraft) : null,
       });
+      if (!persistRating(res.ratingData)) return;
       ratingData = res.ratingData;
       const summary = currentSummary();
       statusMessage = "Recorded as Worst — Unfinished.";
@@ -1003,6 +1018,7 @@ export function mountRatingEditor(container, initialConfig = {}) {
 
     if (event.target.closest("[data-clear-unfinished]")) {
       const res = clearUnfinishedException(ratingData);
+      if (!persistRating(res.ratingData)) return;
       ratingData = res.ratingData;
       showUnfinishedPanel = false;
       const summary = currentSummary();

@@ -1,32 +1,11 @@
-// Volatile Stage 2 overlay for rating and viewing-history edits.
-// Nothing here touches the node store or sync: edits made in the rating editor
-// and viewing-history panel live in this module's memory for the session only
-// and reset on reload. Persisting new ratings/viewing data into title records
-// (meta.cinemaRating / meta.viewingHistory) is a later integration stage.
-const overlays = new Map();
-
-function entry(titleId) {
-  const key = String(titleId ?? "");
-  if (!overlays.has(key)) overlays.set(key, { ratingData: null, viewingData: null });
-  return overlays.get(key);
-}
+// Rating and history projections read the account-owned local record.
+import {openCinemaDetails} from "../../store.js";
 
 export function previewOverlay(titleId) {
-  const key = String(titleId ?? "");
-  return overlays.get(key) ?? { ratingData: null, viewingData: null };
+  const {ratingData, viewingData} = openCinemaDetails(titleId);
+  return {ratingData, viewingData};
 }
 
-export function savePreviewRating(titleId, ratingData) {
-  entry(titleId).ratingData = ratingData ?? null;
-}
-
-export function savePreviewViewing(titleId, viewingData, ratingData) {
-  const slot = entry(titleId);
-  slot.viewingData = viewingData ?? null;
-  if (ratingData !== undefined) slot.ratingData = ratingData ?? null;
-}
-
-// Derived node copy carrying the session overlay. The stored node is untouched.
 export function withPreviewOverlay(node) {
   const slot = previewOverlay(node.id);
   if (!slot.ratingData && !slot.viewingData) return node;

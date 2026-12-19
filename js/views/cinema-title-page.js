@@ -1,17 +1,10 @@
-// Glue between the existing node store, Luna's supplied Cinema detail
-// component (js/cinema/cinema-detail.js) and Antigravity's viewing-history
-// component (js/cinema/ratings/viewing-history-view.js). Rate Title opens the
-// dedicated rating editor route; viewing logging/progress edits stay in the
-// volatile preview session (see preview-store.js) and are not saved to title
-// records yet. Legacy reviews/notes/metadata are projected read-only; the
-// scene action deep-links into The Art of Cinema; edit/journal stay disabled.
-import { all, backlinksOf, getSettings } from "../store.js";
+import { all, backlinksOf, getSettings, openCinemaDetails } from "../store.js";
 import { esc, go } from "../util.js";
 import { categoryHref, categorySlug } from "../cinema-categories.js";
 import { normalizeFormatState, formatsForNode } from "../cinema-library-adapter.js";
 import { mountCinemaDetail } from "../cinema/cinema-detail.js";
 import { mountViewingHistory } from "../cinema/ratings/viewing-history-view.js";
-import { getPreviewArtState, getPreviewJournalEntries, previewOverlay, savePreviewViewing, withPreviewOverlay } from "../cinema/ratings/preview-store.js";
+import { getPreviewArtState, getPreviewJournalEntries, previewOverlay, withPreviewOverlay } from "../cinema/ratings/preview-store.js";
 import { summarizeTitleRating } from "../cinema/ratings/rating-engine.js";
 import { summarizeViewingHistory } from "../cinema/ratings/viewing-engine.js";
 import { ratingEditorConfigFor } from "./cinema-rating-page.js";
@@ -280,7 +273,7 @@ function markStage2(view, host) {
   banner.className = "cinema-readonly";
   banner.setAttribute("role", "note");
   banner.textContent =
-    "Preview session: Rate Title opens the 75-point rating editor, viewing history and episode/season progress are editable below, Add journal entry opens the Personal Cinema Journal for this title, and Scenes & quotes opens The Art of Cinema linked to this title. New ratings, viewings, journal entries and references are kept in memory for this session only; stored ratings, legacy reviews/notes and history are preserved. Edit title is unavailable until a later stage.";
+    "Ratings, viewing dates and progress save on this device for this account. Journal entries and art references last until reload.";
   view.prepend(banner);
   host.querySelectorAll('[data-action="edit"]').forEach((button) => {
     button.disabled = true;
@@ -313,36 +306,30 @@ export function renderCinemaTitlePage(view, titleId) {
   viewingSection.append(viewingHost);
   view.append(viewingSection);
 
+  const local = openCinemaDetails(node.id);
   let viewingMount = null;
   const remountViewing = () => {
     viewingHost.innerHTML = "";
     viewingMount?.destroy?.();
     viewingMount = mountViewingHistory(viewingHost, {
       ...viewingConfigFor(node),
-      onSave: (payload) => {
-        savePreviewViewing(node.id, payload.viewingData, payload.ratingData);
-        notice(view, "Viewing kept in this preview session only. Saving viewings to title records arrives in a later stage; history is preserved on reload only if it was already stored.");
-      },
-      onDelete: (payload) => {
-        savePreviewViewing(node.id, payload.viewingData, payload.ratingData);
-      },
-      onBulkUpdate: (payload) => {
-        if (payload?.viewingData) savePreviewViewing(node.id, payload.viewingData);
-      },
+      persistViewing: changes => local.save(changes),
+      onSave: refreshDetail,
+      onDelete: refreshDetail,
+      onBulkUpdate: refreshDetail,
       onRateSession: ({ scope, targetRef }) => {
         const base = `/cinema/title/${encodeURIComponent(node.id)}/rate`;
-        if (scope === "episode") go(`${base}/episode/${targetRef.seasonNumber}/${targetRef.episodeNumber}`);
-        else if (scope === "season") go(`${base}/season/${targetRef.seasonNumber}`);
-        else go(base);
+        const suffix = targetRef.viewingId ? "?viewing=" + encodeURIComponent(targetRef.viewingId) : "";
+        if (scope === "episode") go(`${base}/episode/${targetRef.seasonNumber}/${targetRef.episodeNumber}${suffix}`);
+        else if (scope === "season") go(`${base}/season/${targetRef.seasonNumber}${suffix}`);
+        else go(base + suffix);
       },
     });
   };
   remountViewing();
 
-  mountCinemaDetail(host, {
+  const detailConfig = {
     node,
-    extended: extendedFor(node),
-    ratingSummary: ratingSummaryOf(node),
     onRateTitle: ({ titleId: id, seasonId, episodeId } = {}) => go(rateHref(id || node.id, { seasonId, episodeId })),
     onAction: ({ action, kind, value, titleId: id, item }) => {
       if (action === "watch") {
@@ -380,10 +367,18 @@ export function renderCinemaTitlePage(view, titleId) {
       }
       notice(view, "This action arrives in a later integration stage.");
     },
-  });
+  };
+  let disposeDetail = null;
+  function refreshDetail() {
+    disposeDetail?.();
+    disposeDetail = mountCinemaDetail(host, {
+      ...detailConfig, extended: extendedFor(node), ratingSummary: ratingSummaryOf(node),
+    });
+    markStage2(view, host);
+  }
   const relWrap = document.createElement("div");
   relWrap.innerHTML = relationshipsSectionHtml();
   view.append(relWrap.firstElementChild);
   mountRelationshipHost(view.querySelector("#relationships-host"), node.id);
-  markStage2(view, host);
+  refreshDetail();
 }

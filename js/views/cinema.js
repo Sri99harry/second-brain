@@ -723,7 +723,7 @@ function renderCinemaRoute(view, route) {
   // Luna's title detail page (read-only over the node store).
   if (head === "title" && segments[2]) {
     if (segments[3] === "rate") {
-      const options = {};
+      const options = { viewingId: route.query?.get("viewing") };
       if (segments[4] === "season" && segments[5] != null) {
         options.scope = "season";
         options.seasonNumber = Number(segments[5]);

@@ -26,7 +26,7 @@ export function renderCinemaBestOfPage(view) {
   note.className = "cinema-readonly stage2-preview-note";
   note.setAttribute("role", "note");
   note.textContent =
-    "Best of Cinema reads the 75-point ratings on title records. Ratings created in this preview session appear here until reload; they are not yet persisted.";
+    "Rankings include 75-point ratings saved on this device.";
   const host = document.createElement("div");
   host.className = "stage2-best-of";
   view.append(note, host);

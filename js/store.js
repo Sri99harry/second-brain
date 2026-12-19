@@ -1846,6 +1846,48 @@ export function stats() {
   return { nodes: nodes.length, tags: tags.size, links, byType };
 }
 
+// Device-only Cinema data must never enter node upserts, settings or sync.
+// Pin the account grant and title incarnation for the lifetime of an editor.
+export function openCinemaDetails(id) {
+  const node = get(id);
+  if (!node || !["movie", "series"].includes(node.type)) throw Error("Cinema title unavailable");
+  const uid = ownerGrant.uid;
+  const current = captureLocalOwner(uid);
+  const key = "sb:v1:cinema-local:" + [uid, id, node.createdAt].map(encodeURIComponent).join(":");
+  let raw = localStorage.getItem(key);
+  const data = raw === null ? {version:1, ratingData:null, viewingData:null} : JSON.parse(raw);
+  function validate(value) {
+    const rating = value?.ratingData;
+    const history = value?.viewingData;
+    if (value?.version !== 1 ||
+        (rating !== null && (rating?.version !== 1 || !Array.isArray(rating.viewings) ||
+          !Array.isArray(rating.episodes) || !rating.seasons || typeof rating.seasons !== "object" ||
+          Array.isArray(rating.seasons))) ||
+        (history !== null && (history?.version !== 1 || !Array.isArray(history.sessions)))) {
+      throw Error("Unrecognized local Cinema data. Saved records were preserved.");
+    }
+  }
+  validate(data);
+  return {
+    ratingData: data.ratingData,
+    viewingData: data.viewingData,
+    save({ratingData, viewingData}) {
+      requireOpen();
+      if (!current() || get(id) !== node || updateRequired() || isPendingDelete(id) ||
+          localStorage.getItem(key) !== raw) {
+        throw Error("Title or account changed. Reopen this title before saving.");
+      }
+      const next = raw === null ? {version:1, ratingData:null, viewingData:null} : JSON.parse(raw);
+      if (ratingData !== undefined) next.ratingData = ratingData;
+      if (viewingData !== undefined) next.viewingData = viewingData;
+      validate(next);
+      const encoded = JSON.stringify(next);
+      writeChecked(key, encoded);
+      raw = encoded;
+    },
+  };
+}
+
 export function getSettings() {
   requireOpen();
   return { ...settings };

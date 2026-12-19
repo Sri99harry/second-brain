@@ -46,6 +46,8 @@ export async function preview(port = 48752) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  await preview();
-  console.log("Second Brain · synthetic local preview   http://127.0.0.1:48752/#/home");
+  const port = Number(process.argv[2] ?? 48752);
+  if (!Number.isInteger(port) || port < 1024 || port > 65535) throw Error("Invalid preview port");
+  await preview(port);
+  console.log("Second Brain · synthetic local preview   http://127.0.0.1:" + port + "/#/home");
 }

@@ -15,7 +15,7 @@ export function renderCinemaAnalyticsPage(view) {
   note.className = "cinema-readonly stage2-preview-note";
   note.setAttribute("role", "note");
   note.textContent =
-    "Cinema Analytics reads the existing ratings and viewing history through the viewing and 75-point rating engines. Ratings/viewings added in this preview session are included until reload; they are not persisted.";
+    "Analytics includes ratings and viewing history saved on this device.";
   const host = document.createElement("div");
   host.className = "stage3-analytics";
   view.append(note, host);
