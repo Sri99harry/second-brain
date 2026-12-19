@@ -1,0 +1,11 @@
+.cinema-upcoming{background:#171a22;color:#eeeae3;min-height:100vh;padding:clamp(16px,4vw,52px);font:16px/1.55 system-ui,sans-serif;box-sizing:border-box}
+.cinema-upcoming *{box-sizing:border-box}
+.cinema-upcoming h1,.cinema-upcoming h2{font-family:Georgia,serif;margin:8px 0 14px}
+.cinema-upcoming h1{font-size:clamp(34px,5vw,56px)}
+.cinema-upcoming .cu-filters,.cinema-upcoming .cu-grid{display:flex;flex-wrap:wrap;gap:14px;margin:18px 0}
+.cinema-upcoming article{background:#242a35;border:1px solid #ffffff20;border-radius:8px;padding:16px;margin:8px 0}
+.cinema-upcoming .cu-grid article{flex:1 1 220px}
+.cinema-upcoming label{display:flex;align-items:center;gap:8px}
+.cinema-upcoming button,.cinema-upcoming select{font:inherit;color:inherit;background:#303846;border:1px solid #ffffff30;border-radius:6px;padding:8px}
+.cinema-upcoming button{cursor:pointer}
+.cinema-upcoming :focus-visible{outline:2px solid #e0b97f;outline-offset:2px}

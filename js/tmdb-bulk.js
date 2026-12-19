@@ -1,7 +1,14 @@
-import { all, save } from "./store.js";
+import { all, save, get, isPendingDelete, restorationIntent as storeRestorationIntent, storageStatus } from "./store.js";
 import { titleKey } from "./util.js";
 import { isCinemaType } from "./catalog.js";
 import { searchTmdbAny, tmdbDetailFull } from "./media.js";
+import {
+  applyManualTmdbPick,
+  createTmdbCoordinator,
+  captureTitleSnapshot,
+  planSafeTmdbCommit,
+  runSafeBulkFill,
+} from "./tmdb-refresh-guard.js";
 
 // Bulk TMDB auto-fill. Two rules hold the whole module together:
 //   1. The merge only writes what is missing, and never a field Notion or the
@@ -9,7 +16,34 @@ import { searchTmdbAny, tmdbDetailFull } from "./media.js";
 //   2. Every finished item is committed immediately, and every title TMDB could
 //      not match is stamped `tmdbChecked`, so a reload resumes where it stopped.
 
-const TMDB_FIELDS = ["poster", "year", "genres", "languages", "directors", "actors", "runTime", "overview"];
+const TMDB_FIELDS = [
+  "poster",
+  "backdrop",
+  "year",
+  "genres",
+  "languages",
+  "directors",
+  "creators",
+  "actors",
+  "cast",
+  "crew",
+  "writers",
+  "cinematographers",
+  "editors",
+  "composers",
+  "runTime",
+  "overview",
+  "originalTitle",
+  "originalLanguage",
+  "originalLanguageCode",
+  "productionCountries",
+  "tmdbRating",
+  "tmdbVoteCount",
+  "seasons",
+  "seasonDetails",
+  "trailers",
+  "watchProviders",
+];
 
 // Owned by Notion, by the reader, or by another module: TMDB never touches these,
 // not even in a manual re-match.
@@ -31,13 +65,19 @@ export const PROTECTED_META_KEYS = [
   "link",
   "notionId",
   "done",
+  "favorite",
+  "formatId",
+  "industries",
+  "cinemaRating",
+  "viewingHistory",
 ];
 
 const listOf = (value) => (Array.isArray(value) ? value.map((item) => String(item ?? "").trim()).filter(Boolean) : []);
 
 function blank(value) {
   if (value === null || value === undefined) return true;
-  if (Array.isArray(value)) return listOf(value).length === 0;
+  if (Array.isArray(value)) return value.length === 0;
+  if (typeof value === "object") return Object.values(value).every(blank);
   return String(value).trim() === "";
 }
 
@@ -334,6 +374,7 @@ export const fill = {
   matched: 0,
   failed: 0,
   unmatched: [],
+  skipped: [],
   current: "",
   error: "",
   retry: false,
@@ -358,7 +399,7 @@ function emit() {
 }
 
 export function fillSnapshot() {
-  return { ...fill, unmatched: [...fill.unmatched] };
+  return { ...fill, unmatched: [...fill.unmatched], skipped: [...(fill.skipped ?? [])] };
 }
 
 export function isFillRunning() {
@@ -397,6 +438,12 @@ function redraw() {
   }
 }
 
+// Shared request coordinator for bulk and manual TMDB refreshes. Both paths go
+// through these helpers (js/tmdb-refresh-guard.js), so a manual pick supersedes
+// an in-flight bulk request for the same title and vice versa.
+export const tmdbCoordinator = createTmdbCoordinator();
+export { applyManualTmdbPick };
+
 // `search`, `detail`, `commit`, `nodes` and `sleep` are injectable so the test
 // harness runs the real loop against mock TMDB payloads.
 export async function startFill(options = {}) {
@@ -409,6 +456,10 @@ export async function startFill(options = {}) {
     pace = 300,
     sleep = wait,
     retry = false,
+    getNode = (id) => get(id) ?? null,
+    isDeleted = isPendingDelete,
+    isStorageOk = () => storageStatus() === "ok",
+    restorationIntent = (id) => storeRestorationIntent(id),
   } = options;
 
   const queue = retry ? unmatchedNodes(nodes) : pendingFill(nodes);
@@ -421,6 +472,7 @@ export async function startFill(options = {}) {
     matched: 0,
     failed: 0,
     unmatched: [],
+    skipped: [],
     current: "",
     error: "",
     retry,
@@ -435,47 +487,46 @@ export async function startFill(options = {}) {
     return fillSnapshot();
   }
 
-  // A retry clears the mark on the titles it is about to try again.
-  if (retry) {
-    for (const node of queue) {
-      const meta = { ...(node.meta ?? {}) };
-      delete meta.tmdbChecked;
-      commit({ id: node.id, meta });
-    }
-  }
-
   controller = new AbortController();
   const { signal } = controller;
 
   try {
-    for (const node of queue) {
-      if (signal.aborted) break;
-      fill.current = node.title;
-      emit();
-      try {
-        const resolved = await matchTitle(node, (query, { year = null } = {}) => search(query, { year, signal }));
-        const match = resolved?.match ?? null;
-        if (!match) {
-          commit({ id: node.id, meta: { ...(node.meta ?? {}), tmdbChecked: true } });
-          fill.unmatched.push(node.title);
-        } else {
-          const details = await detail(match, signal);
-          commit(patchFor(node, details));
-          fill.matched += 1;
-        }
-      } catch (error) {
-        if (error?.name === "AbortError") break;
-        if (error?.kind === "no-key" || error?.kind === "key") {
-          fill.error = error.message;
-          break;
-        }
-        // A network or HTTP hiccup is not a "no match": leave it unmarked so the
-        // next run picks it up again.
-        fill.failed += 1;
-      }
-      fill.done += 1;
-      emit();
-      if (pace) await sleep(pace);
+    const result = await runSafeBulkFill({
+      queueIds: queue.map((n) => n.id),
+      getNode,
+      isDeleted,
+      isCinemaType,
+      matchTitle: (node, reqSignal) => {
+        fill.current = node.title;
+        emit();
+        return matchTitle(node, (query, { year = null } = {}) => search(query, { year, signal: reqSignal ?? signal }));
+      },
+      detail: (match, reqSignal) => detail(match, reqSignal ?? signal),
+      commit,
+      isStorageOk,
+      restorationIntent,
+      coordinator: tmdbCoordinator,
+      retry,
+      signal,
+      pace,
+      sleep,
+      onProgress: (progress) => {
+        fill.done = progress.done;
+        fill.matched = progress.matched;
+        fill.failed = progress.failed + progress.refused;
+        fill.unmatched = [...progress.unmatched];
+        fill.skipped = [...(progress.skipped ?? [])];
+        emit();
+      },
+    });
+    fill.done = result.done;
+    fill.matched = result.matched;
+    fill.failed = result.failed + result.refused;
+    fill.unmatched = [...result.unmatched];
+    fill.skipped = [...(result.skipped ?? [])];
+    if (result.error) fill.error = result.error;
+    else if (result.refused > 0 && result.matched === 0) {
+      fill.error = "Could not save TMDB details — storage refused the write. Nothing was overwritten.";
     }
   } finally {
     const aborted = signal.aborted;

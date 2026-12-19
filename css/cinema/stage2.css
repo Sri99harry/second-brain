@@ -1,0 +1,44 @@
+/* Stage 2 wrappers: rating editor page, viewing-history section, Best of Cinema page. */
+.stage2-preview-note {
+  margin: 0 0 12px;
+}
+
+.stage2-tour {
+  margin: 0 auto;
+  padding: 8px 16px;
+  max-width: 1080px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  white-space: nowrap;
+}
+
+.stage2-tour a {
+  color: inherit;
+}
+
+
+.stage2-rating-editor,
+.stage2-best-of,
+.stage2-viewing {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.stage2-viewing {
+  margin-top: 32px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border, rgba(255, 255, 255, 0.12));
+}
+
+.stage2-back-row {
+  margin: 16px 0 0;
+}
+
+@media (max-width: 640px) {
+  .stage2-rating-editor *,
+  .stage2-best-of *,
+  .stage2-viewing * {
+    max-width: 100%;
+  }
+}

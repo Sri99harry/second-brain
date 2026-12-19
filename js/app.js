@@ -1,4 +1,4 @@
-import { all, boot, findByTitle, save, subscribe } from "./store.js";
+import { all, boot, canReloadForUpdate, findByTitle, saveDetailed, subscribe } from "./store.js";
 import { parseRoute, go, setActive } from "./router.js";
 import { TYPES, TYPE_LABEL } from "./parser.js";
 import { setRelation } from "./para.js";
@@ -21,7 +21,7 @@ import { renderNode } from "./views/node.js";
 import { renderTriage } from "./views/triage.js";
 import { renderShelves } from "./views/shelves.js";
 import { renderPlaylists } from "./views/playlists.js";
-import { cinemaIsLive, leaveCinema, renderCinema } from "./views/cinema.js";
+import { cinemaIsLive, leaveCinema, renderCinema, resetCinemaEntrance } from "./views/cinema.js";
 import { booksIsLive, leaveBooks, renderBooks } from "./views/books.js";
 import { renderSettings } from "./views/settings.js";
 import { isFillRunning } from "./tmdb-bulk.js";
@@ -214,6 +214,7 @@ function paintCrumb(route) {
 }
 
 function render() {
+  if (!booted) return;
   const route = parseRoute();
   if (!routes[route.name]) {
     location.replace("#/home");
@@ -239,7 +240,12 @@ function render() {
       route.name === "triage",
   );
   document.body.classList.toggle("on-playlists", route.name === "playlists");
-  if (route.name !== "cinema" && cinemaIsLive()) leaveCinema();
+  if (route.name !== "cinema") {
+    if (cinemaIsLive()) leaveCinema();
+    // A projection left running inside a category page must not survive the
+    // exit from the Cinema module: returning later starts from the idle machine.
+    resetCinemaEntrance();
+  }
   // Both portal rooms run a render loop and a ResizeObserver: leaving the route
   // has to stop them, or the book keeps painting behind another view.
   if (route.name !== "books" && booksIsLive()) leaveBooks();
@@ -347,7 +353,17 @@ form.addEventListener("submit", (event) => {
   const title = first.trim();
   const body = rest.join("\n").trim();
   const content = captureRelation ? setRelation(body, captureRelation) : body;
-  const node = save({ title, type: captureType.value, content, tags: [], meta: readCaptureMeta(captureType.value) });
+  const result = saveDetailed({
+    title, type: captureType.value, content, tags: [], meta: readCaptureMeta(captureType.value),
+  }, { draftId: form.dataset.retryDraft });
+  if (!result.ok) {
+    if (result.draftId) form.dataset.retryDraft = result.draftId;
+    toast("Couldn't save. Check browser storage and retry.");
+    captureText.focus();
+    return;
+  }
+  delete form.dataset.retryDraft;
+  const node = result.node;
   const isMedia = isMediaType(node.type);
   closeSheet();
   resetSheet();
@@ -417,7 +433,17 @@ document.addEventListener("click", (event) => {
     const title = create.dataset.createLink.trim();
     if (!title) return;
     const existing = findByTitle(title);
-    const node = existing ?? save({ title, type: "thought", content: "", tags: [] });
+    const result = existing ? null : saveDetailed(
+      { title, type: "thought", content: "", tags: [] },
+      { draftId: create.dataset.retryDraft },
+    );
+    if (result && !result.ok) {
+      if (result.draftId) create.dataset.retryDraft = result.draftId;
+      toast("Couldn't create the node. Check browser storage and retry.");
+      return;
+    }
+    delete create.dataset.retryDraft;
+    const node = existing ?? result.node;
     toast(existing ? "Already in the brain" : "Created node");
     go(`/node/${node.id}`);
   }
@@ -490,6 +516,14 @@ window.addEventListener("hashchange", () => {
 });
 
 booted = false;
+window.addEventListener("sb:account-locked", () => {
+  booted = false;
+  document.getElementById("view")?.replaceChildren();
+});
+
+window.addEventListener("sb:before-update", event => {
+  if (booted && (!canReloadForUpdate() || isFillRunning())) event.preventDefault();
+});
 
 startGate({
   onSignedIn: () => {
@@ -504,28 +538,3 @@ startGate({
   },
 });
 
-if ("serviceWorker" in navigator && location.protocol === "https:") {
-  window.addEventListener("load", () => {
-    navigator.serviceWorker
-      .register("sw.js", { updateViaCache: "none" })
-      .then((reg) => reg.update().catch(() => {}))
-      .catch(() => {
-        /* offline caching is a bonus, not a requirement */
-      });
-  });
-
-  let reloading = false;
-  navigator.serviceWorker.addEventListener("controllerchange", () => {
-    if (reloading) return;
-    reloading = true;
-    if (sessionStorage.getItem("sb:sw-ready")) {
-      // A deploy that lands while the Brain home screen is live must not cut
-      // it down with a mid-session reload: the new worker already claims the
-      // page's fetches, so the next navigation serves the fresh build.
-      const onBrain = !location.hash || location.hash === "#/home";
-      if (!onBrain) location.reload();
-    } else {
-      sessionStorage.setItem("sb:sw-ready", "1");
-    }
-  });
-}

@@ -100,6 +100,88 @@ function listOf(value) {
     .filter(Boolean);
 }
 
+function peopleNames(entries) {
+  return listOf(entries.map((entry) => (typeof entry === "string" ? entry : entry?.name)));
+}
+
+function factHtml(label, text) {
+  const value = String(text ?? "").trim();
+  return value ? `<p class="detail-fact"><span>${esc(label)}</span> ${esc(value)}</p>` : "";
+}
+
+function writersLines(writers) {
+  if (!writers || typeof writers !== "object") return [];
+  const labels = [
+    ["story", "Story"],
+    ["screenplay", "Screenplay"],
+    ["dialogue", "Dialogue"],
+    ["other", "Writer"],
+  ];
+  return labels
+    .map(([key, label]) => {
+      const names = peopleNames(Array.isArray(writers[key]) ? writers[key] : []);
+      return names.length ? `${label}: ${names.join(", ")}` : "";
+    })
+    .filter(Boolean);
+}
+
+function seasonsText(meta) {
+  const seasons = Array.isArray(meta.seasonDetails) ? meta.seasonDetails : [];
+  return seasons
+    .map((season) => {
+      const bits = [season.name || `Season ${season.seasonNumber}`];
+      if (season.episodeCount != null) bits.push(`${season.episodeCount} episodes`);
+      if (season.airDate) bits.push(season.airDate);
+      return bits.join(" · ");
+    })
+    .join(" | ");
+}
+
+function trailersHtml(trailers) {
+  const items = (Array.isArray(trailers) ? trailers : []).filter((item) => item && item.key);
+  if (!items.length) return "";
+  return `<p class="detail-fact"><span>Trailers</span></p><ul class="detail-cast">${items
+    .map(
+      (item) =>
+        `<li><a href="https://www.youtube.com/watch?v=${encodeURIComponent(item.key)}" target="_blank" rel="noopener noreferrer">${esc(
+          item.name || item.type || "Trailer",
+        )}</a></li>`,
+    )
+    .join("")}</ul>`;
+}
+
+const PROVIDER_GROUPS = [
+  ["flatrate", "Stream"],
+  ["free", "Free"],
+  ["ads", "With ads"],
+  ["rent", "Rent"],
+  ["buy", "Buy"],
+];
+
+function providersHtml(providers) {
+  if (!providers || typeof providers !== "object" || !providers.region) return "";
+  const label = `Where to watch (${providers.region})`;
+  if (providers.listed === false) return factHtml(label, "No TMDB listing for this region");
+  const parts = PROVIDER_GROUPS.map(([key, name]) => {
+    const names = peopleNames(Array.isArray(providers[key]) ? providers[key] : []);
+    return names.length ? `${name}: ${names.join(", ")}` : "";
+  }).filter(Boolean);
+  const link = /^https?:\/\//i.test(String(providers.link ?? ""))
+    ? ` <a href="${esc(providers.link)}" target="_blank" rel="noopener noreferrer">TMDB availability</a>`
+    : "";
+  return `<p class="detail-fact"><span>${esc(label)}</span> ${esc(
+    parts.length ? parts.join(" · ") : "No providers listed for this region",
+  )}</p>${link}`;
+}
+
+function tmdbRatingHtml(meta) {
+  const rating = Number(meta.tmdbRating);
+  const votes = Number(meta.tmdbVoteCount);
+  if (meta.tmdbRating == null || !Number.isFinite(rating)) return "";
+  const voteText = meta.tmdbVoteCount != null && Number.isFinite(votes) ? ` from ${votes} votes` : "";
+  return factHtml("TMDB rating", `${rating.toFixed(1)}/10${voteText}`);
+}
+
 function bodyHtml(node) {
   const meta = node.meta ?? {};
   const isBook = String(node.type).toLowerCase() === "book";
@@ -107,10 +189,20 @@ function bodyHtml(node) {
     .filter(Boolean)
     .join(" · ");
   const synopsis = String(meta.overview ?? meta.description ?? "").trim();
-  const people = isBook ? listOf(meta.authors ?? meta.author) : listOf(meta.actors);
+  const cast = isBook
+    ? listOf(meta.authors ?? meta.author)
+    : Array.isArray(meta.cast) && meta.cast.length
+      ? meta.cast.map((person) =>
+          person?.character ? `${person.name} as ${person.character}` : String(person?.name ?? ""),
+        )
+      : listOf(meta.actors);
+  const people = cast;
   const peopleLabel = isBook ? "Written by" : "Cast";
   const episodes = isBook ? "" : String(meta.episodes ?? "").trim();
   const linkCount = backlinksOf(node).length;
+  const originalTitle = String(meta.originalTitle ?? "").trim();
+  const writerLines = isBook ? [] : writersLines(meta.writers);
+  const seasonText = isBook ? "" : seasonsText(meta);
 
   return `<div class="detail-grid">
       <div class="detail-art">${artHtml(node)}</div>
@@ -123,13 +215,30 @@ function bodyHtml(node) {
           <label class="detail-field" for="detail-rating">Rating</label>
           ${ratingSelect(node)}
         </div>
+        ${isBook ? "" : tmdbRatingHtml(meta)}
+        ${
+          !isBook && originalTitle && originalTitle !== String(node.title ?? "").trim()
+            ? factHtml("Original title", originalTitle)
+            : ""
+        }
+        ${isBook ? "" : factHtml("Original language", meta.originalLanguage)}
+        ${isBook ? "" : factHtml("Production countries", listOf(meta.productionCountries).join(", "))}
+        ${isBook ? "" : factHtml("Directors", listOf(meta.directors).join(", "))}
+        ${isBook ? "" : factHtml("Creators", listOf(meta.creators).join(", "))}
+        ${isBook ? "" : factHtml("Cinematographers", listOf(meta.cinematographers).join(", "))}
+        ${isBook ? "" : factHtml("Editors", listOf(meta.editors).join(", "))}
+        ${isBook ? "" : factHtml("Composers", listOf(meta.composers).join(", "))}
+        ${isBook ? "" : factHtml("Writers", writerLines.join(" · "))}
         ${synopsis ? `<p class="detail-synopsis">${esc(synopsis)}</p>` : ""}
         ${episodes ? `<p class="detail-fact"><span>Episodes</span> ${esc(episodes)}</p>` : ""}
+        ${seasonText ? factHtml("Seasons", seasonText) : ""}
         ${
           people.length
             ? `<p class="detail-fact"><span>${peopleLabel}</span></p>${chips(people)}`
             : ""
         }
+        ${isBook ? "" : trailersHtml(meta.trailers)}
+        ${isBook ? "" : providersHtml(meta.watchProviders)}
         <div class="detail-actions">
           <a class="btn" href="#/node/${esc(node.id)}" data-detail-goto>Open full page</a>
           ${

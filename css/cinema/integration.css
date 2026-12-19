@@ -1,0 +1,31 @@
+/* Cinema integration stage: read-only notice and unavailable controls */
+.cinema-readonly {
+  margin: 12px 0 0;
+  padding: 9px 13px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: var(--fs-2);
+  line-height: 1.45;
+}
+.cinema-detail .cd-button:disabled,
+.people-world button[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Cross-module relationships host: embed Luna's scoped component inside the
+   title/record pages instead of a full-viewport page. */
+.stage6-relationships .cinema-rel {
+  min-height: 0;
+  padding: 12px 0 0;
+  background: transparent;
+}
+.stage6-relationships .cinema-rel h1 {
+  font-size: var(--fs-3);
+  margin: 0 0 8px;
+}
+.stage6-relationships .cinema-rel main {
+  padding: 0;
+}

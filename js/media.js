@@ -301,42 +301,226 @@ export async function searchTmdbAny(query, { signal } = {}) {
     .map(mapTmdbItem);
 }
 
-export async function tmdbDetail(pick, signal) {
-  const path = `/${pick.mediaType === "tv" ? "tv" : "movie"}/${pick.tmdbId}`;
-  const data = await tmdbGet(path, {}, signal);
-  const type = typeForSource("tmdb", pick.mediaType);
+// TMDB's default availability region for provider lookups (India).
+export const DEFAULT_WATCH_REGION = "IN";
+
+const TMDB_FULL_APPEND = "credits,videos,watch/providers";
+
+const WRITER_JOBS = { Story: "story", Screenplay: "screenplay", Dialogue: "dialogue", Writer: "other" };
+const CREW_ROLE_JOBS = {
+  directors: new Set(["Director"]),
+  cinematographers: new Set(["Director of Photography", "Cinematography"]),
+  editors: new Set(["Editor"]),
+  composers: new Set(["Original Music Composer", "Composer"]),
+};
+
+function personEntry(person) {
+  const name = String(person?.name ?? "").trim();
+  if (!name) return null;
+  const id = Number(person?.id);
+  return { tmdbId: Number.isFinite(id) && person?.id != null ? id : null, name };
+}
+
+function uniquePeople(list) {
+  const seen = new Set();
+  const out = [];
+  for (const person of list ?? []) {
+    if (!person) continue;
+    const key = person.tmdbId != null ? `id:${person.tmdbId}` : `name:${person.name.toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(person);
+  }
+  return out;
+}
+
+function castFromTmdb(credits) {
+  return uniquePeople(
+    (credits?.cast ?? []).slice(0, 12).map((person) => {
+      const entry = personEntry(person);
+      if (!entry) return null;
+      const roles = Array.isArray(person.roles)
+        ? person.roles.map((role) => String(role?.character ?? "").trim()).filter(Boolean)
+        : [];
+      const character = String(person.character ?? "").trim() || unique(roles).join(", ");
+      return { ...entry, character };
+    }),
+  );
+}
+
+function writersFromTmdb(crew) {
+  const writers = { story: [], screenplay: [], dialogue: [], other: [] };
+  for (const person of crew ?? []) {
+    const bucket = WRITER_JOBS[person?.job];
+    if (!bucket) continue;
+    const entry = personEntry(person);
+    if (entry) writers[bucket].push(entry);
+  }
   return {
-    ...pick,
-    type,
-    title: data.title || data.name || pick.title,
-    year: tmdbYear(data.release_date || data.first_air_date) ?? pick.year,
-    overview: data.overview || pick.overview,
-    poster: tmdbImage(data.poster_path, "w500") || pick.poster,
-    genres: (data.genres ?? []).map((genre) => genre.name).slice(0, 4),
+    story: uniquePeople(writers.story),
+    screenplay: uniquePeople(writers.screenplay),
+    dialogue: uniquePeople(writers.dialogue),
+    other: uniquePeople(writers.other),
   };
 }
 
-// Everything the Cinema panel needs for one title: genres, spoken languages as
-// names, directors (TV has no Director crew, it has `created_by`), top six cast
-// and a run time, fetched with the credits in the same request.
-export async function tmdbDetailFull(pick, signal) {
+// Creators come only from `created_by` (TV). Directors come only from the
+// Director crew job, so a TV creator is never stored as a director.
+function crewFromTmdb(crew, createdBy, kind) {
+  const groups = { directors: [], creators: [], cinematographers: [], editors: [], composers: [] };
+  if (kind === "tv") groups.creators = uniquePeople((createdBy ?? []).map(personEntry));
+  for (const person of crew ?? []) {
+    for (const [key, jobs] of Object.entries(CREW_ROLE_JOBS)) {
+      if (jobs.has(person?.job)) {
+        const entry = personEntry(person);
+        if (entry) groups[key].push(entry);
+      }
+    }
+  }
+  for (const key of Object.keys(CREW_ROLE_JOBS)) groups[key] = uniquePeople(groups[key]);
+  return groups;
+}
+
+function trailersFromTmdb(videos) {
+  const rank = (video) => (video.type === "Trailer" ? 0 : 1);
+  return (videos?.results ?? [])
+    .filter((video) => video && video.site === "YouTube" && video.key && (video.type === "Trailer" || video.type === "Teaser"))
+    .sort((a, b) => Number(Boolean(b.official)) - Number(Boolean(a.official)) || rank(a) - rank(b))
+    .slice(0, 6)
+    .map((video) => ({
+      key: String(video.key),
+      name: String(video.name ?? "").trim(),
+      type: String(video.type ?? ""),
+      site: "YouTube",
+      official: Boolean(video.official),
+    }));
+}
+
+function providersFromTmdb(entry) {
+  const list = (items) =>
+    uniquePeople(
+      (items ?? []).map((item) => {
+        const name = String(item?.provider_name ?? "").trim();
+        if (!name) return null;
+        const id = Number(item?.provider_id);
+        return { providerId: Number.isFinite(id) && item?.provider_id != null ? id : null, name };
+      }),
+    );
+  return {
+    flatrate: list(entry?.flatrate),
+    free: list(entry?.free),
+    ads: list(entry?.ads),
+    rent: list(entry?.rent),
+    buy: list(entry?.buy),
+  };
+}
+
+// null = TMDB returned no provider data at all (not fetched or failed lookup);
+// listed:false = data came back but has no entry for this region;
+// listed:true with empty arrays = the region is listed with no availability.
+function watchProvidersFromTmdb(data, region) {
+  const results = data?.["watch/providers"]?.results;
+  if (!results || typeof results !== "object") return null;
+  const entry = results[region];
+  if (!entry) {
+    return { region, listed: false, link: "", flatrate: [], free: [], ads: [], rent: [], buy: [] };
+  }
+  return {
+    region,
+    listed: true,
+    link: typeof entry.link === "string" ? entry.link : "",
+    ...providersFromTmdb(entry),
+  };
+}
+
+function seasonDetailsFromTmdb(seasons) {
+  return (seasons ?? [])
+    .map((season) => {
+      if (season?.season_number == null) return null;
+      const seasonNumber = Number(season.season_number);
+      if (!Number.isFinite(seasonNumber)) return null;
+      const episodeCount = Number(season.episode_count);
+      return {
+        seasonNumber,
+        name: String(season.name ?? "").trim(),
+        episodeCount: season.episode_count != null && Number.isFinite(episodeCount) ? episodeCount : null,
+        airDate: String(season.air_date ?? "").trim(),
+        poster: tmdbImage(season.poster_path, "w342"),
+        overview: String(season.overview ?? "").trim(),
+      };
+    })
+    .filter(Boolean)
+    .sort((a, b) => a.seasonNumber - b.seasonNumber);
+}
+
+// `/tv/{id}/season/{n}` payload → season with episode metadata.
+export function seasonFromTmdb(data = {}) {
+  const number = Number(data.season_number);
+  return {
+    seasonNumber: data.season_number != null && Number.isFinite(number) ? number : null,
+    name: String(data.name ?? "").trim(),
+    airDate: String(data.air_date ?? "").trim(),
+    overview: String(data.overview ?? "").trim(),
+    poster: tmdbImage(data.poster_path, "w342"),
+    episodes: (data.episodes ?? []).map((episode) => {
+      const epNumber = Number(episode?.episode_number);
+      const runtime = Number(episode?.runtime);
+      return {
+        tmdbId: episode?.id ?? null,
+        episodeNumber: episode?.episode_number != null && Number.isFinite(epNumber) ? epNumber : null,
+        name: String(episode?.name ?? "").trim(),
+        airDate: String(episode?.air_date ?? "").trim(),
+        runtime: episode?.runtime != null && Number.isFinite(runtime) && runtime > 0 ? runtime : null,
+        overview: String(episode?.overview ?? "").trim(),
+        still: tmdbImage(episode?.still_path, "w300"),
+      };
+    }),
+  };
+}
+
+export async function tmdbSeasonDetail(tvId, seasonNumber, signal) {
+  const data = await tmdbGet(`/tv/${tvId}/season/${seasonNumber}`, {}, signal);
+  return seasonFromTmdb(data);
+}
+
+export async function tmdbDetail(pick, signal, { region = DEFAULT_WATCH_REGION } = {}) {
   const kind = pick.mediaType === "tv" ? "tv" : "movie";
-  const data = await tmdbGet(`/${kind}/${pick.tmdbId}`, { append_to_response: "credits" }, signal);
-  return detailFromTmdb(data, { ...pick, mediaType: kind });
+  const data = await tmdbGet(`/${kind}/${pick.tmdbId}`, { append_to_response: TMDB_FULL_APPEND }, signal);
+  const details = detailFromTmdb(data, { ...pick, mediaType: kind }, { region });
+  return {
+    ...pick,
+    ...details,
+    type: details.type,
+    title: data.title || data.name || pick.title,
+    year: details.year ?? pick.year,
+    overview: details.overview || pick.overview,
+    poster: details.poster || pick.poster,
+  };
+}
+
+// Everything the Cinema panel needs for one title: genres, spoken languages,
+// credits (directors vs creators kept apart), cast with characters and person
+// ids, writers by job, crew roles, seasons, trailers and watch providers.
+export async function tmdbDetailFull(pick, signal, { region = DEFAULT_WATCH_REGION } = {}) {
+  const kind = pick.mediaType === "tv" ? "tv" : "movie";
+  const data = await tmdbGet(`/${kind}/${pick.tmdbId}`, { append_to_response: TMDB_FULL_APPEND }, signal);
+  return detailFromTmdb(data, { ...pick, mediaType: kind }, { region });
 }
 
 // The same mapping without the request, so the harness can feed it a payload.
-export function detailFromTmdb(data, pick = {}) {
+export function detailFromTmdb(data, pick = {}, { region = DEFAULT_WATCH_REGION } = {}) {
   const kind = pick.mediaType === "tv" ? "tv" : "movie";
   const type = typeForSource("tmdb", kind);
   const crew = data.credits?.crew ?? [];
-  const seriesDirectors = (data.created_by ?? []).map((person) => person.name);
-  const directors =
-    kind === "tv"
-      ? seriesDirectors.length
-        ? seriesDirectors
-        : crew.filter((person) => person.job === "Director").map((person) => person.name)
-      : crew.filter((person) => person.job === "Director").map((person) => person.name);
+  const crewRoles = crewFromTmdb(crew, data.created_by, kind);
+  const writers = writersFromTmdb(crew);
+  const cast = castFromTmdb(data.credits);
+  const voteCount = data.vote_count != null && Number.isFinite(Number(data.vote_count)) ? Number(data.vote_count) : null;
+  const average = data.vote_average != null && Number.isFinite(Number(data.vote_average)) ? Number(data.vote_average) : null;
+  const languageCode = String(data.original_language ?? "").trim().toLowerCase();
+  const seasonDetails = kind === "tv" ? seasonDetailsFromTmdb(data.seasons) : [];
+  const trailers = trailersFromTmdb(data.videos);
+  const watchProviders = watchProvidersFromTmdb(data, region);
 
   return {
     tmdbId: data.id ?? pick.tmdbId,
@@ -344,23 +528,40 @@ export function detailFromTmdb(data, pick = {}) {
     type,
     typeLabel: kind === "tv" ? "Web Series" : "Movie",
     title: data.title || data.name || pick.title,
+    originalTitle: String(data.original_title || data.original_name || "").trim(),
     year: tmdbYear(data.release_date || data.first_air_date) ?? pick.year ?? null,
     poster: tmdbImage(data.poster_path, "w500") || pick.poster || "",
+    backdrop: tmdbImage(data.backdrop_path, "w1280") || pick.backdrop || "",
     overview: data.overview || pick.overview || "",
     genres: unique((data.genres ?? []).map((genre) => genre.name)),
     languages: languageNames(data.spoken_languages),
-    directors: unique(directors).slice(0, 4),
-    actors: unique((data.credits?.cast ?? []).slice(0, 6).map((person) => person.name)),
+    originalLanguageCode: languageCode,
+    originalLanguage: languageCode ? languageName(languageCode) : "",
+    productionCountries: unique((data.production_countries ?? []).map((country) => country?.name)),
+    tmdbRating: average != null && (voteCount == null || voteCount > 0) ? average : null,
+    tmdbVoteCount: voteCount,
+    directors: crewRoles.directors.map((person) => person.name).slice(0, 4),
+    creators: crewRoles.creators.map((person) => person.name),
+    cinematographers: crewRoles.cinematographers.map((person) => person.name),
+    editors: crewRoles.editors.map((person) => person.name),
+    composers: crewRoles.composers.map((person) => person.name),
+    writers,
+    cast,
+    crew: crewRoles,
+    actors: unique(cast.slice(0, 6).map((person) => person.name)),
     runTime: kind === "tv" ? formatRuntime((data.episode_run_time ?? [])[0]) : formatRuntime(data.runtime),
     // TMDB files a limited series under type "Miniseries"; the season count lets
     // the classifier tell it from an ordinary one-season show.
     tvType: kind === "tv" ? String(data.type ?? "") : "",
     seasons: kind === "tv" && Number.isFinite(Number(data.number_of_seasons)) ? Number(data.number_of_seasons) : "",
+    seasonDetails,
+    trailers,
+    watchProviders,
   };
 }
 
 export function movieMeta(pick, rating = null, notes = "") {
-  return {
+  const meta = {
     tmdbId: pick.tmdbId,
     mediaType: pick.mediaType,
     poster: pick.poster ?? "",
@@ -373,6 +574,45 @@ export function movieMeta(pick, rating = null, notes = "") {
     status: CINEMA_STATUS_DEFAULT,
     notes,
   };
+  const extra = [
+    "originalTitle",
+    "originalLanguage",
+    "originalLanguageCode",
+    "productionCountries",
+    "backdrop",
+    "tmdbRating",
+    "tmdbVoteCount",
+    "writers",
+    "cast",
+    "crew",
+    "directors",
+    "creators",
+    "cinematographers",
+    "editors",
+    "composers",
+    "actors",
+    "languages",
+    "runTime",
+    "tvType",
+    "seasons",
+    "seasonDetails",
+    "trailers",
+    "watchProviders",
+  ];
+  for (const key of extra) {
+    const value = pick?.[key];
+    if (value === undefined || value === null || value === "") continue;
+    if (Array.isArray(value)) {
+      if (!value.length) continue;
+    } else if (typeof value === "object") {
+      const hasData = key === "watchProviders"
+        ? value.listed !== false
+        : Object.values(value).some((entry) => (Array.isArray(entry) ? entry.length > 0 : Boolean(entry)));
+      if (!hasData) continue;
+    }
+    meta[key] = value;
+  }
+  return meta;
 }
 
 function olCover(id, size) {

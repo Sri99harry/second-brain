@@ -1,0 +1,389 @@
+// Glue between the existing node store, Luna's supplied Cinema detail
+// component (js/cinema/cinema-detail.js) and Antigravity's viewing-history
+// component (js/cinema/ratings/viewing-history-view.js). Rate Title opens the
+// dedicated rating editor route; viewing logging/progress edits stay in the
+// volatile preview session (see preview-store.js) and are not saved to title
+// records yet. Legacy reviews/notes/metadata are projected read-only; the
+// scene action deep-links into The Art of Cinema; edit/journal stay disabled.
+import { all, backlinksOf, getSettings } from "../store.js";
+import { esc, go } from "../util.js";
+import { categoryHref, categorySlug } from "../cinema-categories.js";
+import { normalizeFormatState, formatsForNode } from "../cinema-library-adapter.js";
+import { mountCinemaDetail } from "../cinema/cinema-detail.js";
+import { mountViewingHistory } from "../cinema/ratings/viewing-history-view.js";
+import { getPreviewArtState, getPreviewJournalEntries, previewOverlay, savePreviewViewing, withPreviewOverlay } from "../cinema/ratings/preview-store.js";
+import { summarizeTitleRating } from "../cinema/ratings/rating-engine.js";
+import { summarizeViewingHistory } from "../cinema/ratings/viewing-engine.js";
+import { ratingEditorConfigFor } from "./cinema-rating-page.js";
+import { buildPeople } from "../cinema/people.js";
+import { mountRelationshipHost, relationshipsSectionHtml } from "./cinema-relationships-page.js";
+
+const FORMAT_SETTING = "cinemaFormats";
+
+function cinemaTitles() {
+  return all().filter((node) => node.type === "movie" || node.type === "series");
+}
+
+// Legacy ratings stay first-class: a stored "8.5/10" label (imported titles) or
+// a numeric meta.rating is displayed as the personal rating, never overwritten.
+// The 75-point engine is the single source for which scale applies.
+function ratingSummaryOf(node) {
+  const summary = summarizeTitleRating(withPreviewOverlay(node));
+  const scale = summary?.scoreScale?.scale;
+  if (scale === "75-point" && typeof summary.score === "number") {
+    return { displayScore: `${summary.displayScore ?? summary.score} / 75`, system: "75-point", verdict: summary.verdict || undefined };
+  }
+  if (summary?.isUnfinished || summary?.scoreScale?.isUnfinished) {
+    return { displayScore: summary.unfinishedNote || "Worst — Unfinished" };
+  }
+  const legacy = summary?.legacy;
+  if (legacy?.hasLegacy) return { displayScore: legacy.displayText };
+  return null;
+}
+
+// Component image URLs only accept absolute http(s) or "./", "/" relative
+// paths; older records and the preview fixture store bare "assets/…" paths.
+function assetUrl(value) {
+  if (typeof value !== "string" || !value) return value;
+  if (/^(https?:|data:|\/|\.\/)/i.test(value)) return value;
+  return `./${value}`;
+}
+
+function uniqueNames(values) {
+  const out = [];
+  for (const raw of values) {
+    const value = typeof raw === "string" ? raw.trim() : String(raw?.name || "").trim();
+    if (value && !out.some((seen) => seen.toLowerCase() === value.toLowerCase())) out.push(value);
+  }
+  return out;
+}
+
+// Art references linked to this title (session overlay) projected into the
+// detail component's read-only scenes/screenshots; Art stays the source of truth.
+export function adaptArtToDetailExtended(node) {
+  const state = getPreviewArtState();
+  const techniques = Array.isArray(state.techniques) ? state.techniques : [];
+  const techniqueName = (id) => techniques.find((t) => String(t.id) === String(id))?.name || (typeof id === "string" ? id : "");
+  const refs = (state.references || []).filter((ref) => String(ref.titleId) === String(node.id));
+  const scenes = [];
+  const screenshots = [];
+  for (const ref of refs) {
+    const names = (ref.techniqueIds || []).map(techniqueName).filter(Boolean).join(", ");
+    const lead = [ref.timestamp ? `[${ref.timestamp}]` : "", names].filter(Boolean).join(" · ");
+    const body = [ref.title, ref.observations || ref.notes].filter(Boolean).join(" — ");
+    scenes.push({
+      title: ref.title || "Scene",
+      text: [lead, body].filter(Boolean).join(" · "),
+      date: ref.createdAt ? String(ref.createdAt).slice(0, 10) : "",
+    });
+    for (const shot of ref.screenshots || []) {
+      const raw = typeof shot === "string" ? shot : shot?.url || shot?.src;
+      if (raw) screenshots.push({ url: assetUrl(raw), caption: ref.title || "Scene screenshot" });
+    }
+  }
+  return { scenes, screenshots };
+}
+
+// Adapt the node's stored fields (including extended TMDB metadata) to the
+// component's interface. Nothing is rewritten on the node; this is a derived
+// view-only object.
+function extendedFor(node) {
+  const meta = node.meta || {};
+  const extended = {};
+  // `seasons` on extended TMDB records is a *count*; the component needs season
+  // objects, which only `seasonDetails` (or an imported array) carries.
+  if (Array.isArray(meta.seasonDetails) && meta.seasonDetails.length) extended.seasons = meta.seasonDetails;
+  else if (Array.isArray(meta.seasons)) extended.seasons = meta.seasons;
+  else extended.seasons = [];
+  // One unified language list (original + spoken), matching the Languages page.
+  const spoken = Array.isArray(meta.languages) ? meta.languages : meta.languages ? [meta.languages] : [];
+  const languages = uniqueNames([...spoken, meta.originalLanguage]);
+  if (languages.length) extended.languages = languages;
+  // Stable TMDB ids for crews when the extended record stored them.
+  if (Array.isArray(meta.crew?.directors) && meta.crew.directors.length) extended.directors = meta.crew.directors;
+  if (Array.isArray(meta.crew?.creators) && meta.crew.creators.length) extended.creators = meta.crew.creators;
+  if (Array.isArray(meta.crew?.composers) && meta.crew.composers.length) extended.composers = meta.crew.composers;
+  if (Array.isArray(meta.crew?.cinematographers) && meta.crew.cinematographers.length) extended.cinematographers = meta.crew.cinematographers;
+  if (Array.isArray(meta.crew?.editors) && meta.crew.editors.length) extended.editors = meta.crew.editors;
+  // Legacy viewing date (watchedOn) is shown read-only as history; no writes.
+  if (!Array.isArray(meta.watchHistory) && meta.watchedOn) {
+    extended.watchHistory = [{ label: "Watched", date: String(meta.watchedOn) }];
+  }
+  // Legacy "Adapted from" / "Based on" notes become related entries so Open can route.
+  if (!Array.isArray(meta.adaptations) && (meta.adaptedFrom || meta.basedOn)) {
+    const list = [
+      ...(Array.isArray(meta.adaptedFrom) ? meta.adaptedFrom : meta.adaptedFrom ? [meta.adaptedFrom] : []),
+      ...(Array.isArray(meta.basedOn) ? meta.basedOn : meta.basedOn ? [meta.basedOn] : []),
+    ];
+    const adaptations = list
+      .map((entry) => (typeof entry === "string" ? { title: entry.trim() } : entry))
+      .filter((entry) => entry && entry.title)
+      .filter((entry, index, all) => all.findIndex((x) => x.title.toLowerCase() === entry.title.toLowerCase()) === index);
+    if (adaptations.length) extended.adaptations = adaptations;
+  }
+  if (typeof meta.poster === "string") extended.poster = assetUrl(meta.poster);
+  if (typeof meta.backdrop === "string") extended.backdrop = assetUrl(meta.backdrop);
+  // Legacy `whereToWatch` names become the component's provider shape (names
+  // only — the legacy field never carried logos or links). A new-style
+  // watchProviders object, when present, wins.
+  if (!meta.watchProviders && Array.isArray(meta.whereToWatch) && meta.whereToWatch.length) {
+    extended.watchProviders = {
+      flatrate: meta.whereToWatch.filter((n) => typeof n === "string" && n.trim()).map((n) => ({ name: n.trim() })),
+    };
+  }
+  // Cast fallback: legacy name-only `actors` when no TMDB cast is stored.
+  const storedCast = Array.isArray(meta.cast) ? meta.cast : [];
+  if (!storedCast.length && Array.isArray(meta.actors) && meta.actors.length) extended.cast = meta.actors;
+
+  // Viewing history: the viewing engine's sessions are the source; legacy
+  // flags/dates only serve as a read-only fallback when no sessions exist.
+  const viewing = summarizeViewingHistory(withPreviewOverlay(node));
+  if (viewing.sessions?.length) {
+    const episodeName = (seasonNumber, episodeNumber) => {
+      const season = (Array.isArray(meta.seasonDetails) ? meta.seasonDetails : []).find((s) => Number(s.seasonNumber) === Number(seasonNumber));
+      return (season?.episodes || []).find((e) => Number(e.episodeNumber) === Number(episodeNumber))?.name || "";
+    };
+    extended.watchHistory = viewing.sessions.map((s) => {
+      let label = s.scope === "movie" ? "Watched" : s.scope === "series" ? "Series" : `Season ${s.seasonNumber}`;
+      if (s.scope === "episode") {
+        const epName = episodeName(s.seasonNumber, s.episodeNumber);
+        label = `S${s.seasonNumber}E${s.episodeNumber}${epName ? ` · ${epName}` : ""}`;
+      }
+      if (s.completed === false) label += " (partial)";
+      return { label, date: s.displayDate || "", runtime: s.displayDuration || "" };
+    });
+  } else if (!Array.isArray(meta.watchHistory)) {
+    const legacy = [];
+    if (meta.watchedOn) legacy.push({ label: "Watched", date: String(meta.watchedOn) });
+    if (meta.rewatch === true || meta.rewatch === "Yes" || meta.rewatch === "true") legacy.push({ label: "Rewatched (legacy flag)" });
+    if (meta.seen === true || meta.done === true) legacy.push({ label: "Seen (legacy flag)" });
+    if (legacy.length) extended.watchHistory = legacy;
+  }
+
+  // Legacy writing is projected read-only; structured journal entries are kept.
+  const legacyJournal = [];
+  if (typeof meta.review === "string" && meta.review.trim()) legacyJournal.push({ text: `Review (read-only): ${meta.review.trim()}` });
+  if (typeof meta.notes === "string" && meta.notes.trim()) legacyJournal.push({ text: `Notes (read-only): ${meta.notes.trim()}` });
+  if (typeof node.content === "string" && node.content.trim()) legacyJournal.push({ text: `Page body (read-only): ${node.content.trim().slice(0, 1500)}` });
+  // Journal entries written in this preview session (volatile overlay; the
+  // Personal Cinema Journal page is the editor and single owner of these).
+  for (const entry of getPreviewJournalEntries()) {
+    if (String(entry.titleId) !== String(node.id)) continue;
+    const parts = [
+      entry.quote ? `“${entry.quote}”` : "",
+      entry.text || "",
+      entry.emotion ? `Emotional impact: ${entry.emotion}` : "",
+      entry.context ? `Context: ${entry.context}` : "",
+      ...Object.entries(entry.prompts || {}).map(([k, v]) => `${k}: ${v}`),
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    if (parts) legacyJournal.push({ text: `${entry.kind} (preview session): ${parts}` });
+  }
+  if (legacyJournal.length) extended.journal = [...(Array.isArray(meta.journal) ? meta.journal : []), ...legacyJournal];
+
+  // TMDB facts, format, tags, industries/regions, awards, franchise, creators' facts.
+  if (typeof meta.tmdbRating === "number" && Number.isFinite(meta.tmdbRating)) {
+    extended.tmdbRating = meta.tmdbRating;
+    extended.tmdbVoteCount = Number.isFinite(Number(meta.tmdbVoteCount)) ? Number(meta.tmdbVoteCount) : null;
+  }
+  const formatState = normalizeFormatState(getSettings()[FORMAT_SETTING]);
+  const formatNames = formatsForNode(node, formatState)
+    .map((id) => formatState.formats.find((f) => f.id === id)?.name || "")
+    .filter(Boolean);
+  if (formatNames.length) extended.format = formatNames;
+  const tags = uniqueNames([
+    ...(Array.isArray(meta.types) ? meta.types : []),
+    meta.seriesType,
+    ...(Array.isArray(meta.subgenres) ? meta.subgenres : []),
+    ...(Array.isArray(meta.moods) ? meta.moods : []),
+    ...(Array.isArray(node.tags) ? node.tags : []),
+  ]);
+  if (tags.length) extended.tags = tags;
+  const industries = uniqueNames([...(Array.isArray(meta.industries) ? meta.industries : []), meta.industry, meta.filmIndustry]);
+  if (industries.length) extended.industries = industries;
+  const regions = uniqueNames([...(Array.isArray(meta.regions) ? meta.regions : []), meta.region]);
+  if (regions.length) extended.regions = regions;
+  if (meta.awards) extended.awards = Array.isArray(meta.awards) ? meta.awards : [meta.awards];
+  if (meta.movieSeries) extended.movieSeries = Array.isArray(meta.movieSeries) ? meta.movieSeries : [meta.movieSeries];
+  if (meta.sourceType) extended.sourceType = meta.sourceType;
+  if (meta.link) extended.link = meta.link;
+  if (Array.isArray(meta.producers) && meta.producers.length) extended.producers = meta.producers;
+  if (meta.notionId) extended.notionId = meta.notionId;
+  if (!meta.overview && meta.description) extended.synopsis = meta.description;
+  const backlinks = (backlinksOf(node) || []).map((other) => ({ id: other.id, title: other.title || "Untitled" }));
+  if (backlinks.length) extended.backlinks = backlinks;
+
+  // Art references linked to this title (session overlay).
+  const art = adaptArtToDetailExtended(node);
+  if (art.scenes.length) extended.scenes = [...(Array.isArray(meta.scenes) ? meta.scenes : []), ...art.scenes];
+  if (art.screenshots.length) extended.screenshots = [...(Array.isArray(meta.screenshots) ? meta.screenshots : []), ...art.screenshots];
+  return extended;
+}
+
+function notice(view, message) {
+  view.querySelector(".cd-notice")?.remove();
+  const el = document.createElement("div");
+  el.className = "error-banner cd-notice";
+  el.setAttribute("role", "status");
+  el.innerHTML = `<span aria-hidden="true">i</span><span>${esc(message)}</span>`;
+  view.prepend(el);
+  setTimeout(() => el.remove(), 5000);
+}
+
+// People identities: a stored TMDB person id maps straight onto the index key;
+// a name-only credit resolves against the same derived index the people world
+// uses, preferring people who worked on this title. Nothing is invented.
+function personHrefFor(value, titleId) {
+  const name = typeof value === "string" ? value.trim() : String(value?.name || "").trim();
+  if (!name) return null;
+  const people = buildPeople(cinemaTitles());
+  const keys = new Set(people.map((p) => p.key));
+  const id = value?.tmdbId ?? value?.id;
+  if (id != null && Number.isFinite(Number(id))) {
+    const key = `tmdb:${Number(id)}`;
+    if (keys.has(key)) return `#/cinema/people/person/${encodeURIComponent(key)}`;
+  }
+  const lower = name.toLowerCase();
+  const inTitle = people.filter((p) => p.works.some((w) => w.title.id === titleId));
+  const match =
+    inTitle.find((p) => p.name.toLowerCase() === lower) ||
+    people.find((p) => p.name.toLowerCase() === lower);
+  return match ? `#/cinema/people/person/${encodeURIComponent(match.key)}` : null;
+}
+
+const VIEWING_SECTION_ID = "stage2-viewing-history";
+
+function rateHref(titleId, { seasonId, episodeId } = {}) {
+  const base = `/cinema/title/${encodeURIComponent(titleId)}/rate`;
+  if (episodeId != null && Number.isFinite(Number(episodeId))) {
+    return `${base}/episode/${seasonId ?? 1}/${Number(episodeId)}`;
+  }
+  if (seasonId != null && Number.isFinite(Number(seasonId))) return `${base}/season/${Number(seasonId)}`;
+  return base;
+}
+
+function viewingConfigFor(node) {
+  const meta = node.meta || {};
+  const overlay = previewOverlay(node.id);
+  const base = ratingEditorConfigFor(node);
+  return {
+    ...base,
+    viewingData: overlay.viewingData ?? meta.viewingHistory ?? null,
+    ratingData: overlay.ratingData ?? meta.cinemaRating ?? null,
+  };
+}
+
+function markStage2(view, host) {
+  view.querySelector(".cinema-readonly")?.remove();
+  const banner = document.createElement("div");
+  banner.className = "cinema-readonly";
+  banner.setAttribute("role", "note");
+  banner.textContent =
+    "Preview session: Rate Title opens the 75-point rating editor, viewing history and episode/season progress are editable below, Add journal entry opens the Personal Cinema Journal for this title, and Scenes & quotes opens The Art of Cinema linked to this title. New ratings, viewings, journal entries and references are kept in memory for this session only; stored ratings, legacy reviews/notes and history are preserved. Edit title is unavailable until a later stage.";
+  view.prepend(banner);
+  host.querySelectorAll('[data-action="edit"]').forEach((button) => {
+    button.disabled = true;
+    button.setAttribute("aria-disabled", "true");
+    button.title = "Available in a later integration stage";
+  });
+}
+
+export function renderCinemaTitlePage(view, titleId) {
+  const node = cinemaTitles().find((n) => n.id === titleId);
+  if (!node) {
+    view.innerHTML = `
+      <header class="cinema-head">
+        <a class="cinema-back" href="#/cinema"><span aria-hidden="true">←</span> Cinema</a>
+        <div class="section-head"><h2>Title not found</h2></div>
+      </header>
+      <div class="section-head"><p>This title is not in the library. It may have been deleted.</p>
+      <p><a href="#/cinema">Back to the Cinema entrance</a></p></div>`;
+    return;
+  }
+  view.innerHTML = "";
+  const host = document.createElement("div");
+  view.append(host);
+  const viewingSection = document.createElement("section");
+  viewingSection.id = VIEWING_SECTION_ID;
+  viewingSection.className = "stage2-viewing";
+  viewingSection.setAttribute("aria-labelledby", "stage2-viewing-heading");
+  viewingSection.innerHTML = `<div class="section-head"><h2 id="stage2-viewing-heading">Viewing history &amp; episodic progress</h2></div>`;
+  const viewingHost = document.createElement("div");
+  viewingSection.append(viewingHost);
+  view.append(viewingSection);
+
+  let viewingMount = null;
+  const remountViewing = () => {
+    viewingHost.innerHTML = "";
+    viewingMount?.destroy?.();
+    viewingMount = mountViewingHistory(viewingHost, {
+      ...viewingConfigFor(node),
+      onSave: (payload) => {
+        savePreviewViewing(node.id, payload.viewingData, payload.ratingData);
+        notice(view, "Viewing kept in this preview session only. Saving viewings to title records arrives in a later stage; history is preserved on reload only if it was already stored.");
+      },
+      onDelete: (payload) => {
+        savePreviewViewing(node.id, payload.viewingData, payload.ratingData);
+      },
+      onBulkUpdate: (payload) => {
+        if (payload?.viewingData) savePreviewViewing(node.id, payload.viewingData);
+      },
+      onRateSession: ({ scope, targetRef }) => {
+        const base = `/cinema/title/${encodeURIComponent(node.id)}/rate`;
+        if (scope === "episode") go(`${base}/episode/${targetRef.seasonNumber}/${targetRef.episodeNumber}`);
+        else if (scope === "season") go(`${base}/season/${targetRef.seasonNumber}`);
+        else go(base);
+      },
+    });
+  };
+  remountViewing();
+
+  mountCinemaDetail(host, {
+    node,
+    extended: extendedFor(node),
+    ratingSummary: ratingSummaryOf(node),
+    onRateTitle: ({ titleId: id, seasonId, episodeId } = {}) => go(rateHref(id || node.id, { seasonId, episodeId })),
+    onAction: ({ action, kind, value, titleId: id, item }) => {
+      if (action === "watch") {
+        viewingSection.scrollIntoView({ behavior: "smooth", block: "start" });
+        viewingSection.querySelector("button, input, select, textarea, a")?.focus?.({ preventScroll: true });
+        return;
+      }
+      if (action === "scene") {
+        return void go(`/cinema/art?title=${encodeURIComponent(id || node.id)}&add=1`);
+      }
+      if (action === "journal") {
+        return void go(`/cinema/journal?title=${encodeURIComponent(id || node.id)}&add=1`);
+      }
+      if (action === "entity") {
+        const label = typeof value === "string" ? value : String(value?.name || "").trim();
+        if (kind === "genre" && label) return void go(categoryHref("genres", null, categorySlug(label)).replace(/^#/, ""));
+        if (kind === "language" && label) return void go(categoryHref("languages", null, categorySlug(label)).replace(/^#/, ""));
+        if (kind === "country" && label) return void go(categoryHref("world-cinema", "countries", categorySlug(label)).replace(/^#/, ""));
+        if (kind === "person") {
+          const href = personHrefFor(value, id);
+          if (href) return void go(href.replace(/^#/, ""));
+          return void notice(
+            view,
+            "No profile exists for this name-only credit yet. Profiles appear in the people worlds once the credit carries a stable identity.",
+          );
+        }
+        return;
+      }
+      if (action === "related") {
+        const target = item?.titleId || item?.appId || item?.id;
+        if (target && cinemaTitles().some((n) => n.id === target)) {
+          return void go(`/cinema/title/${encodeURIComponent(target)}`);
+        }
+        return void notice(view, "That related title is not in the library yet, so it cannot be opened here.");
+      }
+      notice(view, "This action arrives in a later integration stage.");
+    },
+  });
+  const relWrap = document.createElement("div");
+  relWrap.innerHTML = relationshipsSectionHtml();
+  view.append(relWrap.firstElementChild);
+  mountRelationshipHost(view.querySelector("#relationships-host"), node.id);
+  markStage2(view, host);
+}

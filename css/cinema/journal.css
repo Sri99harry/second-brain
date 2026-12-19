@@ -1,0 +1,16 @@
+.cinema-journal{font:16px/1.55 system-ui,sans-serif;background:#171a22;color:#eeeae3;min-height:100vh;padding:clamp(16px,4vw,52px);box-sizing:border-box}
+.cinema-journal *{box-sizing:border-box}
+.cinema-journal h1,.cinema-journal h2{font-family:Georgia,serif;line-height:1.25}
+.cinema-journal h1{font-size:clamp(32px,5vw,56px);margin:8px 0 18px}
+.cinema-journal h2{font-size:24px;text-transform:capitalize;margin:0 0 8px}
+.cinema-journal .cj-filters,.cinema-journal .cj-prompts{display:flex;flex-wrap:wrap;gap:14px;margin:18px 0}
+.cinema-journal label{display:flex;flex-direction:column;gap:4px}
+.cinema-journal input,.cinema-journal select,.cinema-journal textarea,.cinema-journal button{font:inherit;color:inherit;background:#262d38;border:1px solid #ffffff30;border-radius:6px;padding:8px 12px}
+.cinema-journal button{cursor:pointer}
+.cinema-journal :focus-visible{outline:2px solid #e0b97f;outline-offset:2px}
+.cinema-journal .cj-card,.cinema-journal form{background:#202630;border:1px solid #ffffff18;border-radius:10px;padding:18px;margin:14px 0;overflow-wrap:anywhere}
+.cinema-journal .cj-card p{white-space:pre-wrap}
+.cinema-journal form{display:grid;gap:14px;max-width:800px}
+.cinema-journal textarea{min-height:85px;resize:vertical}
+.cinema-journal .cj-prompts>label{flex:1 1 200px}
+.cinema-journal input[type=checkbox]{align-self:flex-start}

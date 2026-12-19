@@ -1,4 +1,6 @@
-import { clearAll, exportData, getSettings, importData, setSettings, stats, storageStatus } from "../store.js";
+import {exportSettingsBackup} from "../backup-export.js";
+import { previewBackup, recheckBackupPreview, hasPendingPreviewRelease, releasePreviewSuspension, safePreviewError } from "../backup-preview.js";
+import { clearAll, getSettings, setSettings, stats, storageStatus } from "../store.js";
 import { wireNotionCard } from "./notion-card.js";
 import { fillCardHtml, wireFillCard } from "./tmdb-fill.js";
 import { bookFillCardHtml, wireBookFillCard } from "./books-fill.js";
@@ -7,6 +9,7 @@ import { syncEmail, syncStatus } from "../sync.js";
 import { auth, signOut } from "../firebase.js";
 
 const SYNC_LABEL = {
+  "update-required": "Sync paused — update required to read newer records",
   idle: "Not syncing",
   connecting: "Connecting…",
   syncing: "Syncing…",
@@ -100,21 +103,18 @@ export function renderSettings(view) {
       <section class="card" aria-labelledby="backup-heading">
         <h2 id="backup-heading">Backup</h2>
         <p>
-          Export every node — titles, bodies, tags, links and type-specific meta — as one JSON file. Import it on
-          another device, or keep it somewhere safe.
+          Export every node — titles, bodies, tags, links and type-specific meta — as one JSON file. Keep it somewhere safe, or inspect a backup before any future recovery.
         </p>
-        <label class="check">
-          <input type="checkbox" id="include-keys" />
-          Include API keys in the file (off by default — a backup file is portable)
-        </label>
+        <p class="hint">Exports are device-scoped. SHA-256 checks file integrity; source authenticity and complete account history are unverified. Credentials are excluded.</p>
         <div class="row">
           <button class="btn btn-primary" type="button" id="export-backup">Export full backup (JSON)</button>
           <label class="btn btn-quiet" style="cursor: pointer">
-            Import backup
+            Preview backup
             <input type="file" id="import-file" accept="application/json,.json" hidden />
           </label>
         </div>
         <p class="hint" id="backup-status">${counts.nodes} nodes ready to export.</p>
+        <div id="backup-preview" aria-live="polite"></div>
       </section>
 
       <section class="card" aria-labelledby="notion-heading" id="notion-card"></section>
@@ -213,7 +213,8 @@ export function renderSettings(view) {
         ? "Could not read the build stamp on the server."
         : live === BUILD
           ? `Up to date — build ${live} on this device and on the server.`
-          : `A newer build (${live}) is on the server. Reload twice to pick it up.`;
+          : `Build ${live} is available. Save your work and use the update prompt.`;
+      if (live && live !== BUILD) window.dispatchEvent(new Event("sb:check-update"));
     } catch (error) {
       status.textContent = `Could not reach the server: ${error.message}.`;
     } finally {
@@ -221,41 +222,94 @@ export function renderSettings(view) {
     }
   });
 
-  view.querySelector("#export-backup").addEventListener("click", () => {
-    const includeKeys = view.querySelector("#include-keys").checked;
-    const payload = exportData({ includeKeys });
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const stamp = new Date().toISOString().slice(0, 10);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `second-brain-backup-${stamp}.json`;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 2000);
-    view.querySelector("#backup-status").textContent = `Exported ${payload.nodes.length} nodes${
-      includeKeys ? " with keys" : " without keys"
-    }.`;
-    toast("Backup downloaded");
+  view.querySelector("#export-backup").addEventListener("click", async event => {
+    const button = event.currentTarget, status = view.querySelector("#backup-status");
+    button.disabled = true;
+    status.textContent = "Preparing verified local snapshot…";
+    try {
+      const {json, manifest} = await exportSettingsBackup();
+      const url = URL.createObjectURL(new Blob([json], {type:"application/json"}));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "second-brain-backup-" + new Date().toISOString().slice(0,10) + ".json";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
+      status.textContent = "Exported " + manifest.counts.nodes + " nodes · device scope · integrity checked · source unverified.";
+      toast("Backup downloaded");
+    } catch {
+      status.textContent = "Export could not be completed safely. Check ownership, storage and synchronization, then retry.";
+    } finally { button.disabled = false; }
   });
 
-  view.querySelector("#import-file").addEventListener("change", async (event) => {
+
+  const releaseButton = document.createElement("button");
+  releaseButton.type = "button";
+  releaseButton.className = "btn btn-quiet";
+  releaseButton.textContent = "Retry releasing preview suspension";
+  releaseButton.hidden = !hasPendingPreviewRelease();
+  view.querySelector("#backup-preview").after(releaseButton);
+  releaseButton.addEventListener("click", async () => {
+    releaseButton.disabled = true;
+    try {
+      if (!await releasePreviewSuspension()) throw Error("Synchronization is still unresolved");
+      releaseButton.hidden = true;
+      view.querySelector("#backup-preview").textContent = "Preview suspension released.";
+    } catch (error) { view.querySelector("#backup-preview").textContent = safePreviewError(error); }
+    finally { releaseButton.disabled = false; }
+  });
+  view.querySelector("#import-file").addEventListener("change", async event => {
     const file = event.target.files?.[0];
     if (!file) return;
+    const panel = view.querySelector("#backup-preview");
+    panel.replaceChildren();
+    panel.textContent = "Checking backup and destination…";
     try {
-      const text = await file.text();
-      const payload = JSON.parse(text);
-      const count = Array.isArray(payload) ? payload.length : payload?.nodes?.length ?? 0;
-      if (!count) throw new Error("That file has no nodes.");
-      if (!window.confirm(`Replace this brain with ${count} nodes from “${file.name}”?`)) return;
-      const total = importData(payload, { mode: "replace" });
-      toast(`Imported ${total} nodes`);
-    } catch (error) {
-      window.alert(`Import failed: ${error.message}`);
-    } finally {
-      event.target.value = "";
-    }
+      if (file.size > 20 * 1024 * 1024) throw Error("Backup exceeds the 20 MB preview limit");
+      const preview = await previewBackup(file);
+      if (!panel.isConnected) return;
+      panel.replaceChildren();
+      const heading = document.createElement("h3");
+      heading.textContent = "Recovery preview";
+      panel.append(heading);
+      const summary = document.createElement("p");
+      summary.textContent = "Potential additions: " + preview.publicationCandidates.length
+        + " · Unchanged: " + preview.unchanged.length + " · Conflicts: " + preview.conflicts.length
+        + " · Restricted: " + (preview.unsupportedRecords.length + preview.deletionRestrictions.length);
+      panel.append(summary);
+      const details = document.createElement("ul");
+      for (const [label, rows] of [["Potential addition",preview.publicationCandidates],
+          ["Unchanged",preview.unchanged],["Conflict",preview.conflicts],
+          ["Restricted",preview.unsupportedRecords],["Deletion restriction",preview.deletionRestrictions]]) {
+        for (const row of rows) {
+          const item = document.createElement("li");
+          item.textContent = label + ": " + (row.id || "unknown") + " — " + (row.reason || "");
+          details.append(item);
+        }
+      }
+      panel.append(details);
+      const status = document.createElement("p");
+      status.textContent = preview.globalBlockers.length
+        ? "Blocked: " + preview.globalBlockers.join(", ")
+        : "Preview only. Restore publication is disabled.";
+      panel.append(status);
+      const recheck = document.createElement("button");
+      recheck.type = "button"; recheck.className = "btn btn-quiet";
+      recheck.textContent = "Recheck preview";
+      recheck.addEventListener("click", async () => {
+        recheck.disabled = true;
+        try {
+          const result = await recheckBackupPreview(preview);
+          status.textContent = result.stale || !result.approved
+            ? "Preview is blocked or stale: " + result.reasons.join(", ")
+            : "Preview remains current. Restore publication is disabled.";
+        } catch (error) { status.textContent = "Recheck blocked: " + safePreviewError(error); releaseButton.hidden = !hasPendingPreviewRelease(); }
+        finally { recheck.disabled = false; }
+      });
+      panel.append(recheck);
+    } catch (error) { panel.textContent = "Preview unavailable: " + safePreviewError(error); releaseButton.hidden = !hasPendingPreviewRelease(); }
+    finally { event.target.value = ""; }
   });
 
   // The card keeps its plan and its last result in module state, so a repaint
@@ -264,7 +318,7 @@ export function renderSettings(view) {
 
   view.querySelector("#wipe-all").addEventListener("click", () => {
     if (!window.confirm(`Delete all ${counts.nodes} nodes from this device and from Firestore?`)) return;
-    clearAll();
+    if (clearAll() === false) return toast("Update required. Protected records were kept.");
     renderSettings(view);
     toast("All nodes deleted");
   });

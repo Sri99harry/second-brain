@@ -229,26 +229,27 @@ function attach() {
     try {
       const result = await applyImport(plan, {
         // Silent: one persist and one repaint at the end, not a thousand.
-        save: (payload) => save(payload, { silent: true }),
+        save: (payload) => {
+          if (!save(payload, { silent: true })) throw new Error("Could not stage a page for import");
+        },
         onProgress: (done, total) => {
           state.progress = { done, total };
           paintProgress();
         },
       });
-      const persisted = flush();
+      if (!flush()) throw new Error("Could not save the import. Check browser storage and retry");
       state.result = result;
       state.applied = true;
       state.status = `Import complete: ${result.created} added, ${result.updated} updated${
         result.cleanedLines ? `, ${result.cleanedLines} metadata lines cleaned` : ""
-      }${result.retyped ? `, ${result.retyped} retyped` : ""}${
-        persisted ? "" : " — this browser refused to save it: export a backup, then try again"
-      }`;
+      }${result.retyped ? `, ${result.retyped} retyped` : ""}`;
       state.error = "";
       toast(`Imported ${result.total} nodes from Notion`);
     } catch (error) {
       state.status = "";
-      state.error = `Import stopped: ${error.message}. What was written so far is kept.`;
-      if (typeof flush === "function") flush();
+      state.applied = false;
+      state.result = null;
+      state.error = `Import stopped: ${error.message}`;
     } finally {
       state.running = false;
       state.progress = null;

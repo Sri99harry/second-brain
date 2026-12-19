@@ -1,0 +1,15 @@
+.character-world{background:#171923;color:#eeeaf1;min-height:100vh;padding:clamp(16px,4vw,56px);font:16px/1.55 system-ui,sans-serif;box-sizing:border-box}
+.character-world *{box-sizing:border-box}
+.character-world h1,.character-world h2{font-family:Georgia,serif;line-height:1.25}
+.character-world h1{font-size:clamp(32px,5vw,56px);margin:8px 0 18px}
+.character-world h2{font-size:25px;margin:12px 0}
+.character-world article,.character-world form{background:#242633;border:1px solid #ffffff20;border-radius:9px;padding:16px;margin:12px 0}
+.character-world form{display:grid;gap:14px;max-width:850px}
+.character-world label{display:flex;flex-direction:column;gap:5px}
+.character-world .cw-check{flex-direction:row;align-items:center;gap:8px}
+.character-world .cw-filters{display:flex;flex-wrap:wrap;gap:12px;margin:16px 0}
+.character-world input,.character-world select,.character-world textarea,.character-world button{font:inherit;color:inherit;background:#303342;border:1px solid #ffffff30;border-radius:6px;padding:8px 12px}
+.character-world textarea{min-height:80px;resize:vertical}
+.character-world button{cursor:pointer}
+.character-world section p{white-space:pre-wrap;overflow-wrap:anywhere}
+.character-world :focus-visible{outline:2px solid #c4a1e8;outline-offset:3px}

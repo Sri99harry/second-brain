@@ -1,4 +1,4 @@
-import { all, findByTitle, get, save } from "../store.js";
+import { all, findByTitle, get, isPendingDelete, restorationIntent, save, storageStatus } from "../store.js";
 import {
   CINEMA_META_FIELDS,
   CINEMA_STATUS,
@@ -11,7 +11,7 @@ import {
 } from "../catalog.js";
 import { esc, fmtDay, toast } from "../util.js";
 import { MediaError, hasTmdbKey, searchTmdbAny, tmdbDetailFull } from "../media.js";
-import { patchFor, pickMatch } from "../tmdb-bulk.js";
+import { applyManualTmdbPick, pickMatch, tmdbCoordinator } from "../tmdb-bulk.js";
 
 // Films and series carry the Notion "Pictures" properties. The reader and the
 // editor share one list of fields (CINEMA_META_FIELDS) and the same Status
@@ -196,14 +196,42 @@ function wireTmdbMatch(view, node) {
     else delete noteEl.dataset.kind;
   };
 
+  // Manual and bulk refreshes share one request coordinator: a newer request
+  // for this title supersedes the earlier one, and the commit is refused if the
+  // record was deleted, changed identity, or storage refused the write.
   const applyPick = async (pick, { replace }) => {
     note(`Fetching ${pick.title}…`);
-    const details = await tmdbDetailFull(pick);
-    const latest = get(node.id);
-    if (!latest) return;
-    save(patchFor(latest, details, { replace }));
+    const result = await applyManualTmdbPick({
+      titleId: node.id,
+      pick,
+      replace,
+      getNode: (id) => get(id) ?? null,
+      isDeleted: isPendingDelete,
+      isCinemaType,
+      detail: (match, signal) => tmdbDetailFull(match, signal),
+      commit: save,
+      isStorageOk: () => storageStatus() === "ok",
+      restorationIntent: (id) => restorationIntent(id),
+      coordinator: tmdbCoordinator,
+    });
+    if (!result.applied) {
+      const messages = {
+        superseded: "A newer TMDB request replaced this one; nothing was overwritten.",
+        deleted: "This record was deleted while TMDB was responding; nothing was restored.",
+        restored: "This record was deleted and restored while TMDB was responding; the obsolete response was discarded.",
+        "identity-changed": "The title changed while TMDB was responding; nothing was overwritten.",
+        "tmdb-changed": "A manual TMDB match took over while this request was running; nothing was overwritten.",
+        "save-refused": "Could not save TMDB details — storage refused the write. Nothing was overwritten.",
+        "not-cinema": "Only film and series records can be matched to TMDB.",
+        "no-details": "TMDB returned no details for this pick.",
+      };
+      const message = messages[result.reason] || "TMDB details were not applied.";
+      note(message, "error");
+      if (result.reason === "superseded" || result.reason === "save-refused") toast(message);
+      return;
+    }
     // The node re-renders from the save; the reader shows the filled details.
-    toast(`TMDB: ${details.title}`);
+    toast(`TMDB: ${result.details.title}`);
   };
 
   const run = async (fn) => {
@@ -235,7 +263,8 @@ function wireTmdbMatch(view, node) {
           return;
         }
         // An existing match is a correction, so its TMDB fields are replaced.
-        await applyPick(match, { replace: Boolean(node.meta?.tmdbId) });
+        // Read the live record: it may have changed while the search ran.
+        await applyPick(match, { replace: Boolean(get(node.id)?.meta?.tmdbId) });
       } finally {
         autoButton.disabled = false;
       }

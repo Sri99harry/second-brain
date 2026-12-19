@@ -1,0 +1,22 @@
+.cinema-art{font:16px/1.55 system-ui,sans-serif;background:#15191f;color:#e9e9ed;min-height:100vh;padding:clamp(16px,4vw,56px);box-sizing:border-box}
+.cinema-art *{box-sizing:border-box}
+.cinema-art header,.cinema-art form,.cinema-art details{margin-bottom:20px}
+.cinema-art h1,.cinema-art h2{font-family:Georgia,serif;line-height:1.25;margin:8px 0}
+.cinema-art h1{font-size:clamp(32px,5vw,56px)}
+.cinema-art h2{font-size:24px}
+.cinema-art p{margin:7px 0;overflow-wrap:anywhere}
+.cinema-art button,.cinema-art input,.cinema-art select,.cinema-art textarea{font:inherit;color:inherit;background:#252d36;border:1px solid #ffffff30;border-radius:6px;padding:8px 12px}
+.cinema-art button,.cinema-art summary{cursor:pointer}
+.cinema-art button:hover{border-color:#61b8b8}
+.cinema-art :focus-visible{outline:2px solid #61b8b8;outline-offset:2px}
+.cinema-art label{display:flex;flex-direction:column;gap:4px}
+.cinema-art .art-filters,.cinema-art .art-checks,.cinema-art .art-actions{display:flex;flex-wrap:wrap;gap:12px}
+.cinema-art .art-filters{margin:20px 0}
+.cinema-art .art-results{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(310px,100%),1fr));gap:16px}
+.cinema-art .art-card{background:#20262e;border:1px solid #ffffff19;border-radius:9px;overflow:hidden}
+.cinema-art .art-card>div{padding:16px}
+.cinema-art .art-image{width:100%;aspect-ratio:16/9;object-fit:cover}
+.cinema-art .art-tags{color:#8ed0cd;font-size:14px}
+.cinema-art form[data-form=reference]{max-width:760px;display:grid;gap:14px}
+.cinema-art .art-checks label{flex-direction:row;align-items:center}
+.cinema-art textarea{min-height:85px;resize:vertical}

@@ -1,8 +1,18 @@
 import { all } from "../store.js";
 import { TYPE_MARK } from "../parser.js";
 import { CINEMA_SORTS, CINEMA_STATUS_DEFAULT, cinemaGroupFor } from "../catalog.js";
+import { renderCinemaTitlePage } from "./cinema-title-page.js";
+import { renderCinemaPeoplePage } from "./cinema-people-page.js";
+import { renderCinemaRatingPage } from "./cinema-rating-page.js";
+import { renderCinemaBestOfPage } from "./cinema-best-of-page.js";
+import { renderCinemaArtPage } from "./cinema-art-page.js";
+import { renderCinemaAnalyticsPage } from "./cinema-analytics-page.js";
+import { renderCinemaJournalPage } from "./cinema-journal-page.js";
+import { renderCinemaUpcomingPage } from "./cinema-upcoming-page.js";
+import { renderCinemaRecordPage } from "./cinema-relationships-page.js";
+import { renderCinemaAchievementsPage } from "./cinema-achievements-page.js";
+import { mountPersonalCharacters } from "./cinema-characters-page.js";
 import {
-  CINEMA_WORLDS,
   collectionGroups,
   contentTypeOf,
   countLabel,
@@ -18,9 +28,107 @@ import {
   subTitles,
 } from "../cinema-lib.js";
 import { emptyState } from "../rows.js";
-import { projectorPalette, buildProjectorCloud, createProjectorRenderer } from "../projector-renderer.js";
-import { mountPortal } from "../portal-stage.js";
-import { projectorSound } from "../audio.js";
+import { clearEntranceState, mountCinemaEntrance } from "../cinema-entrance.js";
+import { renderFormatLibrary, renderFormatsPage, renderScopedLibrary } from "./cinema-library.js";
+import {
+  CATEGORY_PALETTES,
+  categoryHref,
+  categorySections,
+  findCategoryCard,
+  libraryDescriptor,
+} from "../cinema-categories.js";
+
+// The three directory categories that open filtered title libraries. Segments:
+// /genres/<slug> or /languages|world-cinema/<scope>/<slug>.
+const CATEGORY_KINDS = {
+  genres: "genres",
+  languages: "languages",
+  "world-cinema": "world-cinema",
+  "characters-world": "characters-world",
+  adaptations: "adaptations",
+};
+const CATEGORY_TITLES = {
+  genres: "Genres",
+  languages: "Languages",
+  "world-cinema": "World Cinema",
+  "characters-world": "Characters' World",
+  adaptations: "Adaptations",
+};
+
+function renderCategoryPage(view, route) {
+  const kind = CATEGORY_KINDS[route.segments[1]];
+  const palette = CATEGORY_PALETTES[kind];
+  const sections = categorySections(all(), kind);
+  view.innerHTML = `<div class="cinema-category-page" data-category="${esc(kind)}" style="--cat-accent:${esc(
+    palette.color,
+  )}">
+    <header class="cinema-head">
+      <a class="cinema-back" href="#/cinema"><span aria-hidden="true">←</span> Cinema</a>
+      <div class="section-head"><h2>${esc(CATEGORY_TITLES[kind])}</h2><span class="count" title="${esc(
+        palette.name,
+      )} palette">${esc(palette.name)}</span></div>
+    </header>
+    ${sections
+      .map(
+        (section) => `<section class="cat-section" data-category-section="${esc(section.key)}">
+          <div class="section-head"><h3>${esc(section.label)}</h3><span class="count">${section.cards.length}</span></div>
+          <p class="cat-note">${esc(section.note)}</p>
+          ${
+            section.cards.length
+              ? `<ul class="cat-grid">${section.cards
+                  .map(
+                    (card) =>
+                      `<li><a class="cat-card${card.missing ? " is-missing" : ""}" href="${esc(
+                        categoryHref(kind, section.key, card.slug),
+                      )}" data-category-card="${esc(section.key)}:${esc(card.slug)}">
+                        <span class="cat-card-name">${esc(card.name)}</span>
+                        <span class="cat-card-count">${esc(titleCount(card.count))}</span>
+                      </a></li>`,
+                  )
+                  .join("")}</ul>`
+              : `<p class="cat-empty">No stored titles carry this metadata yet — nothing is inferred.</p>`
+          }
+        </section>`,
+      )
+      .join("")}
+    ${
+      kind === "characters-world"
+        ? `<section class="cat-section" id="personal-characters" data-category-section="personal">
+            <div class="section-head"><h3>Personal characters</h3><span class="count">Preview session</span></div>
+            <p class="cat-note">Profiles you create explicitly from existing cast portrayals; favorites, notes, arcs and links stay in memory for this session only.</p>
+            <div id="personal-characters-host"></div>
+          </section>`
+        : ""
+    }
+  </div>`;
+  if (kind === "characters-world") {
+    const host = view.querySelector("#personal-characters-host");
+    if (host) {
+      const world = mountPersonalCharacters(host);
+      const profileId = route.query?.get?.("profile");
+      if (profileId) world.openProfile?.(profileId);
+    }
+  }
+}
+
+function renderCategoryLibrary(view, route) {
+  const kind = CATEGORY_KINDS[route.segments[1]];
+  const segments = route.segments;
+  const scoped = kind === "world-cinema" || kind === "adaptations";
+  const scope = scoped ? segments[2] : null;
+  const slug = scoped ? segments[3] : segments[segments.length - 1];
+  const found = findCategoryCard(all(), kind, scope, slug);
+  if (!found) {
+    renderCategoryPage(view, route);
+    return;
+  }
+  renderScopedLibrary(view, {
+    format: libraryDescriptor(kind, scope, found.card),
+    backHref: `#/cinema/${kind}`,
+    backLabel: CATEGORY_TITLES[kind],
+    palette: CATEGORY_PALETTES[kind],
+  });
+}
 import { esc, go, hueOf, posterPair, watchPosters } from "../util.js";
 
 watchPosters();
@@ -81,7 +189,7 @@ function card(node) {
   const rating = ratingOf(node);
   const sub = [meta.year, genres[0]].filter(Boolean).join(" · ");
   const credit = directors.length ? `Dir. ${directors[0]}` : "";
-  return `<a class="shelf-card cinema-card" href="#/node/${esc(node.id)}" data-media-open="${esc(node.id)}">
+  return `<a class="shelf-card cinema-card" href="#/cinema/title/${encodeURIComponent(node.id)}">
       ${artOf(node, "shelf-art")}
       <span class="shelf-body">
         <span class="shelf-title">${esc(node.title)}</span>
@@ -104,7 +212,7 @@ function row(node) {
   const sub = [line(directors, "Dir. "), line(languages), adapted ? `Adapted from ${adapted}` : ""]
     .filter(Boolean)
     .join(" · ");
-  return `<a class="cinema-row" href="#/node/${esc(node.id)}" data-media-open="${esc(node.id)}">
+  return `<a class="cinema-row" href="#/cinema/title/${encodeURIComponent(node.id)}">
       ${artOf(node, "row-art")}
       <span class="row-main">
         <span class="row-title">${esc(node.title)}</span>
@@ -143,6 +251,9 @@ function searchField(state, placeholder, label) {
 
 function addButton() {
   return `<button class="btn btn-quiet" type="button" data-open-media data-open-media-group="screen">+ Add</button>`;
+}
+function upcomingLink() {
+  return `<a class="btn btn-quiet" href="#/cinema/upcoming">Upcoming</a>`;
 }
 
 function hubCardHtml(section, entry) {
@@ -250,7 +361,7 @@ function railHtml(rail) {
         ${rail.items
           .map(
             (node) => `<li class="media-rail-item">
-          <a class="media-rail-card" href="#/node/${esc(node.id)}" data-media-open="${esc(node.id)}">
+          <a class="media-rail-card" href="#/cinema/title/${encodeURIComponent(node.id)}">
             ${artOf(node, "rail-poster")}
             <span class="rail-title">${esc(node.title)}</span>
             <span class="rail-sub">${esc(
@@ -275,7 +386,7 @@ function renderHub(view, route) {
         <h2>Cinema</h2>
         <span class="count" id="cinema-count">${titleCount(nodes.length)}</span>
       </div>
-      <div class="cinema-head-actions">${addButton()}</div>
+      <div class="cinema-head-actions">${upcomingLink()}${addButton()}</div>
     </header>
     ${hubFilterHtml(nodes)}
     ${hubRails(nodes).map(railHtml).join("")}
@@ -415,90 +526,36 @@ function renderSubPage(view, route) {
   draw();
 }
 
-// ── the projector portal (State A: the dark machine, waiting) ─────────────
-// `#/cinema` is no longer a card hub: a canvas projector in an obsidian void
-// and eight orbital worlds around it. Clicking the projector ignites it
-// (State B): the beam blooms, the reels spin up and the worlds bloom outward
-// along filament lines. Escape or a second click folds everything back.
+// ── the Cinema entrance: the approved v3-2 projector scene ────────────────
+// `#/cinema` mounts the entrance from js/cinema-entrance.js inside the view:
+// the projector, twelve category photographs, layout and beam controls. The
+// cards open the existing directory routes; categories without a view yet open
+// a dialog that links to an existing one. No title data is stored here.
 
-// The live portal controller (js/portal-stage.js), or null in State A off page.
+// The live entrance controller, or null when another route is showing.
 let portal = null;
 
 export function cinemaIsLive() {
   return Boolean(portal);
 }
 
-export function leaveCinema() {
-  portal?.stop();
+export function leaveCinema(options = {}) {
+  portal?.stop(options);
   portal = null;
 }
 
-// One world's counts, measured from the shelf — never typed in.
-function portalCount(world, nodes) {
-  const live = (kind) => hubCards(nodes, kind).filter((card) => card.count > 0).length;
-  if (world.key === "all") return `${nodes.length.toLocaleString("en-US")} ${nodes.length === 1 ? "title" : "titles"}`;
-  if (world.key === "actors") return `${live("actor").toLocaleString("en-US")} actors`;
-  if (world.key === "directors") return `${live("director").toLocaleString("en-US")} directors`;
-  if (world.key === "collections") return `${collectionGroups(nodes).length} collections`;
-  if (world.key === "language") return `${live("language")} languages`;
-  if (world.key === "genre") return `${live("genre")} genres`;
-  if (world.key === "type") return `${live("type")} types`;
-  return `${live("status")} shelves`;
+export function resetCinemaEntrance() {
+  clearEntranceState();
+  lastLibrary = null;
 }
-
-function portalCardHtml(world, nodes) {
-  const side = world.side ?? "left";
-  const n = String(world.n ?? 1).padStart(2, "0");
-  return `<a class="portal-node" href="${esc(`#/cinema/${world.path}`)}" data-world="${esc(world.key)}" data-side="${esc(side)}" data-n="${n}" style="--i:${(world.n ?? 1) - 1};--row:${world.row ?? 0}">
-      <span class="portal-node-badge" aria-hidden="true">${world.icon}</span>
-      <span class="portal-node-body">
-        <span class="portal-node-name"><span class="portal-node-n">${n} /</span> ${esc(world.label)}</span>
-        <span class="portal-node-blurb">${esc(world.blurb)}</span>
-        <span class="portal-node-count">${esc(portalCount(world, nodes))}</span>
-      </span>
-    </a>`;
-}
-
-
 
 function renderPortal(view) {
-  const nodes = all().filter((node) => node.type === "movie" || node.type === "series");
-  // One machine, one markup copy: the stage holds the only canvas, `.portal-hero`
-  // is the transparent drag/click target over it, and the ring holds the only
-  // eight cards. On desktop the ring's cards are placed into the stage grid by
-  // `data-side`/`--row`, so the machine sits between them; on mobile they stack
-  // beneath it.
-  view.innerHTML = `
-    <div class="portal-stage">
-      <canvas class="projector-canvas" aria-hidden="true"></canvas>
-      <div class="portal-center">
-        <div class="portal-hero" role="button" tabindex="0" aria-pressed="false" aria-label="A 35mm film projector with ${esc(titleCount(nodes.length))} on its reels. Activate to enter the Cinema World. Drag to turn the machine.">
-          <span class="portal-grip" aria-hidden="true">Drag to turn</span>
-        </div>
-        <p class="portal-hint" id="portal-hint">
-          <span id="portal-hint-text">Click the projector to enter the Cinema World <span class="portal-bullet" aria-hidden="true">•</span> ${esc(titleCount(nodes.length))}</span>
-          <span class="portal-caret" aria-hidden="true"></span>
-        </p>
-      </div>
-      <svg class="portal-filaments" aria-hidden="true" focusable="false"></svg>
-      <nav class="portal-ring" id="portal-ring" aria-label="Cinema worlds" aria-hidden="true" hidden>
-        ${CINEMA_WORLDS.map((world) => portalCardHtml(world, nodes)).join("")}
-      </nav>
-    </div>`;
-
-  const canvasEl = view.querySelector(".projector-canvas");
-  const idleHint = `Click the projector to enter the Cinema World <span class="portal-bullet" aria-hidden="true">•</span> ${esc(titleCount(nodes.length))}`;
-  const litHint = `Second click returns to State A <span class="portal-bullet" aria-hidden="true">•</span> Press Escape to return`;
-  portal = mountPortal(view, {
-    renderer: createProjectorRenderer(canvasEl, {
-      palette: projectorPalette(),
-      cloud: buildProjectorCloud(),
-    }),
-    idleHint,
-    litHint,
-    sound: projectorSound,
-  });
+  portal = mountCinemaEntrance(view);
 }
+
+// Actors'/Directors'/Writers' World render over the supplied people component;
+// everything else keeps its existing directory page.
+const PEOPLE_HEADS = new Set(["people", "actors", "directors", "writers"]);
 
 // ── directory pages: one world's index of cards ───────────────────────────
 const DIRECTORY_KINDS = {
@@ -590,20 +647,136 @@ function renderAllTitles(view, route) {
   input.addEventListener("input", () => {
     state.q = input.value.trim();
     history.replaceState(null, "", state.q ? `#/cinema/all?q=${encodeURIComponent(state.q)}` : "#/cinema/all");
+    lastLibrary = location.hash;
     draw();
   });
   draw();
 }
 
+// Keep the library context through rating edits, related titles and browser
+// history. A direct title link always has a safe destination in All Titles.
+let lastLibrary = null;
 export function renderCinema(view, route) {
+  const [, section, id, action] = route.segments ?? [];
+  if (!section) lastLibrary = null;
+  if (section === "title" && id && !action) {
+    const previous = history.state?.cinemaLibrary;
+    const target = previous?.startsWith?.("#/cinema/") ? previous : lastLibrary || "#/cinema/all";
+    if (previous !== target) history.replaceState({ ...history.state, cinemaLibrary: target }, "");
+    lastLibrary = target;
+    renderCinemaRoute(view, route);
+    const nav = document.createElement("nav");
+    nav.className = "cinema-head";
+    nav.setAttribute("aria-label", "Title navigation");
+    const back = document.createElement("a");
+    back.className = "cinema-back";
+    back.href = target;
+    back.textContent = target === "#/cinema/all" ? "← All titles" : "← Back to library";
+    const cinema = document.createElement("a");
+    cinema.className = "cinema-back";
+    cinema.href = "#/cinema";
+    cinema.textContent = "Cinema";
+    nav.append(back, cinema);
+    view.prepend(nav);
+    return;
+  }
+  if (section && !["title", "journal", "art", "record"].includes(section)) {
+    lastLibrary = location.hash;
+  }
+  renderCinemaRoute(view, route);
+  if (section === "journal" || section === "art") {
+    const title = route.query?.get("title");
+    if (title || section === "journal") {
+      const back = document.createElement("a");
+      back.className = "cinema-back";
+      back.href = title ? "#/cinema/title/" + encodeURIComponent(title) : "#/cinema";
+      back.textContent = title ? "← Back to title" : "← Cinema";
+      view.prepend(back);
+    }
+  }
+}
+
+function renderCinemaRoute(view, route) {
   const segments = route.segments ?? [];
   if (segments.length <= 1) {
     renderPortal(view);
     return;
   }
   const head = segments[1];
+  if (head === "formats") {
+    if (portal) leaveCinema({ keepState: true });
+    if (segments[2]) renderFormatLibrary(view, route);
+    else renderFormatsPage(view);
+    return;
+  }
+  if (CATEGORY_KINDS[head]) {
+    if (portal) leaveCinema({ keepState: true });
+    if (segments.length > 2) renderCategoryLibrary(view, route);
+    else renderCategoryPage(view, route);
+    return;
+  }
+  if (portal) leaveCinema({ keepState: true });
   if (head === "all") {
     renderAllTitles(view, route);
+    return;
+  }
+  // Luna's title detail page (read-only over the node store).
+  if (head === "title" && segments[2]) {
+    if (segments[3] === "rate") {
+      const options = {};
+      if (segments[4] === "season" && segments[5] != null) {
+        options.scope = "season";
+        options.seasonNumber = Number(segments[5]);
+      } else if (segments[4] === "episode" && segments[5] != null && segments[6] != null) {
+        options.scope = "episode";
+        options.seasonNumber = Number(segments[5]);
+        options.episodeNumber = Number(segments[6]);
+      }
+      renderCinemaRatingPage(view, segments[2], options);
+      return;
+    }
+    renderCinemaTitlePage(view, segments[2]);
+    return;
+  }
+  // Antigravity's Best of Cinema category view.
+  if (head === "best-of-cinema" && segments.length === 2) {
+    renderCinemaBestOfPage(view);
+    return;
+  }
+  // The Art of Cinema reference library.
+  if (head === "art" && segments.length === 2) {
+    renderCinemaArtPage(view, route.query);
+    return;
+  }
+  // Cinema Analytics dashboard.
+  if (head === "analytics" && segments.length === 2) {
+    renderCinemaAnalyticsPage(view);
+    return;
+  }
+  // Personal Cinema Journal.
+  if (head === "journal" && segments.length === 2) {
+    renderCinemaJournalPage(view, route.query);
+    return;
+  }
+  // Upcoming Releases tracker (mounted inside Cinema, no new entrance category).
+  if (head === "upcoming" && segments.length === 2) {
+    renderCinemaUpcomingPage(view);
+    return;
+  }
+  // Cross-module record anchor for relationship navigation (Literature, Music,
+  // Notes, Projects). Existing node pages keep their own routes and backlinks.
+  if (head === "record" && segments.length === 3) {
+    renderCinemaRecordPage(view, decodeURIComponent(segments[2]));
+    return;
+  }
+  // Artist contributions and personal artist info (Stage 7).
+  if (head === "achievements" && segments.length === 2) {
+    renderCinemaAchievementsPage(view, route);
+    return;
+  }
+  // Actors'/Directors'/Writers' World over the supplied people component.
+  if (PEOPLE_HEADS.has(head)) {
+    renderCinemaPeoplePage(view, route);
     return;
   }
   if (DIRECTORY_KINDS[head] && segments.length === 2) {
