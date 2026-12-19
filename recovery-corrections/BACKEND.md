@@ -1,0 +1,42 @@
+# Recovery backend contracts · Batch 1
+
+Local ES modules only. No callable registration, SDK initialization, keys, persistence or app imports of the backend. See [the existing handoff](INTEGRATION.md) for the independent client gates.
+
+## Callable boundary
+
+Only a trusted Firebase callable host may supply verified `request.auth.uid`. The local parser checks context shape, not tokens. Reject anonymous requests without a verified owner, unknown fields and caller-supplied authority. The host chooses the endpoint, issuer, key, clock and atomic reader.
+
+| Interface | Exact request data | Local behavior |
+| --- | --- | --- |
+| registerExport | empty object | Parse only. Future server capture |
+| requestGrant | sourceDigest, candidateIds, storageGeneration | Parse only. Requested subset and local generation require independent validation |
+| source | operationId, backupInput | Derive verified-source from settled account v2 evidence |
+| receipt | operationId, attemptId, backupInput | Derive a terminal claim from closed evidence |
+| create, cancel | operationId, attemptId, id, contentDigest | Parse only. No target payload or outcome accepted |
+
+`backupInput` is serialized JSON for comparison. Only the authenticated UID and operation and optional attempt IDs reach `readAtomic`. The adapter must load the grant by owner and operation, then resolve its export by digest within the same consistent server view. It must independently verify current policy and retirement evidence. Missing or inconsistent evidence fails closed. Synthetic flags cannot establish these facts.
+
+## Proposed protected Firestore records
+
+Under `recoveryOwners/{uid}`, deny every client read and write, including descendants. The reviewed M01 fallback already denies unmatched paths. Verify actual rules separately before migration. Exact logical fields are enforced in [backend-contracts.mjs](backend-contracts.mjs).
+
+| Path relative to owner | Authority and lifecycle |
+| --- | --- |
+| Owner document | Mutable current writer generation, policy version, retirement evidence ID and SHA-256 pin over the complete grant. Clear pin to revoke |
+| exports/{sourceDigest} | Create once. Complete atomic server snapshot with original IDs, export metadata, nodes, marker history and high-water |
+| operations/{operationId} | Create once per owner. Bind exact candidate IDs, source, additions-only policy, storage and writer generations, retirement ID and server UTC millisecond validity interval [issuedAt, expiresAt) |
+| operations/{operationId}/attempts/{attemptId} | Create once. Bind grant digest, owner, operation, source, storage generation, record ID, content digest and before/after images to one closed outcome |
+
+Never reuse operation or attempt paths. Future commits must atomically check current authority and persist the attempt alongside the target decision. A cancellation must fence that same attempt. Retries must return the stored result. Created means absent to exact node, skipped means unchanged node or marker, cancelled means fenced non-commit with explicit absence. No absence-only retry. Expired or revoked grants block this interface pending reviewed re-entry.
+
+Store each logical document as one unindexed canonical JSON string, capped locally at 900 KiB UTF-8 including both attempt images where applicable. [Firestore limits](https://firebase.google.com/docs/firestore/quotas) include 1 MiB per document, 1 MiB minus 89 bytes per field value, 1,500 bytes per ID and 6 KiB per document name. Check encoded document, index and aggregate transaction limits before any future writes. Reject oversized exports and outcomes before dispatch. Never truncate, split a transaction or rename IDs to fit. Larger exports need separate design review.
+
+## Signing and IAM
+
+The injected signer receives canonical UTF-8 v1 claim bytes. Return raw P-256 ECDSA/SHA-256 bytes, verified against the pinned public key before returning `{claim,signature}`. Use lowercase hex for source authorization or journal proof. The future KMS adapter must hash once and convert DER to 64-byte r || s. Keep issuer and key version pins outside requests and files. Preserve old verification keys for replay. The existing signed format does not attest generations directly. The immutable operation binding and live grant check remain mandatory.
+
+Use a dedicated read-only evidence identity with [Firestore IAM](https://firebase.google.com/docs/firestore/security/iam) for required document gets and transaction reads. Limit [KMS signer](https://cloud.google.com/kms/docs/reference/permissions-and-roles) to the selected key. Separate key administration, policy administration and future mutation identities. No broad Editor role or exported private keys. Admin SDK access bypasses rules. Enforce owner paths and create-only preconditions in trusted code. IAM alone cannot guarantee per-document immutability.
+
+## Migration boundary
+
+Keep ordinary V3 sync, M01 rules, record IDs, queues, revisions and atomic marker transitions unchanged. A future approved cutover requires authoritative history, equivalent backend M01 validation, generation checks at commit, and enforced denial of every direct legacy mutation route including offline replay. Require independent retirement evidence before grants. Keep ordinary intentional restoration separate. No history reconstruction, cutover, import or publication in this batch.

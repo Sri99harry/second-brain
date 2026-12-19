@@ -960,3 +960,9 @@ The candidate provides no production transport or server restoration. Client-wri
 - Reproduced both failures at pendingDeletes before owner authorization. After adding the existing synthetic Web Locks, owner grant and live policy fixture, both reached the intentionally paused importData entry point.
 - The pending case now uses V3 local undo. The acknowledged case boots a synthetic persisted restoration intent bound to the exact acknowledged deletion operation and revision. A fresh authorized worker checks each detached disk copy without sharing the active writer. Both cases still verify delayed removals, exact writes, marker supersession and the later legitimate deletion. They do not exercise import.
 - Ran only the two V02 delayed-removal cases in fixture-tests/stage1-corrections.test.mjs. Both passed. No implementation defect found. No runtime, policy, security or activation changes.
+
+### Recovery backend contracts · Batch 1 from f02ac91
+
+- Added isolated callable request schemas, protected owner/export/grant/attempt contracts, grant pin and lifetime checks, and a pinned signing interface over existing v1 source and receipt adapters. Mutation intents parse only. See recovery-corrections/BACKEND.md for Firestore limits, IAM and migration boundaries.
+- Focused Node verification passed 34/34 across backend-contracts, recovery-source and recovery-integration. Synthetic evidence and ephemeral keys only. Durable enforcement and authenticated Firebase transport remain unimplemented.
+- No sync, M01 rules, record ID or activation changes. No cloud access to project resources, provisioning, billing changes, push or deployment. Batch 2 remains pending approval.
