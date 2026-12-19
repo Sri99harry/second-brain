@@ -1,6 +1,6 @@
 // M01 compatibility policy. Server rules independently protect stored data.
 export const CLIENT_VERSION = 82;
-export const CLIENT_BUILD_ID = "m03-v82";
+export const CLIENT_BUILD_ID = "m03-cinema-v82";
 export const PROTOCOL_VERSION = 2;
 export const SUPPORTED_NODE_SCHEMA_VERSION = 1;
 export const RETIRED_MAX_CLIENT_VERSION = 77;

@@ -66,10 +66,11 @@ async function fixture(t, records=[], owner="local") {
 
 test("M01 version floors, explicit retirement and malformed policy",()=>{
   const check = policy=>evaluateClientCompatibility(currentBuild,policy);
-  for (const policy of [{minClientVersion:"v79"},{minProtocolVersion:3},{blockedVersions:["v78"]},
-    {blockedBuilds:["m03-v78"]},{minClientVersion:"?"}]) assert.equal(check(policy).uploadAllowed,false);
+  const next = currentBuild.clientVersion + 1;
+  for (const policy of [{minClientVersion:"v"+next},{minProtocolVersion:3},{blockedVersions:["v"+currentBuild.clientVersion]},
+    {blockedBuilds:[currentBuild.buildId]},{minClientVersion:"?"}]) assert.equal(check(policy).uploadAllowed,false);
   assert.equal(check({minClientVersion:78,minProtocolVersion:2}).compatible,true);
-  assert.equal(check({recommendedVersion:79}).status,"update-recommended");
+  assert.equal(check({recommendedVersion:next}).status,"update-recommended");
   assert.equal(evaluateClientCompatibility({clientVersion:74,protocolVersion:2}).compatible,false);
 });
 
@@ -78,9 +79,10 @@ test("M01 policy requires fresh authorization and revokes an active session",()=
   const events=[];
   const close=watchCompatibility({listen:(f,e)=>{send=f;fail=e;return ()=>events.push("unsubscribe");},
     start:()=>events.push("start"), pause:()=>events.push("pause"), report:()=>{}});
-  const push=(p,cache=false)=>send({exists:()=>!!p,data:()=>p,metadata:{fromCache:cache}});
+  const push=(p,cache=false,pending=false)=>send({exists:()=>!!p,data:()=>p,metadata:{fromCache:cache,hasPendingWrites:pending}});
   push({},true); assert.deepEqual(events,[]);
-  push(null); push({}); push({minClientVersion:80}); push({},true);
+  push({},false,true); assert.deepEqual(events,[]);
+  push(null); push({}); push({minClientVersion:currentBuild.clientVersion+1}); push({},true);
   assert.deepEqual(events,["start","pause"]);
   push({}); fail(); close(); push({});
   assert.deepEqual(events,["start","pause","start","pause","unsubscribe"]);
@@ -184,7 +186,7 @@ test("M01 update defers staged and memory-only drafts, allows verified work",asy
 
 const scope="https://app.invalid/brain/";
 const workerCode=read("sw.js");
-const cache="second-brain-v78-m03",sdk="second-brain-firebase-13.4.0",legacy="second-brain-v74";
+const cache="second-brain-v82-m03-cinema",sdk="second-brain-firebase-13.4.0",legacy="second-brain-v74";
 function worker() {
   const handlers={}, calls=[];
   const entries=new Map();

@@ -1,0 +1,298 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {installTestLocks, testLocks} from "../storage-lock-fixture.mjs";
+import {seedNodes} from "./synthetic.mjs";
+import {createEmptyRatingData} from "../../js/cinema/ratings/rating-engine.js";
+import {canonicalJSON, deletionOperationDecision, nextDeletionMarker} from "../../js/sync-core.js";
+import {createSettlement, fingerprint} from "../../js/sync-settlement.js";
+import * as store from "../../js/store.js";
+import {recordIssue} from "../../js/version-check.js";
+import {TYPES} from "../../js/parser.js";
+
+const disk = new Map(), uid = "synthetic:A/1", movie = "demo-0", series = "demo-8";
+const details = id => store.openCinemaDetails(id);
+const notebook = () => store.openCinemaNotebook();
+const library = () => store.openCinemaLibrarySettings();
+const state = () => store.captureCinemaSyncState(uid);
+const op = type => state().operations.find(x => x.record?.type === "cinema_" + type);
+const detailKey = id => "sb:v1:cinema-local:" + [uid,id,store.get(id).createdAt].map(encodeURIComponent).join(":");
+const pair = ({id, ownerUid, record, marker}) => ({
+  id, ownerUid, record, marker, fromCache:false, hasPendingWrites:false,
+});
+let drop;
+globalThis.window = new EventTarget();
+globalThis.fetch = () => { throw Error("Network disabled"); };
+globalThis.localStorage = {
+  get length() {return disk.size;}, key:i => [...disk.keys()][i] ?? null,
+  getItem:k => disk.get(k) ?? null, removeItem:k => disk.delete(k),
+  setItem(k,v) { if (k !== drop) disk.set(k,String(v)); },
+};
+async function close() {
+  store.closeStore();
+  await store.waitForWriterRelease();
+}
+async function boot() {
+  assert.ok((await store.authorizeLocalOwner({uid})).ok);
+  if (!disk.has("sb:v1:nodes")) disk.set("sb:v1:nodes",JSON.stringify(seedNodes()));
+  store.boot();
+}
+test.beforeEach(async () => {
+  installTestLocks();
+  drop = null;
+  disk.clear();
+  await boot();
+});
+test.afterEach(close);
+
+test("legacy movies and series remain byte-stable, inspection has no migration or cache side effects", () => {
+  const original = disk.get("sb:v1:nodes");
+  const personal = {version:1, ratingData:null, viewingData:{version:1,sessions:[{id:"one",note:"keep"}]},
+    metadata:{version:1, manual:{year:1980}, base:{year:1979}, provider:{year:2026}, regions:{IN:"cache"}}};
+  disk.set(detailKey(movie), JSON.stringify(personal));
+  disk.set(detailKey(series), JSON.stringify(personal));
+  disk.set("sb:v1:cinema-notebook:unrelated", "other owner");
+  const before = [...disk];
+  const captured = state();
+  assert.equal(captured.legacy.length,4);
+  assert.equal(new Set(captured.legacy.map(r => r.id)).size,4);
+  assert.deepEqual(captured.operations,[]);
+  assert.deepEqual([...disk],before);
+  details(movie).save({wantToRewatch:true});
+  assert.deepEqual(details(movie).metadata,personal.metadata);
+  assert.equal(state().operations.length,1);
+  assert.equal(state().legacy.length,4);
+  assert.equal(disk.get("sb:v1:nodes"),original);
+  assert.deepEqual(store.pendingSyncIds(),[]);
+  assert.deepEqual(store.pendingDrafts(),[]);
+});
+
+test("independent row revisions survive reload, edits and deletion of a linked viewing",async () => {
+  const title = details(series);
+  const ratingData = {...createEmptyRatingData(),seasons:{2:{status:"Completed",viewings:[{id:"a",viewingId:"b"}]}},
+    episodes:[{id:"a",episodeNumber:1,seasonNumber:2,note:"personal"}]};
+  title.save({ratingData, viewingData:{version:1,sessions:[{id:"b",note:"before"}]},
+    relationships:[{id:"b",sourceId:series,type:"adapted-from",targetId:"book"}]});
+  const first = state(), viewing = op("viewing"), rating = op("season_rating");
+  assert.equal(first.operations.length,5);
+  assert.equal(new Set(first.operations.map(x=>x.id)).size,5);
+  assert.equal(viewing.record.fr["meta.value"],viewing.rev);
+  assert.ok(viewing.record.fm["meta.value"]);
+  assert.equal(recordIssue(viewing.record,TYPES,{firestore:true}),"unknown-type");
+  await close(); await boot();
+  assert.deepEqual(state(),first);
+  const editor = details(series);
+  editor.save({viewingData:{version:1,sessions:[{id:"b",note:"after"}]}});
+  const changed = op("viewing");
+  assert.equal(changed.id,viewing.id);
+  assert.notEqual(changed.opId,viewing.opId);
+  assert.ok(changed.rev>viewing.rev);
+  assert.equal(changed.record.fr["meta.sourceId"],viewing.rev);
+  assert.equal(changed.record.fr["meta.value"],changed.rev);
+  assert.equal(changed.record.meta.opId,changed.opId);
+  editor.save({viewingData:{version:1,sessions:[]}});
+  assert.deepEqual(op("season_rating"),rating);
+  assert.deepEqual(details(series).ratingData,ratingData);
+  assert.equal(state().operations.find(x=>x.id===viewing.id).kind,"delete");
+  assert.equal(store.captureBackupLocalState(uid).revisionHighWater,state().revisionHighWater);
+});
+
+test("provider refresh is inert, corrections retain their base, no keys or calculated summaries are captured", () => {
+  store.setSettings({tmdbKey:"synthetic-config"});
+  const editor=details(movie);
+  const metadata={version:1,tmdbId:57,mediaType:"movie",manual:{year:2024},base:{year:2021,poster:"cache"},
+    provider:{overview:"cache"},regions:{IN:"cache"},schedule:{next:"cache"},checkedAt:"cache"};
+  editor.save({metadata});
+  const first=state();
+  assert.deepEqual(op("override").record.meta.value,{value:2024,base:2021});
+  assert.equal(first.operations.length,2);
+  editor.save({metadata:{...metadata,provider:{overview:"fresh"},checkedAt:"later"}});
+  assert.deepEqual(state(),first);
+  const raw=JSON.parse(disk.get(detailKey(movie)));
+  disk.set(detailKey(movie),JSON.stringify({...raw,analytics:"computed",achievements:"computed"}));
+  assert.doesNotMatch(JSON.stringify(state()),/synthetic-config|computed|cache|fresh|later/);
+  details(movie).save({metadata:{...metadata,manual:{}}});
+  assert.equal(state().operations.filter(x=>x.kind==="delete").length,1);
+  assert.deepEqual(op("match").record.meta.value,{tmdbId:57,mediaType:"movie"});
+});
+
+test("notebook preserves references, contributor identities, assessments, follows and alert dismissals", async () => {
+  const book=notebook();
+  book.saveTechnique({id:"same",name:"Light"});
+  book.saveReference({id:"same",titleId:movie,techniqueIds:["same"],screenshots:["local"]});
+  book.saveEntry({id:"same",titleId:movie,referenceId:"same",text:"shot"});
+  book.savePerson("123/abc",{favorite:true,notes:"private"});
+  book.saveCharacter({id:"same",portrayals:[{titleId:movie,key:"role",missing:true}]});
+  book.saveAssessment({key:"same",titleId:movie,personKey:"123/abc",value:"excellent"});
+  book.followSeries(series,true);
+  book.saveUpcoming({region:"IN",enabledSince:null,deliveredKeys:["dismissed"]});
+  const before=state();
+  assert.equal(before.operations.length,8);
+  assert.equal(new Set(before.operations.map(x=>x.id)).size,8);
+  assert.equal(op("journal").record.meta.value.titleCreatedAt,store.get(movie).createdAt);
+  assert.equal(op("character").record.meta.value.portrayals[0].missing,undefined);
+  assert.throws(()=>book.deleteReference("same"),/Unlink/);
+  await close(); await boot();
+  assert.deepEqual(state(),before);
+  assert.equal(notebook().people["123/abc"].notes,"private");
+});
+
+test("library CAS, untouched legacy preferences, deleted presets and settings isolation", async () => {
+  await close();
+  disk.set("sb:v1:settings",JSON.stringify({theme:"dark",geminiKey:"config-only",
+    cinemaLibrary:{prefs:{movies:{q:"old"}},saved:[{id:"p",name:"prior"}]}}));
+  await boot();
+  const editor=library(), stale=library();
+  editor.setItem(null,JSON.stringify({prefs:{movies:{q:"new"}},saved:[]}));
+  const captured=state();
+  assert.equal(captured.operations.length,2);
+  assert.equal(captured.operations.find(x=>x.kind==="delete").marker.state,"deleted");
+  assert.doesNotMatch(JSON.stringify(captured),/config-only/);
+  assert.throws(()=>stale.setItem(null,JSON.stringify({prefs:{},saved:[]})));
+  assert.throws(()=>store.setSettings({cinemaLibrary:{}}));
+  store.getSettings().cinemaLibrary.prefs.movies.q="mutated";
+  store.setSettings({theme:"light"});
+  await close(); await boot();
+  assert.deepEqual(state(),captured);
+  disk.set("sb:v1:settings",JSON.stringify({cinemaLibrary:{ownerUid:"foreign"}}));
+  assert.throws(library);
+  assert.throws(()=>store.setSettings({theme:"dark"}));
+  assert.throws(state);
+});
+
+test("exact operation and marker history fence delete replay, late responses and divergent records",async () => {
+  const book=notebook();
+  book.followSeries(series,true);
+  const live=op("upcoming"), tx=store.inspectCinemaTransaction(uid,live.id);
+  const remote=pair(live);
+  tx.operation.record.meta.value.titleId="changed";
+  assert.equal(tx.assess(remote),"matches");
+  assert.equal(tx.assess({...remote,record:{...remote.record,meta:{...remote.record.meta,opId:"other"}}}),"conflict");
+  assert.equal(tx.assess({...remote,record:{...remote.record,meta:{...remote.record.meta,value:{}}}}),"conflict");
+  assert.equal(tx.assess({...remote,ownerUid:"B"}),"unproven");
+  assert.equal(tx.assess({...remote,fromCache:true}),"unproven");
+  assert.equal(tx.assess({...remote,hasPendingWrites:true}),"unproven");
+  book.followSeries(series,false);
+  const [deleted]=state().operations;
+  assert.equal(tx.assess(remote),"stale");
+  const del=store.inspectCinemaTransaction(uid,deleted.id);
+  assert.equal(del.assess(pair(deleted)),"matches");
+  assert.equal(del.assess({...pair(deleted),marker:null}),"unproven");
+  assert.equal(del.assess({...pair(deleted),marker:nextDeletionMarker(deleted.id,null,deleted.at,"foreign")}),"conflict");
+  book.followSeries(series,true);
+  const restored=op("upcoming");
+  assert.equal(del.assess(pair(deleted)),"stale");
+  assert.equal(deletionOperationDecision(restored.marker,deleted).outcome,"applied-superseded");
+  book.followSeries(series,false);
+  const [again]=state().operations;
+  assert.notEqual(again.opId,deleted.opId);
+  assert.equal(again.marker.revisions.length,3);
+  await close(); await boot();
+  assert.deepEqual(state().operations,[again]);
+});
+
+test("dropped payload or revision writes cannot create phantom operations",async () => {
+  const a=details(movie);
+  a.save({wantToRewatch:true});
+  const first=state();
+  for (drop of [detailKey(movie),"sb:v1:rev-seq"]) {
+    assert.throws(()=>a.save({wantToRewatch:false}));
+    assert.deepEqual(state(),first);
+  }
+  drop=null;
+  await close(); await boot();
+  assert.deepEqual(state(),first);
+  details(movie).save({wantToRewatch:false});
+  assert.equal(state().operations[0].kind,"delete");
+});
+
+test("reused title IDs cannot reattach old data or erase operations",async () => {
+  details(movie).save({wantToRewatch:true});
+  notebook().saveCharacter({id:"original",portrayals:[{key:"role",titleId:movie}]});
+  const prior=op("rewatch");
+  await close();
+  const nodes=JSON.parse(disk.get("sb:v1:nodes"));
+  nodes.find(n=>n.id===movie).createdAt="2030-01-01T00:00:00.000Z";
+  disk.set("sb:v1:nodes",JSON.stringify(nodes));
+  await boot();
+  assert.equal(details(movie).wantToRewatch,false);
+  details(movie).save({wantToRewatch:true});
+  assert.equal(state().operations.length,3);
+  assert.deepEqual(state().operations.find(x=>x.id===prior.id),prior);
+  assert.throws(()=>store.inspectCinemaTransaction(uid,prior.id),/unavailable/);
+  const book=notebook();
+  assert.equal(book.characters[0].portrayals[0].missing,true);
+  assert.throws(()=>book.saveCharacter(book.characters[0]),/different title/);
+});
+
+test("personal rows without stable IDs cannot silently replace existing data", () => {
+  details(movie).save({viewingData:{version:1,sessions:[{id:"existing"}]}});
+  const saved=disk.get(detailKey(movie));
+  assert.throws(()=>details(movie).save({viewingData:{version:1,sessions:[{note:"missing ID"}]}}));
+  assert.equal(disk.get(detailKey(movie)),saved);
+});
+
+test("stale library writes cannot publish foreign preferences or overwrite unrelated settings", () => {
+  const editor=library();
+  const queries={prefs:{movies:{q:"save"}},saved:[]};
+  assert.throws(()=>editor.setItem(null,JSON.stringify({...queries,ownerUid:"foreign"})));
+  disk.set("sb:v1:settings",JSON.stringify({theme:"other"}));
+  assert.throws(()=>editor.setItem(null,JSON.stringify(queries)));
+  assert.deepEqual(JSON.parse(disk.get("sb:v1:settings")),{theme:"other"});
+});
+
+test("duplicate IDs, unversioned edits, wrong scopes and future schemas fail closed", () => {
+  assert.throws(()=>details(movie).save({viewingData:{version:1,sessions:[{id:"1"},{id:"1"}]}}));
+  details(movie).save({wantToRewatch:true});
+  const k=detailKey(movie), saved=disk.get(k);
+  for(const change of [d=>d.cinemaSync.version++,d=>d.cinemaSync.scope.uid="B",
+    d=>d.wantToRewatch=false,d=>d.cinemaSync.pending[0].rev++]) {
+    const value=JSON.parse(saved);
+    change(value);
+    const modified=JSON.stringify(value);
+    disk.set(k,modified);
+    assert.throws(state);
+    assert.throws(()=>details(movie).save({wantToRewatch:true}));
+    assert.equal(disk.get(k),modified);
+  }
+});
+
+test("ownership, generation, same-account reauthentication and incomplete recovery coverage",async () => {
+  const recovery=store.captureRecoveryDurableSnapshot(uid);
+  details(movie).save({wantToRewatch:true});
+  assert.equal(recovery.matches(),false);
+  assert.throws(()=>store.captureRecoveryDurableSnapshot(uid),/Cinema recovery/);
+  assert.throws(()=>store.captureCinemaSyncState("B"));
+  const live=op("rewatch"), inspect=store.inspectCinemaTransaction(uid,live.id);
+  await close(); await boot();
+  assert.equal(inspect.assess(pair(live)),"stale");
+  const editor=library();
+  disk.set("sb:v1:storage-generation-v1","1");
+  assert.throws(state);
+  assert.throws(()=>editor.setItem(null,JSON.stringify({prefs:{},saved:[]})));
+});
+
+test("synthetic V3 settlement retains ambiguous evidence, never acknowledges local Cinema from an observation",async () => {
+  const editor=details(movie);
+  editor.save({wantToRewatch:true});
+  const live=op("rewatch");
+  editor.save({wantToRewatch:false});
+  const [deleted]=state().operations;
+  const {id,opId,kind,marker}=deleted;
+  const evidence=new Map(), locks=testLocks();
+  const settlement=()=>createSettlement({locks,owns:store.hasLocalOwner,uuid:()=>crypto.randomUUID(),
+    storage:{get length(){return evidence.size;},key:i=>[...evidence.keys()][i],getItem:k=>evidence.get(k)??null},
+    write:(k,v)=>evidence.set(k,v),remove:k=>evidence.delete(k),fingerprint:v=>fingerprint(v,canonicalJSON)});
+  const api=settlement();
+  await assert.rejects(api.dispatch(uid,{id,opId,kind},async arm=>{
+    await arm(live.record,null,null,marker);
+    throw Error("synthetic interruption");
+  }));
+  const restart=settlement();
+  assert.ok(restart.suspended(uid));
+  assert.equal((await restart.reconcile(uid,async()=>[null,null])).settled,false);
+  assert.ok(restart.hasEvidence(uid));
+  assert.equal((await restart.reconcile(uid,async()=>[null,marker])).settled,true);
+  assert.ok(restart.suspended(uid));
+  assert.deepEqual(state().operations,[deleted]);
+  assert.equal([...disk.keys()].some(k=>k.includes("sync-flight")),false);
+});

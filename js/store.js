@@ -1,4 +1,5 @@
 import { acquireWriter, generation, writerReleased } from "./storage-coordination.js";
+import { assessCinemaPair, checkCinemaScope, inspectCinemaRecords, stageCinemaRecords } from "./cinema/sync-records.js";
 import { extractLinks, extractTags, resolveLinks, TYPES } from "./parser.js";
 import { recordIssue } from "./version-check.js";
 import { linkedWithIn, progressIn } from "./para.js";
@@ -79,7 +80,12 @@ let syncAcks = new Map();
 // a persisted device counter and merges adopt the higher revision.
 const REV_SEQ_KEY = "sb:v1:rev-seq";
 let revSeq = null;
-function nextRev(existing) {
+function nextRev(existing, checked = false) {
+  if (checked) {
+    const persisted = Number(localStorage.getItem(REV_SEQ_KEY) ?? 0);
+    if (!Number.isSafeInteger(persisted) || persisted < 0) throw Error("Invalid revision counter");
+    adoptRev(persisted);
+  }
   if (revSeq === null) {
     try {
       revSeq = Number(localStorage.getItem(REV_SEQ_KEY) ?? 0) || 0;
@@ -90,7 +96,12 @@ function nextRev(existing) {
   // A restored or imported node may be ahead of this device's counter.
   adoptRev(existing?.rev);
   for (const revision of Object.values(existing?.fr ?? {})) adoptRev(revision);
+  if (checked && (!Number.isSafeInteger(revSeq + 1) || revSeq < 0)) throw Error("Invalid revision counter");
   revSeq += 1;
+  if (checked) {
+    writeChecked(REV_SEQ_KEY, String(revSeq));
+    return revSeq;
+  }
   try {
     writeStorage(REV_SEQ_KEY, String(revSeq));
   } catch {
@@ -1846,40 +1857,54 @@ export function stats() {
   return { nodes: nodes.length, tags: tags.size, links, byType };
 }
 
+// Revision gaps are safe on refusal. A record and its pending operation
+// must never commit separately. Never emit these through the node subscriber.
+function prepareCinemaWrite(scope, before, after) {
+  const sync = stageCinemaRecords(scope, before, after, high => nextRev({rev:high}, true), recordVersion);
+  if (sync) after.cinemaSync = sync;
+  return after;
+}
+
+const cinemaDetailsPrefix = uid => "sb:v1:cinema-local:" + encodeURIComponent(uid) + ":";
+const cinemaNotebookKey = uid => "sb:v1:cinema-notebook:" + encodeURIComponent(uid);
+
+function validateCinemaNotebook(value) {
+  const validList = rows => Array.isArray(rows) && rows.every(r => typeof r?.id === "string" && r.id)
+    && new Set(rows.map(r => r.id)).size === rows.length;
+  if (value?.version !== 1 || !validList(value.entries) || !validList(value.references) ||
+      !validList(value.upcoming) || !validList(value.people) || !validList(value.assessments) || !validList(value.characters) ||
+      value.assessments.some(a=>a.id!==a.key || !a.titleId || a.episodeNumber!=null) ||
+      value.characters.some(c=>!Array.isArray(c.portrayals) || !c.portrayals.length ||
+        c.portrayals.some(p=>!p?.titleId || !p.key)) ||
+      !validList(value.techniques) || value.entries.some(e => !e.titleId) ||
+      value.references.some(r => !Array.isArray(r.techniqueIds) || !Array.isArray(r.screenshots)) ||
+      value.techniques.some(t => typeof t.name !== "string")) {
+    throw Error("Unrecognized Cinema notebook. Saved records were preserved.");
+  }
+  const refs = new Map(value.references.map(r => [r.id,r]));
+  for (const entry of value.entries) {
+    if (!entry.referenceId) continue;
+    const ref = refs.get(entry.referenceId);
+    if (!ref || ref.titleId !== entry.titleId || ref.titleCreatedAt !== entry.titleCreatedAt) {
+      throw Error("Keep the reference on the same title as its journal entries. Unlink it in Journal first.");
+    }
+  }
+}
+
 // One checked write keeps journal links and their Art targets consistent.
 // Retain records for removed titles without attaching them to reused IDs.
 export function openCinemaNotebook() {
   requireOpen();
   const uid = ownerGrant.uid;
   const current = captureLocalOwner(uid);
-  const key = "sb:v1:cinema-notebook:" + encodeURIComponent(uid);
+  const key = cinemaNotebookKey(uid);
   let raw = localStorage.getItem(key);
   let data = raw === null ? {version:1, entries:[], references:[], techniques:[]} : JSON.parse(raw);
   data = {upcoming:[], people:[], assessments:[], characters:[], ...data};
+  const scope = {uid, store:"notebook"};
+  checkCinemaScope(scope, data);
   const titles = new Map(all().filter(n => ["movie","series"].includes(n.type)).map(n => [n.id,n]));
-  function validate(value) {
-    const validList = rows => Array.isArray(rows) && rows.every(r => typeof r?.id === "string" && r.id)
-      && new Set(rows.map(r => r.id)).size === rows.length;
-    if (value?.version !== 1 || !validList(value.entries) || !validList(value.references) ||
-        !validList(value.upcoming) || !validList(value.people) || !validList(value.assessments) || !validList(value.characters) ||
-        value.assessments.some(a=>a.id!==a.key || !a.titleId || a.episodeNumber!=null) ||
-        value.characters.some(c=>!Array.isArray(c.portrayals) || !c.portrayals.length ||
-          c.portrayals.some(p=>!p?.titleId || !p.key)) ||
-        !validList(value.techniques) || value.entries.some(e => !e.titleId) ||
-        value.references.some(r => !Array.isArray(r.techniqueIds) || !Array.isArray(r.screenshots)) ||
-        value.techniques.some(t => typeof t.name !== "string")) {
-      throw Error("Unrecognized Cinema notebook. Saved records were preserved.");
-    }
-    const refs = new Map(value.references.map(r => [r.id,r]));
-    for (const entry of value.entries) {
-      if (!entry.referenceId) continue;
-      const ref = refs.get(entry.referenceId);
-      if (!ref || ref.titleId !== entry.titleId || ref.titleCreatedAt !== entry.titleCreatedAt) {
-        throw Error("Keep the reference on the same title as its journal entries. Unlink it in Journal first.");
-      }
-    }
-  }
-  validate(data);
+  validateCinemaNotebook(data);
   const visible = row => !row.titleId || (titles.has(row.titleId) &&
     titles.get(row.titleId).createdAt === row.titleCreatedAt);
   function snapshot() {
@@ -1905,6 +1930,10 @@ export function openCinemaNotebook() {
     }
     if (list==="characters" && item) {
       const keys = new Set(item.portrayals.map(p=>p.key));
+      if (item.portrayals.some(p => (p.titleCreatedAt && !visible(p)) ||
+          old?.portrayals.some(prior => prior.key === p.key && !visible(prior)))) {
+        throw Error("Portrayal belongs to a different title. Reopen this profile.");
+      }
       if (rows.some(c=>c.id!==id && c.portrayals.some(p=>visible(p) && keys.has(p.key)))) {
         throw Error("A selected portrayal already has a profile. Edit that profile to add more portrayals.");
       }
@@ -1912,10 +1941,11 @@ export function openCinemaNotebook() {
     }
     const next = {...data, [list]:rows.filter(r => r.id !== id)};
     if (item) next[list].push({...item, titleCreatedAt:titles.get(item.titleId)?.createdAt});
-    validate(next);
-    const encoded = JSON.stringify(next);
-    const detached = JSON.parse(encoded);
-    validate(detached);
+    validateCinemaNotebook(next);
+    const detached = JSON.parse(JSON.stringify(next));
+    validateCinemaNotebook(detached);
+    const encoded = JSON.stringify(prepareCinemaWrite(scope, data, detached));
+    if (!current() || localStorage.getItem(key) !== raw) throw Error("Cinema notebook changed.");
     writeChecked(key, encoded);
     raw = encoded;
     data = detached;
@@ -1944,40 +1974,43 @@ export function openCinemaNotebook() {
   };
 }
 
-// Device-only Cinema data must never enter node upserts, settings or sync.
+function validateCinemaDetails(value, id) {
+  const rating = value?.ratingData;
+  const history = value?.viewingData;
+  const metadata = value?.metadata;
+  if (metadata !== undefined && (metadata?.version !== 1 ||
+      [metadata.manual, metadata.provider, metadata.base].some(v => !v || typeof v !== "object" || Array.isArray(v)))) {
+    throw Error("Unrecognized Cinema metadata. Saved records were preserved.");
+  }
+  if (value?.relationships !== undefined && (!Array.isArray(value.relationships) || value.relationships.some((edge) =>
+    !edge || typeof edge !== "object" || typeof edge.id !== "string" || !edge.type || edge.sourceId !== id || edge.targetId == null))) {
+    throw Error("Unrecognized local Cinema relationships. Saved records were preserved.");
+  }
+  if (value?.wantToRewatch !== undefined && typeof value.wantToRewatch !== "boolean") {
+    throw Error("Unrecognized local Cinema data. Saved records were preserved.");
+  }
+  if (value?.version !== 1 ||
+      (rating !== null && (rating?.version !== 1 || !Array.isArray(rating.viewings) ||
+        !Array.isArray(rating.episodes) || !rating.seasons || typeof rating.seasons !== "object" ||
+        Array.isArray(rating.seasons))) ||
+      (history !== null && (history?.version !== 1 || !Array.isArray(history.sessions)))) {
+    throw Error("Unrecognized local Cinema data. Saved records were preserved.");
+  }
+}
+
+// Device-only Cinema data must never enter node upserts or settings.
 // Pin the account grant and title incarnation for the lifetime of an editor.
 export function openCinemaDetails(id) {
   const node = get(id);
   if (!node || !["movie", "series"].includes(node.type)) throw Error("Cinema title unavailable");
   const uid = ownerGrant.uid;
   const current = captureLocalOwner(uid);
-  const key = "sb:v1:cinema-local:" + [uid, id, node.createdAt].map(encodeURIComponent).join(":");
+  const key = cinemaDetailsPrefix(uid) + [id, node.createdAt].map(encodeURIComponent).join(":");
   let raw = localStorage.getItem(key);
   const data = raw === null ? {version:1, ratingData:null, viewingData:null, wantToRewatch:false, relationships:[]} : JSON.parse(raw);
-  function validate(value) {
-    const rating = value?.ratingData;
-    const history = value?.viewingData;
-    const metadata = value?.metadata;
-    if (metadata !== undefined && (metadata?.version !== 1 ||
-        [metadata.manual, metadata.provider, metadata.base].some(v => !v || typeof v !== "object" || Array.isArray(v)))) {
-      throw Error("Unrecognized Cinema metadata. Saved records were preserved.");
-    }
-    if (value?.relationships !== undefined && (!Array.isArray(value.relationships) || value.relationships.some((edge) =>
-      !edge || typeof edge !== "object" || typeof edge.id !== "string" || !edge.type || edge.sourceId !== id || edge.targetId == null))) {
-      throw Error("Unrecognized local Cinema relationships. Saved records were preserved.");
-    }
-    if (value?.wantToRewatch !== undefined && typeof value.wantToRewatch !== "boolean") {
-      throw Error("Unrecognized local Cinema data. Saved records were preserved.");
-    }
-    if (value?.version !== 1 ||
-        (rating !== null && (rating?.version !== 1 || !Array.isArray(rating.viewings) ||
-          !Array.isArray(rating.episodes) || !rating.seasons || typeof rating.seasons !== "object" ||
-          Array.isArray(rating.seasons))) ||
-        (history !== null && (history?.version !== 1 || !Array.isArray(history.sessions)))) {
-      throw Error("Unrecognized local Cinema data. Saved records were preserved.");
-    }
-  }
-  validate(data);
+  const scope = {uid, store:"details", titleId:id, titleCreatedAt:node.createdAt};
+  checkCinemaScope(scope, data);
+  validateCinemaDetails(data, id);
   return {
     ratingData: data.ratingData,
     viewingData: data.viewingData,
@@ -1990,18 +2023,108 @@ export function openCinemaDetails(id) {
           localStorage.getItem(key) !== raw) {
         throw Error("Title or account changed. Reopen this title before saving.");
       }
-      const next = raw === null ? {version:1, ratingData:null, viewingData:null} : JSON.parse(raw);
+      const before = raw === null ? {version:1, ratingData:null, viewingData:null} : JSON.parse(raw);
+      const next = {...before};
       if (ratingData !== undefined) next.ratingData = ratingData;
       if (viewingData !== undefined) next.viewingData = viewingData;
       if (wantToRewatch !== undefined) next.wantToRewatch = wantToRewatch;
       if (relationships !== undefined) next.relationships = relationships;
       if (metadata !== undefined) next.metadata = metadata;
-      validate(next);
-      const encoded = JSON.stringify(next);
+      validateCinemaDetails(next, id);
+      const detached = JSON.parse(JSON.stringify(next));
+      validateCinemaDetails(detached, id);
+      const encoded = JSON.stringify(prepareCinemaWrite(scope, before, detached));
+      if (!current() || get(id) !== node || localStorage.getItem(key) !== raw) throw Error("Cinema title changed.");
       writeChecked(key, encoded);
       raw = encoded;
     },
   };
+}
+
+function verifyLibrarySettings({writingLibrary = false} = {}) {
+  const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}");
+  if (canonicalJSON(saved.cinemaLibrary) !== canonicalJSON(settings.cinemaLibrary) ||
+      (writingLibrary && canonicalJSON({...DEFAULT_SETTINGS, ...saved}) !== canonicalJSON(settings))) {
+    throw Error("Saved library settings changed. Reopen the application.");
+  }
+}
+
+// Enumerate by exact account prefix, not by currently visible titles. Removed
+// and replaced titles still own their original records and deletion history.
+function cinemaKeys(uid) {
+  const prefix = cinemaDetailsPrefix(uid);
+  const keys = [];
+  if (!Number.isSafeInteger(localStorage.length)) throw Error("Cinema enumeration unavailable");
+  for (let i = 0; i < localStorage.length; i++) {
+    const key = localStorage.key(i);
+    if (key === null) throw Error("Cinema enumeration failed");
+    if (key === cinemaNotebookKey(uid) || key.startsWith(prefix)) keys.push(key);
+  }
+  return keys.sort();
+}
+
+// Detached input for local inspection and a future, separately versioned
+// backup format. Never expose raw settings, cached responses or write access.
+export function captureCinemaSyncState(uid) {
+  requireOpen();
+  const current = captureLocalOwner(uid);
+  if (!uid || !current()) throw Error("Account ownership changed");
+  const operations = [], legacy = [];
+  const keys = cinemaKeys(uid);
+  const raw = keys.map(key => localStorage.getItem(key));
+  function include(scope, data) {
+    const result = inspectCinemaRecords({uid, ...scope}, data, recordVersion);
+    operations.push(...result.operations);
+    legacy.push(...result.legacy);
+  }
+  keys.forEach((key, index) => {
+    const data = JSON.parse(raw[index]);
+    if (key === cinemaNotebookKey(uid)) {
+      validateCinemaNotebook({upcoming:[], people:[], assessments:[], characters:[], ...data});
+      include({store:"notebook"}, data);
+    } else {
+      const parts = key.slice(cinemaDetailsPrefix(uid).length).split(":");
+      if (parts.length !== 2 || parts.some(p => encodeURIComponent(decodeURIComponent(p)) !== p))
+        throw Error("Invalid Cinema detail identity");
+      const [titleId, titleCreatedAt] = parts.map(decodeURIComponent);
+      validateCinemaDetails(data, titleId);
+      include({store:"details", titleId, titleCreatedAt}, data);
+    }
+  });
+  verifyLibrarySettings();
+  if (settings.cinemaLibrary != null) include({store:"library"}, structuredClone(settings.cinemaLibrary));
+  if (!current() || canonicalJSON(keys) !== canonicalJSON(cinemaKeys(uid)) ||
+      keys.some((key,i) => localStorage.getItem(key) !== raw[i]))
+    throw Error("Cinema snapshot changed");
+  let revisionHighWater = 0;
+  for (const op of operations) revisionHighWater = Math.max(revisionHighWater, op.rev);
+  return {version:1, uid, markerCoverage:"local-only", publicationEnabled:false,
+    revisionHighWater, operations, legacy};
+}
+
+// Compare an observed transaction pair with the exact still-pending local
+// operation. An identical pair is informative only. No receipt is issued.
+export function inspectCinemaTransaction(uid, id) {
+  const current = captureLocalOwner(uid);
+  const read = () => captureCinemaSyncState(uid).operations.find(op => op.id === id);
+  const expected = read();
+  if (!expected || updateRequired()) throw Error("Cinema operation unavailable");
+  const meta = expected.record?.meta;
+  const parents = [meta?.scope, meta?.value, ...(expected.record?.type === "cinema_character"
+    ? meta.value.portrayals : [])].filter(ref => ref?.titleId);
+  const attached = () => parents.every(({titleId, titleCreatedAt}) => {
+    const node = get(titleId);
+    return node && ["movie","series"].includes(node.type) && node.createdAt === titleCreatedAt &&
+      !isPendingDelete(titleId) && !restorationIntent(titleId);
+  });
+  if (!attached()) throw Error("Cinema title unavailable");
+  return Object.freeze({
+    operation:structuredClone(expected),
+    assess(observed) {
+      if (!current() || updateRequired() || !attached()) return "stale";
+      return assessCinemaPair(expected, read(), observed);
+    },
+  });
 }
 
 // Library queries stay in device settings. Legacy untagged queries belong to
@@ -2011,10 +2134,12 @@ export function openCinemaLibrarySettings() {
   const uid = ownerGrant.uid;
   const current = captureLocalOwner(uid);
   let expected = settings.cinemaLibrary;
+  const scope = {uid, store:"library"};
   function check() {
     requireOpen();
-    if (!current() || expected !== settings.cinemaLibrary ||
-        (expected?.ownerUid != null && expected.ownerUid !== uid)) {
+    verifyLibrarySettings();
+    if (expected != null) checkCinemaScope(scope, expected);
+    if (!current() || expected !== settings.cinemaLibrary) {
       throw Error("Library account or preferences changed. Reopen the library.");
     }
   }
@@ -2030,10 +2155,15 @@ export function openCinemaLibrarySettings() {
       check();
       if (updateRequired()) throw Error("Update required before saving library preferences.");
       const queries = JSON.parse(value);
+      checkCinemaScope(scope, queries);
       if (!Array.isArray(queries?.saved) || !queries.prefs || typeof queries.prefs !== "object") {
         throw Error("Invalid library preferences.");
       }
-      const next = {...settings, cinemaLibrary:{...queries, ownerUid:uid}};
+      const library = {...expected, prefs:queries.prefs, saved:queries.saved, ownerUid:uid};
+      prepareCinemaWrite(scope, expected ?? {prefs:{}, saved:[]}, library);
+      check();
+      verifyLibrarySettings({writingLibrary:true});
+      const next = {...settings, cinemaLibrary:library};
       writeChecked(SETTINGS_KEY, JSON.stringify(next));
       settings = next;
       expected = next.cinemaLibrary;
@@ -2043,11 +2173,13 @@ export function openCinemaLibrarySettings() {
 
 export function getSettings() {
   requireOpen();
-  return { ...settings };
+  return structuredClone(settings);
 }
 
 export function setSettings(patch) {
   requireOpen();
+  if (Object.hasOwn(patch, "cinemaLibrary")) throw Error("Use the Cinema library editor.");
+  verifyLibrarySettings();
   settings = { ...settings, ...patch };
   persistSettings();
   emit();
@@ -2074,7 +2206,7 @@ export function exportData({ includeKeys = false } = {}) {
     exportedAt: new Date().toISOString(),
     nodes,
   };
-  if (includeKeys) payload.settings = { ...settings };
+  if (includeKeys) payload.settings = getSettings();
   return payload;
 }
 
@@ -2391,6 +2523,10 @@ export function captureBackupWriterLease(uid) {
 // recheck matches() before using it.
 export function captureRecoveryDurableSnapshot(uid) {
   const state = captureBackupLocalState(uid);
+  // The current recovery manifest cannot represent Cinema dependencies.
+  const cinemaPresent = () => cinemaKeys(uid).length > 0 ||
+    JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}").cinemaLibrary != null;
+  if (cinemaPresent()) throw Error("Cinema recovery coverage unavailable");
   if (state.storageError || state.stagedIds.length || state.failures.length ||
       !Array.isArray(state.pending.pendingUpsertIds)) throw Error("Unsettled local writes");
   const keys = [NODES_KEY, DELETED_KEY, DELETION_OPS_KEY, RESTORE_IDS_KEY,
@@ -2440,7 +2576,7 @@ export function captureRecoveryDurableSnapshot(uid) {
   // complete durable history and cannot authorize publication.
   state.markerCoverage = "memory-only";
   const matches = () => {
-    try { return keys.every((key,i) => localStorage.getItem(key) === raw[i]); }
+    try { return !cinemaPresent() && keys.every((key,i) => localStorage.getItem(key) === raw[i]); }
     catch { return false; }
   };
   if (!matches()) throw Error("Local recovery snapshot changed");
