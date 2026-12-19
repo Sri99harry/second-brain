@@ -1,0 +1,32 @@
+// Every record goes through the application's ordinary first-boot seed path.
+const titles = [
+  ["movies","Blue Meridian","The Glass Tide","Last Train North","The Atlas Room","Ferry at Dawn","Ember Street"],
+  ["web-series","Signal House","City of Kites","Winter Radio"],
+  ["sitcoms","Third Floor","Desk for Two","The Spare Key"],
+  ["miniseries","Harbour Lights","The Quiet Line","Seven Letters"],
+  ["documentaries","Reef Notes","A River in Ink","The Sound Collector"],
+  ["documentary-series","Wild Horizons","Beneath the Canopy","Small Planets"]
+];
+const places = [["India","Telugu","Tollywood"],["France","French","French cinema"],
+  ["Japan","Japanese","Japanese cinema"],["United States","English","Hollywood"]];
+const names = ["Ira West","Kai Sol","Leena Roy","Noa Park"];
+export function seedNodes() {
+  return titles.flatMap(([formatId,...items],group)=>items.map((title,i)=>{
+    const n=group*6+i, type=[0,4].includes(group)?"movie":"series";
+    const [country,language,industry]=places[n%4];
+    const date=new Date(Date.UTC(2025,n%12,1+i)).toISOString();
+    const genre=group>=4?"Documentary":group===2?"Comedy":["Drama","Adventure","Mystery"][i%3];
+    const actor=names[n%4];
+    const art=["formats","genres","world-cinema","languages","adaptations","analytics"][i%6];
+    return {id:"demo-"+n,type,title,content:"",tags:[],links:[],createdAt:date,updatedAt:date,
+      meta:{formatId,genres:[genre],originalLanguage:language,languages:[language,"English"],
+        productionCountries:[country],industries:[industry],year:2015+n%10,runtime:80+n,
+        directors:[names[(n+1)%4]],writers:[names[(n+2)%4]],actors:[actor],
+        cast:[{name:actor,character:["Ash","Dara","Jun","River"][n%4]}],
+        platforms:["Screen "+(1+n%3)],poster:"assets/cinema-v3-2/"+art+".png",
+        overview:"A fictional "+genre.toLowerCase()+" title from the local preview collection.",
+        status:["Completed","Watching","Yet to Watch"][i%3],favorite:i===0,
+        ...(i%3===0?{rating:7+n%3,watchedOn:date.slice(0,10)}:{}),
+        ...(i===0?{sourceType:"Novel",adaptedFrom:"The Far Shore",movieSeries:"Horizon Collection"}:{})}};
+  }));
+}

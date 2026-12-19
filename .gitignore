@@ -1,0 +1,4 @@
+# Local emulator runs, browser profiles and runtime diagnostics
+/fixture-tests/v02-a13/.run-*/
+/fixture-tests/v02-a13/firebase-debug.log
+/security-corrections/firestore-debug.log
