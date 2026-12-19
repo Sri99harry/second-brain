@@ -1,6 +1,16 @@
-# Recovery backend contracts · Through Firebase F4
+# Recovery backend contracts · Through Firebase F5
 
 Only [firebase-local](firebase-local/) registers callable adapters and initializes Firebase SDKs for local verification. No production keys or app imports of the backend. See [the existing handoff](INTEGRATION.md) for the independent client gates.
+
+## F5 distributed settlement
+
+The [isolated Firebase host](firebase-local/recovery-host.mjs) uses the existing ownership handoff, exclusive storage lease, verified coordinator and [shared journal loop](drive-recovery-journal.mjs). The host supplies a trusted authenticated callable transport, pinned issuer and key, lock manager, atomic durable storage, preview approval and independent local sync observations. The UID-scoped storage item retains the operation binding, suspension, journal and release together. A writer must honor the durable hold through interruption. The emulator fixture reopens this item from disk.
+
+Before the ordinary writer closes, the host persists a unique suspension and calls `beginRecovery`. Firestore pins its digest, owner, operation, grant, source and storage generation in the operation and owner slot. Each mutation rechecks this binding during reservation and closure. The token stays out of stored backend attempts and responses. A conflicting client cannot take over, time out another hold or release it. A failed handoff leaves local evidence for reviewed re-entry.
+
+The host checks independent local settlement against the exact operation, suspension and journal digest. [Server settlement](firebase-local/settlement.mjs) verifies the untrusted journal using the pinned coordinator. In the F2 transaction it rechecks F3 authority, the outbox, signed source, candidate pointers and every reservation, outcome and signed receipt including previous cancellations. The transaction creates the immutable settlement and clears only the matching owner slot. A sealed operation rejects later mutations.
+
+Local release is a separate durable write. It requires the matching server acknowledgement, fresh local settlement, current authority and unchanged journal. A lost acknowledgement leaves the local hold intact. Restart reconciles in-flight attempts or verifies the same settlement again. No single transaction spans Firestore and local storage. The isolated host neither activates recovery nor connects to live synchronization.
 
 ## F3 coverage and retirement
 
@@ -12,7 +22,7 @@ Every F2 transaction checks the checkpoint chain, current authority head, separa
 
 ## Local verification
 
-From `recovery-corrections/firebase-local` use Node 24, Java 21+ and Firebase CLI 16.0.1 on PATH. Run `npm ci --ignore-scripts` then `npm test`. The runner starts loopback Auth, Functions and Firestore emulators for `demo-second-brain-f2` with fresh synthetic signing keys. The adapter requires a matching non-anonymous UID and rechecks token and account status. All eight HTTP handlers share Firestore. SQLite remains isolated to the separate local backend.
+From `recovery-corrections/firebase-local` use Node 24.5+, Java 21+ and Firebase CLI 16.0.1 on PATH. Run `npm ci --ignore-scripts` then `npm test`. Use `npm test -- --host` for the focused F5 integration cases. The runner starts loopback Auth, Functions and Firestore emulators for `demo-second-brain-f2` with fresh synthetic signing keys. The adapter requires a matching non-anonymous UID and rechecks token and account status. All ten HTTP handlers share Firestore. SQLite remains isolated to the separate local backend.
 
 [The Firestore registry](firebase-local/firestore-registry.mjs) reads the protected owner, control records, outbox, ordered history and current markers transactionally. Under the protected owner, `control/authority` pins writer and ledger state, `control/retirement` holds the fence and evidence, and `control/approval` supplies the independently selected grant. History starts with the origin at sequence zero. Only test fixtures seed this state. Protected records use an unindexed canonical JSON `body`. Nodes and markers retain their original paths, fields and IDs.
 
@@ -32,7 +42,9 @@ Only a trusted Firebase callable host may supply verified `request.auth.uid`. Th
 | source | operationId, backupInput | Derive verified-source from settled account v2 evidence |
 | inspectOperation | operationId | Check current protected scope and optionally compare a verified journal against stored outcomes inside the local host |
 | receipt | operationId, attemptId, backupInput | Verify the closed transaction and return its signed v1 claim |
-| create, cancel | operationId, attemptId, id, contentDigest | Reserve and close one local attempt. No target payload or outcome accepted |
+| beginRecovery | operationId, grantDigest, suspensionId, token | Firebase only. Pin or resume one owner hold and return any matching terminal result |
+| create, cancel | operationId, attemptId, id, contentDigest plus grantDigest, suspensionId and token for Firebase | Reserve and close one attempt. No target payload or outcome accepted |
+| settleRecovery | operationId, grantDigest, suspensionId, token, journalInput | Firebase only. Verify the serialized journal against protected state and settle once |
 
 `backupInput` is serialized JSON for comparison. The host calls `readAtomic(uid, operationId, attemptId, challenge)` with a fresh random challenge. The adapter must load the grant by owner and operation, then resolve its export by digest within the same consistent server view. It must independently verify current policy and retirement evidence. Missing or inconsistent evidence fails closed. Synthetic flags cannot establish these facts.
 

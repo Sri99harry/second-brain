@@ -11,6 +11,7 @@ import {digest,registration,verifyArchive,verifySignature,approvedNode} from "..
 import {projectId,requireEmulators} from "./local-ports.mjs";
 import {encode,read,optional,image} from "./firestore-records.mjs";
 import {requireCoverage,requireSeparateKeys} from "./firestore-coverage.mjs";
+import {parseFirebaseRequest,operationScope,beginRecovery,requireActive,settleRecovery} from "./settlement.mjs";
 
 const {bounded,segment,count,detach}=backendFields;
 const settled={atomic:true,fromCache:false,hasPendingWrites:false};
@@ -131,8 +132,12 @@ export function bindFirestoreRegistry({db,issuer,publicKey,historyKey,retirement
   }
   function inspectOperation(request) {
     const input=parseRecoveryRequest("inspectOperation",request);
-    return authorized(input,({grant,a})=>({...input,sourceDigest:grant.sourceDigest,
-      storageGeneration:grant.storageGeneration,grantDigest:a.owner.grantDigest}));
+    return authorized(input,operationScope);
+  }
+  function handoff(name,request) {
+    const parsed=parseFirebaseRequest(name,request);
+    return authorized(parsed.input,context=>name==="beginRecovery" ? beginRecovery(context,parsed) :
+      settleRecovery(context,parsed,{issuer,publicKey,receiptClaim,checkClosed}));
   }
 
   function checkClosed(closed,input,grantDigest) {
@@ -142,10 +147,16 @@ export function bindFirestoreRegistry({db,issuer,publicKey,historyKey,retirement
       attempt.grantDigest===grantDigest && attempt.closed===true && attempt.immutable===true &&
       attempt.lateCommitFenced===true && ["created","skipped","cancelled"].includes(attempt.result));
   }
+  async function receiptClaim({a,grant,attest},closed,attemptId,backupInput) {
+    const {proof}=await attest(closed);
+    return bindAttemptProvenance({issuer,uid:a.uid,operationId:grant.operationId,sourceDigest:grant.sourceDigest,
+      storageGeneration:grant.storageGeneration,backupInput,readServerEvidence:async()=>proof})(attemptId);
+  }
   function signed(kind,request) {
     const input=parseRecoveryRequest(kind,request);
-    const {uid,operationId,attemptId,backupInput}=input;
-    return authorized(input,async({tx,op,grant,a,attest,source,currentAuthority})=>{
+    const {attemptId,backupInput}=input;
+    return authorized(input,async context=>{
+      const {tx,op,a,attest,source,currentAuthority}=context;
       const receipt=kind==="receipt";
       const ref=receipt ? op.collection("receipts").doc(attemptId) : op.collection("proofs").doc("source");
       const prior=await optional(tx,ref);
@@ -155,9 +166,7 @@ export function bindFirestoreRegistry({db,issuer,publicKey,historyKey,retirement
         const pin=await read(tx,op.collection("reservations").doc(attemptId));
         check(pin.grantDigest===a.owner.grantDigest);
         checkClosed(closed,pin.input,pin.grantDigest);
-        const {proof}=await attest(closed);
-        claim=await bindAttemptProvenance({issuer,uid,operationId,sourceDigest:grant.sourceDigest,
-          storageGeneration:grant.storageGeneration,backupInput,readServerEvidence:async()=>proof})(attemptId);
+        claim=await receiptClaim(context,closed,attemptId,backupInput);
       } else {
         check((await attest()).migration.eligible);
         claim=await source(backupInput);
@@ -175,9 +184,11 @@ export function bindFirestoreRegistry({db,issuer,publicKey,historyKey,retirement
   // Reservation and closure are separate durable phases. The candidate
   // pointer serializes competing IDs. Only a closed cancellation frees it.
   async function settle(kind,request) {
-    const input=parseRecoveryRequest(kind,request);
+    const parsed=parseFirebaseRequest(kind,request),{input}=parsed;
     const {id,attemptId}=input;
-    const phase=closing=>authorized(input,async({tx,a,op,view,grant,file,source,attest})=>{
+    const phase=closing=>authorized(input,async context=>{
+      await requireActive(context,parsed);
+      const {tx,a,op,view,grant,file,source,attest}=context;
       const reservation=op.collection("reservations").doc(attemptId);
       const outcome=op.collection("attempts").doc(attemptId);
       const candidate=op.collection("candidates").doc(id);
@@ -227,6 +238,7 @@ export function bindFirestoreRegistry({db,issuer,publicKey,historyKey,retirement
     return await phase(false) ?? phase(true);
   }
   return Object.freeze({registerExport,getExport,requestGrant,inspectOperation,
+    beginRecovery:req=>handoff("beginRecovery",req),settleRecovery:req=>handoff("settleRecovery",req),
     source:req=>signed("source",req),receipt:req=>signed("receipt",req),
     create:req=>settle("create",req),cancel:req=>settle("cancel",req)});
 }

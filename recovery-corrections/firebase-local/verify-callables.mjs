@@ -12,6 +12,7 @@ import {retainCoverage} from "./firestore-coverage.mjs";
 import {canonicalJSON} from "../../backup-corrections/backup-format.mjs";
 import {digest} from "../registry-evidence.mjs";
 import {nextDeletionMarker,nextRestorationMarker} from "../../js/sync-core.js";
+import {verifyHostIntegration} from "./verify-host.mjs";
 
 const authUrl="http://127.0.0.1:19099/identitytoolkit.googleapis.com/v1/accounts:";
 const functionUrl="http://127.0.0.1:15001/"+projectId+"/us-central1/";
@@ -120,13 +121,17 @@ async function prepared(uid) {
   const file=await api.registerExport(f.request({}));
   const {input,owner}=await f.approve(file);
   await api.requestGrant(f.request(input));
+  const hold={operationId,grantDigest:owner.grantDigest,suspensionId:randomUUID(),token:randomUUID()};
+  await api.beginRecovery(f.request(hold));
   const source={operationId,backupInput:canonicalJSON(file)};
   await api.source(f.request(source));
   await f.target.delete();
-  return {...f,api,source,owner};
+  return {...f,api,source,owner,action:key=>({...f.action(key),...hold})};
 }
 
-test("all eight Functions workers share Firestore and enforce owner, approval and replay",async()=>{
+verifyHostIntegration({account,seed,call,ports:()=>ports});
+
+test("F5 Functions workers share Firestore and enforce owner, approval and replay",async()=>{
   const f=await seed(uid);
   for (const auth of [null,anonymous,{rawToken:"invalid"}])
     await assert.rejects(call("registerExport",{},auth),{code:"UNAUTHENTICATED"});
@@ -142,13 +147,16 @@ test("all eight Functions workers share Firestore and enforce owner, approval an
   await assert.rejects(call("requestGrant",{...grant,candidateIds:["other"]}),denied);
   assert.deepEqual(await call("requestGrant",grant),{operationId,sourceDigest});
   await assert.rejects(call("requestGrant",grant),denied);
-  const source={operationId,backupInput:canonicalJSON(file)},action=f.action(),receipt={...source,attemptId};
+  const hold={operationId,grantDigest:pin.grantDigest,suspensionId:randomUUID(),token:randomUUID()};
+  await assert.rejects(call("create",f.action()),{code:"INVALID_ARGUMENT"});
+  await call("beginRecovery",hold);
+  const source={operationId,backupInput:canonicalJSON(file)},action={...f.action(),...hold},receipt={...source,attemptId};
   await assert.rejects(call("create",action),denied);
   assert.equal((await call("inspectOperation",{operationId})).uid,uid);
   assert.deepEqual((await call("source",source)).claim.candidateIds,[id]);
   await f.target.delete();
   const requests={registerExport:{},getExport:{sourceDigest},requestGrant:grant,inspectOperation:{operationId},
-    source,create:action,cancel:action,receipt};
+    source,create:action,cancel:action,receipt,beginRecovery:hold,settleRecovery:{...hold,journalInput:"{}"}};
   for (const [name,data] of Object.entries(requests)) {
     await assert.rejects(call(name,{...data,uid}),{code:"INVALID_ARGUMENT"});
     await assert.rejects(call(name,data,other),denied);
@@ -156,7 +164,7 @@ test("all eight Functions workers share Firestore and enforce owner, approval an
   assert.equal((await call("cancel",action)).result,"cancelled");
   assert.equal((await call("create",action)).result,"cancelled");
   assert.equal((await call("receipt",receipt)).claim.kind,"definitive-non-commit");
-  const fresh=f.action("fresh");
+  const fresh={...f.action("fresh"),...hold};
   const created=await call("create",fresh);
   assert.equal(created.result,"created");
   assert.deepEqual(await call("create",fresh),created);
@@ -169,10 +177,10 @@ test("all eight Functions workers share Firestore and enforce owner, approval an
   await assert.rejects(call("receipt",{...receipt,attemptId:"fresh"}),denied);
   await f.root.set(body(pin));
   const pending=f.root.collection("outbox").doc("offline");
-  await pending.create(body({committed:null,original:action}));
+  await pending.create(body({committed:null,original:f.action()}));
   await assert.rejects(call("registerExport",{}),denied);
   await assert.rejects(call("inspectOperation",{operationId}),denied);
-  assert.deepEqual((await pending.get()).data(),body({committed:null,original:action}));
+  assert.deepEqual((await pending.get()).data(),body({committed:null,original:f.action()}));
 });
 
 test("unverified, mismatched and disabled identities fail before registry access",async()=>{
@@ -194,7 +202,7 @@ test("unverified, mismatched and disabled identities fail before registry access
   assert.equal(loads,0);
 });
 
-test("concurrent calls serialize one winner and replay the immutable result",async()=>{
+test("F5 concurrent calls serialize one winner and replay the immutable result",async()=>{
   const f=await prepared("races"),req=f.request(f.action());
   const another=bindFirestoreRegistry(ports);
   const [first,second]=await Promise.all([f.api.create(req),another.create(req)]);
@@ -215,7 +223,7 @@ test("concurrent calls serialize one winner and replay the immutable result",asy
   assert.equal((await g.op.collection("attempts").get()).size,1);
 });
 
-test("post-staging expiry rolls back both writes and generation fencing survives interruption",async()=>{
+test("F5 post-staging expiry rolls back both writes and generation fencing survives interruption",async()=>{
   const f=await prepared("rollback"),req=f.request(f.action());
   let expired=false;
   const interrupted=bindFirestoreRegistry({...ports,
