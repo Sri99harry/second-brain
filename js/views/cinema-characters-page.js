@@ -46,7 +46,7 @@ export function mountPersonalCharacters(host) {
     onOpenJournal: (id) => go(`/cinema/journal?title=${encodeURIComponent(characterWorldData().journals.find((j) => String(j.id) === String(id))?.titleId || "")}`),
     onOpenReference: (id) => {
       const ref = (getPreviewArtState().references || []).find((r) => String(r.id) === String(id));
-      if (ref) go(`/cinema/art?title=${encodeURIComponent(ref.titleId)}`);
+      if (ref) go(`/cinema/art?reference=${encodeURIComponent(ref.id)}`);
     },
   });
   return world;

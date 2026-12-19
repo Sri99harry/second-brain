@@ -1,5 +1,6 @@
 // Rating and history projections read the account-owned local record.
-import {openCinemaDetails} from "../../store.js";
+import {DEFAULT_TECHNIQUES} from "../art/model.js";
+import {openCinemaDetails, openCinemaNotebook} from "../../store.js";
 
 export function previewOverlay(titleId) {
   const {ratingData, viewingData} = openCinemaDetails(titleId);
@@ -20,43 +21,13 @@ export function hasPreviewOverlay(titleId) {
   return Boolean(slot.ratingData || slot.viewingData);
 }
 
-// Art of Cinema state (references + custom techniques) lives in the same
-// session-only overlay: the Art page reads and writes it through callbacks,
-// nothing is saved to title records or synced yet.
-let artState = null;
-
-export function getPreviewArtState(initial = {}) {
-  if (!artState) {
-    artState = {
-      techniques: Array.isArray(initial.techniques) ? initial.techniques : null,
-      references: Array.isArray(initial.references) ? initial.references : [],
-    };
-  }
-  return artState;
+export function getPreviewArtState() {
+  const {references, techniques} = openCinemaNotebook();
+  return {references, techniques:[...DEFAULT_TECHNIQUES, ...techniques]};
 }
-
-export function setPreviewArtState(next) {
-  const current = getPreviewArtState();
-  artState = {
-    techniques: Array.isArray(next.techniques) ? next.techniques : current.techniques,
-    references: Array.isArray(next.references) ? next.references : current.references,
-  };
-  return artState;
-}
-
-// Personal Cinema Journal entries live in the same volatile overlay: new and
-// edited entries are session-only memory until persistence is approved; the
-// node store and sync are never touched by journal writes.
-let journalEntries = null;
 
 export function getPreviewJournalEntries() {
-  if (!Array.isArray(journalEntries)) journalEntries = [];
-  return journalEntries;
-}
-
-export function setPreviewJournalEntries(next) {
-  journalEntries = Array.isArray(next) ? next : getPreviewJournalEntries();
-  return journalEntries;
+  return openCinemaNotebook().entries;
 }
 
 // Cinema Upcoming host state: followed series ids, release dates, season

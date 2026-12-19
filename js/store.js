@@ -1846,6 +1846,75 @@ export function stats() {
   return { nodes: nodes.length, tags: tags.size, links, byType };
 }
 
+// One checked write keeps journal links and their Art targets consistent.
+// Retain records for removed titles without attaching them to reused IDs.
+export function openCinemaNotebook() {
+  requireOpen();
+  const uid = ownerGrant.uid;
+  const current = captureLocalOwner(uid);
+  const key = "sb:v1:cinema-notebook:" + encodeURIComponent(uid);
+  let raw = localStorage.getItem(key);
+  let data = raw === null ? {version:1, entries:[], references:[], techniques:[]} : JSON.parse(raw);
+  const titles = new Map(all().filter(n => ["movie","series"].includes(n.type)).map(n => [n.id,n]));
+  function validate(value) {
+    const validList = rows => Array.isArray(rows) && rows.every(r => typeof r?.id === "string" && r.id)
+      && new Set(rows.map(r => r.id)).size === rows.length;
+    if (value?.version !== 1 || !validList(value.entries) || !validList(value.references) ||
+        !validList(value.techniques) || value.entries.some(e => !e.titleId) ||
+        value.references.some(r => !Array.isArray(r.techniqueIds) || !Array.isArray(r.screenshots)) ||
+        value.techniques.some(t => typeof t.name !== "string")) {
+      throw Error("Unrecognized Cinema notebook. Saved records were preserved.");
+    }
+    const refs = new Map(value.references.map(r => [r.id,r]));
+    for (const entry of value.entries) {
+      if (!entry.referenceId) continue;
+      const ref = refs.get(entry.referenceId);
+      if (!ref || ref.titleId !== entry.titleId || ref.titleCreatedAt !== entry.titleCreatedAt) {
+        throw Error("Keep the reference on the same title as its journal entries. Unlink it in Journal first.");
+      }
+    }
+  }
+  validate(data);
+  const visible = row => !row.titleId || (titles.has(row.titleId) &&
+    titles.get(row.titleId).createdAt === row.titleCreatedAt);
+  function snapshot() {
+    return structuredClone({entries:data.entries.filter(visible),
+      references:data.references.filter(visible), techniques:data.techniques});
+  }
+  function change(list, id, item) {
+    requireOpen();
+    if (!current() || updateRequired() || localStorage.getItem(key) !== raw) {
+      throw Error("Account or saved data changed. Reopen this page before saving.");
+    }
+    const rows = data[list];
+    const old = rows.find(r => r.id === id);
+    if (old && !visible(old)) throw Error("Record unavailable.");
+    for (const titleId of [old?.titleId, item?.titleId]) {
+      if (titleId && (!titles.has(titleId) || get(titleId) !== titles.get(titleId) || isPendingDelete(titleId))) {
+        throw Error("Title changed. Reopen this page before saving.");
+      }
+    }
+    const next = {...data, [list]:rows.filter(r => r.id !== id)};
+    if (item) next[list].push({...item, titleCreatedAt:titles.get(item.titleId)?.createdAt});
+    validate(next);
+    const encoded = JSON.stringify(next);
+    const detached = JSON.parse(encoded);
+    validate(detached);
+    writeChecked(key, encoded);
+    raw = encoded;
+    data = detached;
+    return snapshot();
+  }
+  return {
+    ...snapshot(),
+    saveEntry: entry => change("entries",entry.id,entry),
+    deleteEntry: id => change("entries",id,null),
+    saveReference: ref => change("references",ref.id,ref),
+    deleteReference: id => change("references",id,null),
+    saveTechnique: technique => change("techniques",technique.id,technique),
+  };
+}
+
 // Device-only Cinema data must never enter node upserts, settings or sync.
 // Pin the account grant and title incarnation for the lifetime of an editor.
 export function openCinemaDetails(id) {

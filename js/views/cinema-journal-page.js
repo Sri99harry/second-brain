@@ -1,19 +1,8 @@
-// Glue for Luna's Personal Cinema Journal component (js/cinema/journal/journal.js
-// + model.js). The host owns records: new and edited entries live in the volatile
-// preview overlay (js/cinema/ratings/preview-store.js) for the session only;
-// nothing is written to the node store or sync. Legacy meta.review / meta.notes
-// are projected read-only inside the component. Viewing-session ids come from
-// the viewing engine and Art references read the same preview Art store, so no
-// records are duplicated.
-import { all } from "../store.js";
+// Legacy reviews and notes remain read-only projections.
+import { all, openCinemaNotebook } from "../store.js";
 import { go } from "../util.js";
 import { mountCinemaJournal } from "../cinema/journal/journal.js";
-import {
-  getPreviewArtState,
-  getPreviewJournalEntries,
-  setPreviewJournalEntries,
-  withPreviewOverlay,
-} from "../cinema/ratings/preview-store.js";
+import { withPreviewOverlay } from "../cinema/ratings/preview-store.js";
 import { summarizeViewingHistory } from "../cinema/ratings/viewing-engine.js";
 
 function cinemaNodes() {
@@ -39,48 +28,39 @@ export function journalSessionsFor(nodes) {
   return sessions;
 }
 
-export function journalReferences() {
-  const state = getPreviewArtState();
+export function journalReferences(state = openCinemaNotebook()) {
   return (state.references || [])
     .filter((ref) => ref && ref.id)
     .map((ref) => ({ id: ref.id, titleId: ref.titleId, title: ref.title || ref.name || "Art reference" }));
 }
 
-export function journalData() {
+export function journalData(book = openCinemaNotebook()) {
   const nodes = cinemaNodes();
   return {
     titles: nodes.map((node) => ({ id: node.id, title: node.title || "Untitled", meta: node.meta || {} })),
     sessions: journalSessionsFor(nodes),
-    references: journalReferences(),
-    entries: [...getPreviewJournalEntries()],
+    references: journalReferences(book),
+    entries: book.entries,
   };
 }
 
 export function renderCinemaJournalPage(view, query) {
   view.innerHTML = "";
   const root = document.createElement("div");
-  view.append(root);
-  let mount = null;
-  const syncEntries = (next) => {
-    setPreviewJournalEntries(next);
-    mount?.setData({ entries: [...next] });
-  };
-  mount = mountCinemaJournal(root, {
-    ...journalData(),
-    onSave: (entry) => {
-      const current = getPreviewJournalEntries();
-      const exists = current.some((e) => e.id === entry.id);
-      syncEntries(exists ? current.map((e) => (e.id === entry.id ? entry : e)) : [...current, entry]);
-    },
-    onDelete: (id) => {
-      syncEntries(getPreviewJournalEntries().filter((e) => e.id !== id));
-    },
+  const note = document.createElement("div");
+  note.className = "cinema-readonly stage2-preview-note";
+  note.textContent = "Journal entries save on this device for this account.";
+  view.append(note, root);
+  const book = openCinemaNotebook();
+  const mount = mountCinemaJournal(root, {
+    ...journalData(book),
+    onSave: entry => mount.setData({entries:book.saveEntry(entry).entries}),
+    onDelete: id => mount.setData({entries:book.deleteEntry(id).entries}),
     onOpenTitle: (id) => {
       if (id != null && all().some((n) => String(n.id) === String(id))) go(`/cinema/title/${encodeURIComponent(id)}`);
     },
     onOpenReference: (refId) => {
-      const ref = (getPreviewArtState().references || []).find((r) => String(r.id) === String(refId));
-      if (ref) go(`/cinema/art?title=${encodeURIComponent(ref.titleId)}`);
+      if (refId) go(`/cinema/art?reference=${encodeURIComponent(refId)}`);
     },
   });
   const titleId = query?.get?.("title");

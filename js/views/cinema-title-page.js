@@ -51,7 +51,7 @@ function uniqueNames(values) {
   return out;
 }
 
-// Art references linked to this title (session overlay) projected into the
+// Art references linked to this title projected into the
 // detail component's read-only scenes/screenshots; Art stays the source of truth.
 export function adaptArtToDetailExtended(node) {
   const state = getPreviewArtState();
@@ -158,8 +158,6 @@ function extendedFor(node) {
   if (typeof meta.review === "string" && meta.review.trim()) legacyJournal.push({ text: `Review (read-only): ${meta.review.trim()}` });
   if (typeof meta.notes === "string" && meta.notes.trim()) legacyJournal.push({ text: `Notes (read-only): ${meta.notes.trim()}` });
   if (typeof node.content === "string" && node.content.trim()) legacyJournal.push({ text: `Page body (read-only): ${node.content.trim().slice(0, 1500)}` });
-  // Journal entries written in this preview session (volatile overlay; the
-  // Personal Cinema Journal page is the editor and single owner of these).
   for (const entry of getPreviewJournalEntries()) {
     if (String(entry.titleId) !== String(node.id)) continue;
     const parts = [
@@ -171,7 +169,7 @@ function extendedFor(node) {
     ]
       .filter(Boolean)
       .join(" · ");
-    if (parts) legacyJournal.push({ text: `${entry.kind} (preview session): ${parts}` });
+    if (parts) legacyJournal.push({ text: `${entry.kind}: ${parts}` });
   }
   if (legacyJournal.length) extended.journal = [...(Array.isArray(meta.journal) ? meta.journal : []), ...legacyJournal];
 
@@ -207,7 +205,7 @@ function extendedFor(node) {
   const backlinks = (backlinksOf(node) || []).map((other) => ({ id: other.id, title: other.title || "Untitled" }));
   if (backlinks.length) extended.backlinks = backlinks;
 
-  // Art references linked to this title (session overlay).
+  // Art references linked to this title.
   const art = adaptArtToDetailExtended(node);
   if (art.scenes.length) extended.scenes = [...(Array.isArray(meta.scenes) ? meta.scenes : []), ...art.scenes];
   if (art.screenshots.length) extended.screenshots = [...(Array.isArray(meta.screenshots) ? meta.screenshots : []), ...art.screenshots];
@@ -273,7 +271,7 @@ function markStage2(view, host) {
   banner.className = "cinema-readonly";
   banner.setAttribute("role", "note");
   banner.textContent =
-    "Ratings, viewing dates and progress save on this device for this account. Journal entries and art references last until reload.";
+    "Ratings, viewing history, journal entries and art references save on this device for this account.";
   view.prepend(banner);
   host.querySelectorAll('[data-action="edit"]').forEach((button) => {
     button.disabled = true;

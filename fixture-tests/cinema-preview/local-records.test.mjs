@@ -100,3 +100,52 @@ test("stale editors, malformed data and obsolete storage generations fail closed
   assert.throws(()=>current.save({ratingData}));
   assert.equal(disk.get(key),saved);
 });
+
+test("notebook links survive restart and reject stale edits, unlinking by accident and refused writes",async t=>{
+  const a=await restart(t);
+  const book=a.openCinemaNotebook(), stale=a.openCinemaNotebook();
+  const ref={id:"shot",titleId:id,title:"Lighting",techniqueIds:["custom"],screenshots:[]};
+  const entry={id:"note",titleId:id,text:"Frame",referenceId:ref.id};
+  book.saveTechnique({id:"custom",name:"Rim light"});
+  book.saveReference(ref);
+  book.saveEntry(entry);
+  assert.throws(()=>stale.saveEntry(entry));
+  assert.throws(()=>book.deleteReference(ref.id),/Unlink/);
+  assert.throws(()=>book.saveReference({...ref,titleId:"demo-1"}),/Unlink/);
+  assert.throws(()=>book.saveEntry({...entry,titleId:"demo-1"}),/Unlink/);
+  refuse=true;
+  assert.throws(()=>book.deleteEntry(entry.id));
+  refuse=false;
+  assert.equal(a.openCinemaNotebook().entries[0].text,"Frame");
+  book.saveEntry({...entry,text:"Updated"});
+  assert.deepEqual(a.pendingSyncIds(),[]);
+  a.closeStore();
+  await a.waitForWriterRelease();
+  const b=await restart(t);
+  const reopened=b.openCinemaNotebook();
+  assert.equal(reopened.entries[0].text,"Updated");
+  assert.equal(reopened.entries[0].referenceId,reopened.references[0].id);
+  assert.equal(reopened.references[0].techniqueIds[0],reopened.techniques[0].id);
+  assert.throws(()=>book.deleteEntry(entry.id));
+  reopened.deleteEntry(entry.id);
+  reopened.deleteReference(ref.id);
+  assert.deepEqual(b.openCinemaNotebook().references,[]);
+  assert.deepEqual(b.openCinemaNotebook().entries,[]);
+});
+
+test("notebook rejects account changes and unsupported records",async t=>{
+  const a=await restart(t);
+  const book=a.openCinemaNotebook();
+  book.saveEntry({id:"a",titleId:id,text:"Private"});
+  const owner=disk.get(a.LOCAL_OWNER_KEY);
+  disk.set(a.LOCAL_OWNER_KEY,JSON.stringify({version:1,state:"owned",uid:"local-B"}));
+  assert.throws(()=>a.openCinemaNotebook());
+  assert.throws(()=>book.deleteEntry("a"));
+  disk.set(a.LOCAL_OWNER_KEY,owner);
+  assert.equal(a.openCinemaNotebook().entries[0].text,"Private");
+  const key="sb:v1:cinema-notebook:local-A";
+  disk.set(key,'{"version":2}');
+  assert.throws(()=>a.openCinemaNotebook());
+  assert.throws(()=>book.deleteEntry("a"));
+  assert.equal(disk.get(key),'{"version":2}');
+});

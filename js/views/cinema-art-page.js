@@ -1,12 +1,7 @@
-// Glue for the Art of Cinema component (js/cinema/art/art.js + model.js).
-// The host owns records: here they live in the volatile preview overlay
-// (js/cinema/ratings/preview-store.js) for the session only; nothing is
-// written to title records or synced yet.
-import { all } from "../store.js";
-import { esc, go } from "../util.js";
+import { all, openCinemaNotebook } from "../store.js";
+import { go } from "../util.js";
 import { mountCinemaArt } from "../cinema/art/art.js";
 import { DEFAULT_TECHNIQUES } from "../cinema/art/model.js";
-import { getPreviewArtState, setPreviewArtState } from "../cinema/ratings/preview-store.js";
 
 function artTitles() {
   return all()
@@ -20,43 +15,20 @@ export function renderCinemaArtPage(view, query) {
   note.className = "cinema-readonly stage2-preview-note";
   note.setAttribute("role", "note");
   note.textContent =
-    "Session-only preview: references and custom techniques you add here are kept in memory for this session and are not saved to your collection or synced yet.";
+    "References and custom techniques save on this device for this account.";
   const host = document.createElement("div");
   host.className = "stage3-art";
   view.append(note, host);
 
-  const state = getPreviewArtState({ techniques: DEFAULT_TECHNIQUES, references: [] });
-  if (!Array.isArray(state.techniques) || !state.techniques.length) {
-    state.techniques = DEFAULT_TECHNIQUES.map((t) => ({ ...t }));
-    setPreviewArtState(state);
-  }
-  let mount = null;
-  const sync = () => mount?.setData({ references: [...state.references], techniques: [...state.techniques] });
-
+  const book = openCinemaNotebook();
+  const art = ({references, techniques}) => ({references, techniques:[...DEFAULT_TECHNIQUES, ...techniques]});
   const preTitle = query?.get?.("title") || null;
-  mount = mountCinemaArt(host, {
+  const mount = mountCinemaArt(host, {
     titles: artTitles(),
-    references: [...state.references],
-    techniques: [...state.techniques],
-    onCreateTechnique: (technique) => {
-      state.techniques = [...state.techniques, technique];
-      setPreviewArtState(state);
-      sync();
-    },
-    onSave: (ref) => {
-      const index = state.references.findIndex((r) => String(r.id) === String(ref.id));
-      state.references =
-        index >= 0
-          ? state.references.map((r, i) => (i === index ? { ...ref } : r))
-          : [...state.references, { ...ref }];
-      setPreviewArtState(state);
-      sync();
-    },
-    onDelete: (id) => {
-      state.references = state.references.filter((r) => String(r.id) !== String(id));
-      setPreviewArtState(state);
-      sync();
-    },
+    ...art(book),
+    onCreateTechnique: technique => mount.setData(art(book.saveTechnique(technique))),
+    onSave: ref => mount.setData(art(book.saveReference(ref))),
+    onDelete: id => mount.setData(art(book.deleteReference(id))),
     onOpenTitle: (id) => {
       if (id == null || id === "") {
         // Reference points at a title that was deleted or no longer resolves.
@@ -68,7 +40,12 @@ export function renderCinemaArtPage(view, query) {
     },
   });
 
-  if (preTitle) {
+  const refId = query?.get?.("reference");
+  if (refId) {
+    const edit = [...host.querySelectorAll('[data-act="edit"]')].find(b => b.dataset.id === refId);
+    if (edit) edit.click();
+    else host.querySelector('[role="status"]').textContent = "That reference is unavailable.";
+  } else if (preTitle) {
     const addBtn = host.querySelector('[data-act="add"]');
     if (addBtn) addBtn.click();
     const select = host.querySelector('select[name="titleId"]');
