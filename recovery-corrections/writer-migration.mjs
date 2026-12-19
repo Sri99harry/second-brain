@@ -58,6 +58,7 @@ function verifyEvidence(key,fence,writerDigest,evidence,time) {
 export function requireRetirement({db,retirementKey,publicKey,historyKey},grant,time) {
   for (const other of [publicKey,historyKey]) if (other)
     check(!KeyObject.from(retirementKey).equals(KeyObject.from(other)));
+  if (db.isTransaction) return verifyCurrent(db,retirementKey,grant,time);
   return transaction(db,()=>verifyCurrent(db,retirementKey,grant,time));
 }
 function verifyCurrent(db,retirementKey,grant,time) {

@@ -1,4 +1,4 @@
-# Recovery backend contracts · Through Batch 3B
+# Recovery backend contracts · Through Batch 4
 
 Local ES modules only. No callable registration, SDK initialization, production keys or app imports of the backend. See [the existing handoff](INTEGRATION.md) for the independent client gates.
 
@@ -8,13 +8,24 @@ Only a trusted Firebase callable host may supply verified `request.auth.uid`. Th
 
 | Interface | Exact request data | Local behavior |
 | --- | --- | --- |
-| registerExport | empty object | Parse only. Future server capture |
-| requestGrant | sourceDigest, candidateIds, storageGeneration | Parse only. Requested subset and local generation require independent validation |
+| registerExport | empty object | Capture and register a settled account v2 file from local server state |
+| getExport | sourceDigest | Retrieve an immutable owner-scoped file after verifying the registration |
+| requestGrant | sourceDigest, candidateIds, storageGeneration | Check the exact independently approved subset and register its operation once |
 | source | operationId, backupInput | Derive verified-source from settled account v2 evidence |
 | receipt | operationId, attemptId, backupInput | Derive a terminal claim from closed evidence |
 | create, cancel | operationId, attemptId, id, contentDigest | Parse only. No target payload or outcome accepted |
 
 `backupInput` is serialized JSON for comparison. The host calls `readAtomic(uid, operationId, attemptId, challenge)` with a fresh random challenge. The adapter must load the grant by owner and operation, then resolve its export by digest within the same consistent server view. It must independently verify current policy and retirement evidence. Missing or inconsistent evidence fails closed. Synthetic flags cannot establish these facts.
+
+## Local export registry
+
+[export-registry.mjs](export-registry.mjs) exposes only the first four interfaces above. The backend generates the export ID and timestamp. It reads all owner records, checks identity, revisions and marker consistency, and derives the revision high-water from retained record and field revisions. An unsettled queue, missing evidence, unsupported record, detected secret or oversized archive blocks registration. The 900 KiB budget includes the registration statement and signature.
+
+The trusted history authority must independently confirm the complete account capture and historical coverage. Its signed registration binds the full file digest, account incarnation and ordered history prefix. The host passes the generated export ID and time so the authority can reconstruct the file. Registration compares the complete account again under the SQLite writer lock before insertion. Retrieval verifies the signature, digest, owner and retained prefix. The original file stays immutable after later edits or deletions.
+
+The synchronous host lookup `readApproval(uid)` supplies the current protected owner pin and grant. Request data cannot establish approval. Grant registration requires the approved source, storage generation and exact candidate set, the existing provenance checks, verified retirement and fresh history evidence. Reopening an operation requires its unchanged registered grant and current approval. Both active and superseded deletions exclude a candidate even after export.
+
+The host rechecks approval, history and retirement before signing and before returning the verified signature. Tests alone provide synthetic approval, attestation and signing implementations. Production Firebase identity verification, independent attestation and Cloud KMS remain external boundaries. Source approval cannot create a node or establish an attempt outcome.
 
 ## Historical coverage and migration eligibility
 

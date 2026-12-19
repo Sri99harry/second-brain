@@ -45,6 +45,7 @@ export function protectedPaths(uid, operationId, sourceDigest, attemptId) {
 // The host supplies Firebase callable context. Never deserialize auth from data.
 const requests = new Map([
   ["registerExport", {}],
+  ["getExport", {sourceDigest:digest}],
   ["requestGrant", {sourceDigest:digest,candidateIds:candidates,storageGeneration:count}],
   ["source", {operationId:segment,backupInput:text}],
   ["receipt", {operationId:segment,attemptId:segment,backupInput:text}],

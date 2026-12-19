@@ -41,7 +41,7 @@ function authorize(db,uid,grant,generation,time) {
   return state;
 }
 
-function readLedger(db,uid,state) {
+export function readLedger(db,uid,state) {
   const rows=db.prepare("SELECT seq,image FROM recovery_history WHERE owner=? ORDER BY seq").all(uid);
   requireWrite(segment(state.origin) && rows[0]?.image===canonicalJSON(state.origin) &&
     rows.every((row,i)=>row.seq===i));

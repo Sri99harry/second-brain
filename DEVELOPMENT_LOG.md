@@ -984,3 +984,9 @@ The candidate provides no production transport or server restoration. Client-wri
 - Added a durable generation fence, restartable cutover and independent retirement verification in the isolated SQLite backend. Tracked writes preserve original operations and commit their settlement digest atomically. Unresolved work blocks recovery authority. Stale replay requires explicit review and unchanged base checks.
 - Focused writer-migration, ordinary-v3 and backend-contracts suites passed 25/25. Covered delayed legacy dispatch, offline reconnect, lost acknowledgement, restart, activation rollback, generation revocation and retirement checks during signing.
 - Synthetic retirement evidence only. No live sync or rules changes, real account access, billing, provisioning, activation, push or deployment. Batch 4 has not started.
+
+### Immutable export registration and source approval · Batch 4 from da4534a
+
+- Added owner-scoped create-only SQLite export and grant registrations. The isolated server builds settled account v2 files, verifies independent capture and history evidence, and checks the exact approved candidate set against existing provenance, retirement and deletion gates.
+- Revalidated stored evidence around the protected signing call. Only synthetic test keys were used. Production identity, approval, attestation and Cloud KMS integrations remain external. See recovery-corrections/BACKEND.md.
+- Focused backend-contracts, recovery-source, ordinary-v3 and writer-migration tests passed 36/36. Covered forged files and registrations, incomplete captures, unauthorized subsets, active and superseded markers, size limits and changes during signing. No live changes, activation, production access, billing, provisioning, push or deployment. Batch 5 has not started.

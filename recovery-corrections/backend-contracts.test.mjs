@@ -7,7 +7,8 @@ import {join} from "node:path";
 import {assessMigration} from "./deletion-history.mjs";
 import {bindOrdinaryV3} from "./ordinary-v3.mjs";
 import {bindWriterMigration} from "./writer-migration.mjs";
-import {nextDeletionMarker,nextRestorationMarker} from "../js/sync-core.js";
+import {nextDeletionMarker,nextRestorationMarker,deletionContext,activeDeletionRevision} from "../js/sync-core.js";
+import {bindExportRegistry} from "./export-registry.mjs";
 import {canonicalJSON, createBackup, emptyPending, sha256} from "../backup-corrections/backup-format.mjs";
 import {bindLocalEvidenceEndpoints, parseRecoveryRequest, protectedPaths,
   validateOperationGrant} from "./backend-contracts.mjs";
@@ -74,7 +75,7 @@ async function fixture(db=new DatabaseSync(":memory:")) {
     }};
   const source={auth:{uid},data:{operationId,backupInput:canonicalJSON(file)}};
   const receipt={auth:{uid},data:{...source.data,attemptId}};
-  return {owner,grant,snapshot,attempt,ports,reads,signed,source,receipt,log,evidence,control,
+  return {owner,grant,snapshot,attempt,ports,reads,signed,source,receipt,log,evidence,control,writer,
     api:bindLocalEvidenceEndpoints(ports)};
 }
 
@@ -97,6 +98,164 @@ test("strict authenticated intents have no mutation endpoints or caller-selected
     "recoveryOwners/owner/operations/op/attempts/try-1");
   for (const bad of ["..","a/b","__reserved__","界".repeat(501)])
     assert.throws(()=>protectedPaths(uid,operationId,grant.sourceDigest,bad));
+});
+
+async function registryFixture(t) {
+  const f=await fixture(), db=f.ports.db;
+  t.after(()=>db.close());
+  db.prepare("INSERT INTO recovery_history VALUES(?,?,?)").run(uid,0,canonicalJSON("synthetic-origin"));
+  const write=bindOrdinaryV3(f.ports), auth={uid,writerGrant:f.writer};
+  let seq=0;
+  function commit(data) {
+    const key="ordinary-"+(++seq);
+    f.control.queue(auth,key,{writerGeneration:7,baseRev:null,baseMarker:null,intent:null,...data});
+    return write(f.control.dispatch(auth,key));
+  }
+  const node=f.snapshot.data.nodes[0];
+  commit({kind:"upsert",id,node});
+  commit({kind:"upsert",id:"other",node:{...node,id:"other",rev:3}});
+  const remove=()=>commit({kind:"delete",id,node:null,baseRev:1,
+    intent:{opId:"delete-007",status:"pending",lifecycle:"create",at,legacy:false,context:deletionContext(null)}}).marker;
+  const restore=marker=>commit({kind:"restore",id,node:{...node,rev:2},baseMarker:marker,
+    intent:{restoreId:"restore-007",opState:"bound-revision",revision:activeDeletionRevision(marker),
+      opId:"delete-007",legacy:false,cancelled:false}});
+  const ports={...f.ports,readApproval:owner=>{
+    assert.equal(owner,uid);
+    return {owner:f.owner,grant:f.grant};
+  },readAttestation:async statement=>Buffer.from(await crypto.subtle.sign(algorithm,authority.privateKey,
+    new TextEncoder().encode(canonicalJSON(statement)))).toString("hex")};
+  const registry=bindExportRegistry(ports);
+  const request=data=>({auth:{uid},data});
+  async function approve(file,ids=[id]) {
+    const sourceDigest=file.integrity.digest;
+    Object.assign(f.grant,{candidateIds:ids,sourceDigest});
+    f.owner.grantDigest=await sha256(f.grant);
+    return request({sourceDigest,candidateIds:ids,storageGeneration:4});
+  }
+  const source=file=>request({operationId,backupInput:canonicalJSON(file)});
+  return {...f,db,ports,registry,request,approve,source,remove,restore,commit,node};
+}
+
+test("server export, owner retrieval, approved subset and pinned canonical v1 signature",async t=>{
+  const f=await registryFixture(t), {registry,request}=f;
+  const file=await registry.registerExport(request({}));
+  assert.deepEqual(file.data.nodes.map(x=>x.id),[id,"other"]);
+  assert.equal(file.data.revisionHighWater,3);
+  assert.equal(file.manifest.syncState,"settled");
+  assert.ok(Object.isFrozen(file.data.nodes[0]));
+  const retrieval=request({sourceDigest:file.integrity.digest});
+  assert.deepEqual(registry.getExport(retrieval),file);
+  assert.throws(()=>registry.getExport({...retrieval,auth:{uid:"wrong"}}));
+  const approved=await f.approve(file);
+  await assert.rejects(registry.source(f.source(file)));
+  assert.equal((await registry.requestGrant(approved)).operationId,operationId);
+  const {claim,signature}=await registry.source(f.source(file));
+  assert.deepEqual(claim.candidateIds,[id]);
+  assert.equal(claim.candidateDigests[id],await sha256(file.data.nodes[0]));
+  assert.ok(await crypto.subtle.verify(algorithm,keys.publicKey,Buffer.from(signature,"hex"),
+    new TextEncoder().encode(canonicalJSON(claim))));
+  assert.deepEqual((await bindExportRegistry(f.ports).source(f.source(file))).claim,claim);
+  await assert.rejects(registry.requestGrant(approved),/immutable/);
+  for (const table of ["registered_exports","registered_grants"]) {
+    for (const sql of ["DELETE FROM "+table,"UPDATE "+table+" SET body='x'",
+      "INSERT OR REPLACE INTO "+table+" SELECT * FROM "+table])
+      assert.throws(()=>f.db.exec(sql),/immutable/);
+  }
+  f.remove();
+  assert.deepEqual(registry.getExport(retrieval),file);
+  await assert.rejects(registry.source(f.source(file)));
+});
+
+test("forged files, caller evidence, unapproved subsets and lost authority cannot reach signer",async t=>{
+  const f=await registryFixture(t), {registry,request}=f;
+  await assert.rejects(registry.registerExport({data:{}}));
+  await assert.rejects(registry.registerExport(request({nodes:[f.node]})));
+  const file=await registry.registerExport(request({}));
+  const approved=await f.approve(file,[id,"other"]);
+  for (const patch of [{candidateIds:[id]},{candidateIds:["another",id]},{candidateIds:[id,id]},
+    {storageGeneration:5},{uid},{sourceDigest:"0".repeat(64)}])
+    await assert.rejects(registry.requestGrant(request({...approved.data,...patch})));
+  await assert.rejects(registry.requestGrant(await f.approve(file,["absent"])));
+  await registry.requestGrant(await f.approve(file,[id,"other"]));
+  for (const edit of [data=>data.nodes.pop(),data=>data.nodes[0].title="forged",data=>data.revisionHighWater++]) {
+    const {integrity,...body}=structuredClone(file);
+    edit(body.data);
+    await assert.rejects(registry.source(f.source({...body,integrity})));
+    integrity.digest=await sha256(body);
+    await assert.rejects(registry.source(f.source({...body,integrity})));
+  }
+  await assert.rejects(registry.source({...f.source(file),auth:{uid:"other"}}));
+  f.owner.grantDigest=null;
+  await assert.rejects(registry.source(f.source(file)));
+  assert.equal(f.signed.length,0);
+});
+
+test("active and superseded markers are immutable exclusions, including after export",async t=>{
+  const f=await registryFixture(t), {registry,request}=f;
+  const original=await registry.registerExport(request({}));
+  const marker=f.remove();
+  const deletedFile=await registry.registerExport(request({}));
+  assert.deepEqual(deletedFile.data.deletionMarkers,[marker]);
+  await assert.rejects(registry.requestGrant(await f.approve(original)));
+  await assert.rejects(registry.requestGrant(await f.approve(deletedFile)));
+  f.restore(marker);
+  const restoredFile=await registry.registerExport(request({}));
+  assert.equal(restoredFile.data.deletionMarkers[0].state,"superseded");
+  await assert.rejects(registry.requestGrant(await f.approve(restoredFile,[id,"other"])));
+  await assert.rejects(registry.requestGrant(await f.approve(original)));
+  await registry.requestGrant(await f.approve(restoredFile,["other"]));
+  assert.deepEqual((await registry.source(f.source(restoredFile))).claim.candidateIds,["other"]);
+});
+
+test("incomplete, unverified, changing and unsettled captures never register",async t=>{
+  const f=await registryFixture(t), {ports,request,registry}=f;
+  const capture=readAttestation=>bindExportRegistry({...ports,readAttestation}).registerExport(request({}));
+  await assert.rejects(capture(async()=>null));
+  await assert.rejects(capture(s=>ports.readAttestation({...s,nodesComplete:false})));
+  await assert.rejects(capture(s=>{f.remove();return ports.readAttestation(s);}));
+  f.db.exec("DELETE FROM v3_markers");
+  await assert.rejects(registry.registerExport(request({})));
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM registered_exports").get().n,0);
+  const g=await registryFixture(t);
+  g.control.queue({uid},"unresolved",{writerGeneration:6,id});
+  await assert.rejects(g.registry.registerExport(request({})));
+});
+
+test("signature substitution and changes during protected signing suppress release",async t=>{
+  const f=await registryFixture(t), {ports,registry,request}=f;
+  const file=await registry.registerExport(request({}));
+  await registry.requestGrant(await f.approve(file));
+  const sign=signMessage=>bindExportRegistry({...ports,signMessage}).source(f.source(file));
+  await assert.rejects(sign(async()=>new Uint8Array(64)));
+  const pin=f.owner.grantDigest;
+  await assert.rejects(sign(async bytes=>{f.owner.grantDigest=null;return ports.signMessage(bytes);}));
+  f.owner.grantDigest=pin;
+  await assert.rejects(sign(async bytes=>{f.remove();return ports.signMessage(bytes);}));
+  assert.equal(f.signed.length,2);
+});
+
+test("a rehashed registry substitution cannot borrow an existing independent attestation",async t=>{
+  const f=await registryFixture(t), {registry,request}=f;
+  await registry.registerExport(request({}));
+  const archive=JSON.parse(f.db.prepare("SELECT body FROM registered_exports").get().body);
+  const {integrity,...body}=archive.file;
+  body.data.nodes[0].title="Substitute";
+  const sourceDigest=await sha256(body);
+  archive.statement.sourceDigest=integrity.digest=sourceDigest;
+  f.db.prepare("INSERT INTO registered_exports VALUES(?,?,?)").run(uid,sourceDigest,canonicalJSON(archive));
+  assert.throws(()=>registry.getExport(request({sourceDigest})));
+  await assert.rejects(registry.requestGrant(await f.approve(archive.file)));
+  assert.equal(f.signed.length,0);
+});
+
+test("secret-bearing and over-budget snapshots are rejected without partial registration",async t=>{
+  for (const change of [{meta:{password:"synthetic"}},{content:"x".repeat(470000)}]) {
+    const f=await registryFixture(t);
+    for (const key of ["extra-1","extra-2"])
+      f.commit({kind:"upsert",id:key,node:{...f.node,...change,id:key}});
+    await assert.rejects(f.registry.registerExport(f.request({})));
+    assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM registered_exports").get().n,0);
+  }
 });
 
 test("current owner pin, policy, retirement, lifetime and both generations are mandatory",async()=>{

@@ -95,6 +95,12 @@ export function verifyMarkerLedger(events,current) {
   return latest;
 }
 
+export async function historyStatement({challenge,uid,origin,grant,attempt,events,exportCount,attemptCount}) {
+  return {domain:"second-brain/deletion-history/v1",coverage:"inception-through-read",
+    challenge,uid,origin,grantDigest:await sha256(grant),attemptDigest:attempt ? await sha256(attempt) : null,
+    count:events.length,eventsDigest:await sha256(events),exportCount,attemptCount};
+}
+
 // The independent authority attests an exhaustive, ordered, account-inception
 // log through this challenged read, including the export and attempt cuts.
 // The reader must also return the actual complete current marker collection.
@@ -115,9 +121,7 @@ export async function assessMigration({db,historyKey,challenge,evidence}) {
     exportCount >= 0 && exportCount <= events.length &&
     (attempt ? Number.isSafeInteger(attemptCount) && exportCount <= attemptCount &&
       attemptCount <= events.length : attemptCount === null));
-  const proof = {domain:"second-brain/deletion-history/v1",coverage:"inception-through-read",
-    challenge,uid,origin,grantDigest:await sha256(grant),attemptDigest:attempt ? await sha256(attempt) : null,
-    count:events.length,eventsDigest:await sha256(events),exportCount,attemptCount};
+  const proof = await historyStatement({challenge,uid,origin,grant,attempt,events,exportCount,attemptCount});
   requireHistory(await crypto.subtle.verify({name:"ECDSA",hash:"SHA-256"},historyKey,
     Buffer.from(signature,"hex"),new TextEncoder().encode(canonicalJSON(proof))));
 
