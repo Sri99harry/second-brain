@@ -764,7 +764,12 @@ function onDeletionSnapshot(snapshot, token = session) {
       }
       list = [...map.values()];
     }
-    reconcileMarkers(list, { authoritative: true, preserveLocal: true });
+    // Only a settled, full collection listener can establish local coverage.
+    // Startup resets, deltas and individual transaction reads cannot.
+    const owner = uid;
+    const recoveryView = {uid:owner, snapshot, current:() =>
+      isCurrentSession(token) && uid === owner && barrierOpen && deletionsReady};
+    reconcileMarkers(list, { authoritative: true, preserveLocal: true, recoveryView });
     // A live node document may have arrived while this marker was still active.
     // Once the marker is gone or superseded, re-apply the held server copy so
     // the final state does not depend on listener callback order.

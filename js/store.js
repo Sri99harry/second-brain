@@ -193,6 +193,57 @@ function sameRestorationMeta(a, b) {
 const restorationRevisions = new Map();
 const conflicts = new Map();
 let deletionMarkers = new Map();
+let recoveryIndex = null;
+let markerEpoch = 0;
+const markerKey = uid => "sb:v1:recovery-deletions:" + uid;
+
+// Recovery excludes every observed marker ID forever, including intentional
+// restorations. Never replay this index into ordinary V3 reconciliation.
+function rememberDeletionIds(incoming, list, fullView) {
+  markerEpoch++;
+  const uid = ownerGrant?.uid;
+  if (!uid || (!incoming.size && !fullView)) {
+    if (recoveryIndex) recoveryIndex.current = null;
+    return;
+  }
+  try {
+    const key = markerKey(uid);
+    const raw = localStorage.getItem(key);
+    if (!recoveryIndex) {
+      const saved = raw === null ? {version:1, uid, ids:[]} : JSON.parse(raw);
+      if (saved.version !== 1 || saved.uid !== uid || !Array.isArray(saved.ids) ||
+          saved.ids.some(id => typeof id !== "string" || !id || id.includes("/")) ||
+          new Set(saved.ids).size !== saved.ids.length) throw Error("Invalid deletion index");
+      recoveryIndex = {raw, ids:new Set(saved.ids)};
+    }
+    const index = recoveryIndex;
+    index.current = null;
+    if (index.failed || raw !== index.raw || !hasLocalOwner(uid)) throw Error("Deletion index changed");
+    const before = index.ids.size;
+    for (const id of incoming.keys()) index.ids.add(id);
+    if (raw === null || before !== index.ids.size) {
+      const next = JSON.stringify({version:1, uid, ids:[...index.ids].sort()});
+      // No quota pruning or repairs for optional recovery evidence.
+      writeOwnedStorage(key,next);
+      if (localStorage.getItem(key) !== next) throw Error("Deletion index not durable");
+      index.raw = next;
+    }
+    const snapshot = fullView?.snapshot;
+    if (fullView?.uid === uid && index.ids.size === incoming.size &&
+        typeof fullView.current === "function" && snapshot?.metadata?.fromCache === false &&
+        snapshot.metadata.hasPendingWrites === false && snapshot.size === incoming.size &&
+        Array.isArray(snapshot.docs) && snapshot.docs.length === incoming.size &&
+        snapshot.docs.every((doc,i) => {
+          const marker = doc.data();
+          return doc.ref?.parent?.path === "users/" + uid + "/deletions" &&
+            doc.id === list[i].id && (!Object.hasOwn(marker, "id") || marker.id === doc.id) &&
+            typeof marker.deletedAt === "string" && !!marker.deletedAt;
+        })) index.current = fullView.current;
+  } catch {
+    // Keep ordinary deletion handling independent of recovery storage failures.
+    recoveryIndex = {failed:true};
+  }
+}
 
 // Firebase auth supplies the UID to authorizeLocalOwner. The durable record
 // binds this single local store to that UID; sync-owner alone is not proof.
@@ -312,6 +363,7 @@ export function closeStore() {
   writerLease = null;
   ownershipEpoch++;
   ownerGrant = null;
+  recoveryIndex = null;
   storeOpen = false;
   nodes = [];
   settings = {...DEFAULT_SETTINGS};
@@ -601,13 +653,14 @@ const markerSource = new Map();
 // transaction acknowledgements: incoming markers never replace a newer known
 // revision; equal revisions keep provenance; local acknowledgements a snapshot
 // has not caught up with survive a preserveLocal snapshot.
-export function applyDeletionMarkers(list, { authoritative = true, preserveLocal = false } = {}) {
+export function applyDeletionMarkers(list, { authoritative = true, preserveLocal = false, recoveryView = null } = {}) {
   requireOpen();
   const incoming = new Map();
   for (const marker of Array.isArray(list) ? list : []) {
     const id = String(marker?.id ?? "");
     if (id) incoming.set(id, marker);
   }
+  rememberDeletionIds(incoming, list, authoritative && Array.isArray(list) && incoming.size === list.length && recoveryView);
   const accepted = new Set();
   const stale = new Set();
   if (authoritative) {
@@ -2540,7 +2593,7 @@ export function captureRecoveryDurableSnapshot(uid) {
       !Array.isArray(state.pending.pendingUpsertIds)) throw Error("Unsettled local writes");
   const keys = [NODES_KEY, DELETED_KEY, DELETION_OPS_KEY, RESTORE_IDS_KEY,
     RESTORATIONS_KEY, RESTORATION_REVISIONS_KEY, CONFLICTS_KEY, DRAFTS_KEY,
-    QUARANTINE_KEY, SYNC_ACKS_KEY, REV_SEQ_KEY, "sb:v1:restore-checks:" + uid];
+    QUARANTINE_KEY, SYNC_ACKS_KEY, REV_SEQ_KEY, "sb:v1:restore-checks:" + uid, markerKey(uid)];
   const raw = keys.map(key => localStorage.getItem(key));
   const read = (key, fallback) => {
     const value = raw[keys.indexOf(key)];
@@ -2581,11 +2634,17 @@ export function captureRecoveryDurableSnapshot(uid) {
   }
   state.pending.pendingUpsertIds = [...pendingIds];
   state.restorationReceipts = Object.fromEntries(receipts);
-  // Deletion markers are held in memory by the current store. They are not a
-  // complete durable history and cannot authorize publication.
-  state.markerCoverage = "memory-only";
+  const epoch = markerEpoch, storageGeneration = writerLease.generation;
+  const ownerRaw = ownerGrant.raw;
+  const index = recoveryIndex;
+  const capturedIds = new Set(state.deletionMarkers.map(m => m.id));
+  const verified = index?.current?.() === true && index.raw === raw[keys.indexOf(markerKey(uid))] &&
+    capturedIds.size === state.deletionMarkers.length && capturedIds.size === index.ids.size &&
+    state.deletionMarkers.every(m => index.ids.has(m.id));
+  state.markerCoverage = verified ? "verified" : "memory-only";
   const matches = () => {
-    try { return !cinemaPresent() && keys.every((key,i) => localStorage.getItem(key) === raw[i]); }
+    try { return epoch === markerEpoch && generation() === storageGeneration && ownerRecord()?.raw === ownerRaw &&
+      !cinemaPresent() && keys.every((key,i) => localStorage.getItem(key) === raw[i]); }
     catch { return false; }
   };
   if (!matches()) throw Error("Local recovery snapshot changed");

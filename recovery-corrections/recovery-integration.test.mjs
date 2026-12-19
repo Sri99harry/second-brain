@@ -7,7 +7,7 @@ import {bindSourceProvenance} from "./recovery-source.mjs";
 import {bindAttemptProvenance} from "./recovery-attempt.mjs";
 import {bindManifestOperations} from "./recovery-manifest.mjs";
 import {createRecoveryCoordinator} from "./recovery-journal.mjs";
-import {authorizeLocalOwner,boot,closeStore,waitForWriterRelease,captureRecoveryDurableSnapshot,saveDetailed,markSynced,pendingSyncIds} from "../js/store.js";
+import {authorizeLocalOwner,boot,closeStore,waitForWriterRelease,captureRecoveryDurableSnapshot,applyDeletionMarkers,saveDetailed,markSynced,pendingSyncIds} from "../js/store.js";
 
 function fixture() {
   let live=true, raw=JSON.stringify({version:1,state:"owned",uid:"test-owner"}), generation=4;
@@ -287,7 +287,7 @@ test("independent suspension prevents entry",async()=>{
   await assert.rejects(withControlledRecoveryHandoff(f.host,()=>assert.fail("entered")),/expired/);
   assert.equal(f.aborted(),0);
 });
-test("real store inspection detects durable changes without rewriting data",async()=>{
+async function withMarkerStore(run) {
   const data=new Map([["sb:v1:local-owner-v1",JSON.stringify({version:1,state:"owned",uid:"test-owner"})],
     ["sb:v1:nodes","[]"],["sb:v1:seeded","1"]]);
   const storage={get length(){return data.size;},key:i=>[...data.keys()][i]??null,
@@ -304,13 +304,134 @@ test("real store inspection detects durable changes without rewriting data",asyn
   try {
     assert.equal((await authorizeLocalOwner({uid:"test-owner"})).ok,true);
     boot();
-    const snapshot=captureRecoveryDurableSnapshot("test-owner");
+    await run(data,storage);
+  } finally {closeStore();await waitForWriterRelease();}
+}
+
+const markerOwner="test-owner", indexKey="sb:v1:recovery-deletions:"+markerOwner;
+const deleted={id:"gone",state:"deleted",deletedAt:"2026-01-01"};
+const restored={...deleted,id:"back",state:"superseded",supersededAt:"2026-01-02"};
+const capture=()=>captureRecoveryDurableSnapshot(markerOwner);
+function observe(list,change=()=>{}) {
+  const view={uid:markerOwner,current:()=>true,snapshot:{
+    metadata:{fromCache:false,hasPendingWrites:false},size:list.length,
+    docs:list.map(m=>({id:m.id,ref:{parent:{path:"users/test-owner/deletions"}},data:()=>m}))
+  }};
+  change(view);
+  return applyDeletionMarkers(list,{authoritative:true,preserveLocal:true,recoveryView:view});
+}
+async function restart() {
+  closeStore();await waitForWriterRelease();
+  assert.ok((await authorizeLocalOwner({uid:markerOwner})).ok);boot();
+}
+
+test("real store inspection detects durable changes without rewriting data",()=>withMarkerStore(async(data,storage)=>{
+    const snapshot=capture();
     const before=[...data];assert.equal(snapshot.inspect().markerCoverage,"memory-only");
     assert.deepEqual([...data],before);
     storage.setItem("sb:v1:write-drafts",JSON.stringify([{draftId:"external"}]));
     assert.equal(snapshot.matches(),false);assert.throws(()=>snapshot.inspect(),/changed/);
-  } finally {closeStore();await waitForWriterRelease();}
-});
+}));
+
+test("marker exclusions survive restart, omissions and explicit V3 restoration",()=>withMarkerStore(async data=>{
+  let ready=false;
+  observe([deleted,restored],v=>v.current=()=>ready);
+  assert.equal(capture().inspect().markerCoverage,"memory-only");
+  ready=true;
+  const pinned=capture();
+  assert.equal(pinned.inspect().markerCoverage,"verified");
+  const original=data.get(indexKey);
+  assert.deepEqual(JSON.parse(original).ids,["back","gone"]);
+  await restart();
+  assert.equal(capture().inspect().markerCoverage,"memory-only");
+  observe([]);
+  assert.equal(capture().inspect().markerCoverage,"memory-only");
+  assert.equal(data.get(indexKey),original);
+  assert.equal(pinned.matches(),false);
+  observe([deleted,restored]);
+  const f=fixture();f.host.captureSnapshot=capture;
+  await withControlledRecoveryHandoff(f.host,async scope=>{
+    for (const id of ["gone","back"]) assert.equal(scope.isLocallyClear(markerOwner,id),false);
+    assert.equal(scope.isLocallyClear(markerOwner,"fresh"),true);
+    data.delete(indexKey);
+    assert.throws(()=>scope.isLocallyClear(markerOwner,"fresh"),/changed/);
+  });
+}));
+
+test("only complete settled owner snapshots can clear local marker coverage",()=>withMarkerStore(async()=>{
+  observe([]);
+  assert.equal(capture().inspect().markerCoverage,"verified");
+  applyDeletionMarkers([],{authoritative:true});
+  assert.equal(capture().inspect().markerCoverage,"memory-only");
+  applyDeletionMarkers([deleted],{authoritative:false});
+  observe([]);
+  assert.equal(capture().inspect().markerCoverage,"memory-only");
+  for(const change of [v=>v.uid="other",v=>v.current=()=>false,v=>v.snapshot.size++,
+    v=>v.snapshot.metadata.fromCache=true,v=>v.snapshot.metadata.hasPendingWrites=true,
+    v=>v.snapshot.docs[0].ref.parent.path="users/other/deletions",
+    v=>v.snapshot.docs[0].data=()=>({...deleted,id:"other"})]){
+    observe([deleted],change);
+    assert.equal(capture().inspect().markerCoverage,"memory-only");
+  }
+  observe([deleted,deleted]);
+  assert.equal(capture().inspect().markerCoverage,"memory-only");
+  observe([deleted]);
+  const before=capture();
+  assert.equal(before.inspect().markerCoverage,"verified");
+  applyDeletionMarkers([restored],{authoritative:false});
+  assert.equal(before.matches(),false);
+}));
+
+test("damaged or unwritable exclusion storage never authorizes clearance",()=>withMarkerStore(async(data,storage)=>{
+  for(const bad of ["{",JSON.stringify({version:1,uid:"other",ids:[]}),
+      JSON.stringify({version:1,uid:markerOwner,ids:["gone","gone"]})]){
+    data.set(indexKey,bad);await restart();
+    observe([deleted]);
+    assert.equal(capture().inspect().markerCoverage,"memory-only");
+    assert.equal(data.get(indexKey),bad);
+  }
+  data.delete(indexKey);
+  const write=storage.setItem;
+  for(const fail of [()=>{},()=>{throw Error("quota");}]){
+    await restart();
+    storage.setItem=(k,v)=>k===indexKey?fail():write(k,v);
+    assert.ok(observe([deleted]).active.has("gone"));
+    assert.equal(capture().inspect().markerCoverage,"memory-only");
+  }
+}));
+
+test("V3 listener needs both server snapshots and loses coverage on disconnect",()=>withMarkerStore(async data=>{
+  const {registerHooks}=await import("node:module");
+  const firebase=new URL("../js/firebase.js",import.meta.url).href;
+  const hooks=registerHooks({load(url,context,next){
+    if(url!==firebase)return next(url,context);
+    return {shortCircuit:true,format:"module",source:`
+      export const configured=true,db={},listeners={};
+      export const nodesCollection=()=>"nodes",deletionsCollection=()=>"deletions";
+      export const nodeDocument=null,deletionDocument=null,getDocsFromServer=null,runTransaction=null;
+      export const onSnapshot=(kind,opts,next)=>{listeners[kind]=next;return ()=>{};};
+    `};
+  }});
+  const previous=globalThis.window;
+  globalThis.window=new EventTarget();
+  let sync;
+  try {
+    data.set("sb:v1:sync-owner",markerOwner);
+    sync=await import("../js/sync.js");
+    const {listeners}=await import(firebase);
+    await sync.startSync({uid:markerOwner});
+    const metadata={fromCache:false,hasPendingWrites:false};
+    listeners.deletions({metadata,size:1,docs:[{id:deleted.id,data:()=>deleted,
+      ref:{parent:{path:"users/test-owner/deletions"}}}]});
+    assert.equal(capture().inspect().markerCoverage,"memory-only");
+    listeners.nodes({metadata,size:0,docs:[],docChanges:()=>[]});
+    assert.equal(capture().inspect().markerCoverage,"verified");
+    window.dispatchEvent(new Event("offline"));
+    assert.equal(capture().inspect().markerCoverage,"memory-only");
+  } finally {
+    sync?.stopSync();hooks.deregister();globalThis.window=previous;
+  }
+}));
 
 import {recoveryDocumentIssue} from "./recovery-document.mjs";
 test("exact publication documents must satisfy application and reviewed rule constraints",()=>{
