@@ -100,9 +100,9 @@ test("strict authenticated intents have no mutation endpoints or caller-selected
     assert.throws(()=>protectedPaths(uid,operationId,grant.sourceDigest,bad));
 });
 
-async function registryFixture(t) {
-  const f=await fixture(), db=f.ports.db;
-  t.after(()=>db.close());
+async function registryFixture(t,database) {
+  const f=await fixture(database), db=f.ports.db;
+  t.after(()=>{if(db.isOpen) db.close();});
   db.prepare("INSERT INTO recovery_history VALUES(?,?,?)").run(uid,0,canonicalJSON("synthetic-origin"));
   const write=bindOrdinaryV3(f.ports), auth={uid,writerGrant:f.writer};
   let seq=0;
@@ -135,6 +135,196 @@ async function registryFixture(t) {
   const source=file=>request({operationId,backupInput:canonicalJSON(file)});
   return {...f,db,ports,registry,request,approve,source,remove,restore,commit,node};
 }
+
+async function publicationFixture(t,{database,missing=true,authorize=true}={}) {
+  const f=await registryFixture(t,database);
+  const file=await f.registry.registerExport(f.request({}));
+  await f.registry.requestGrant(await f.approve(file));
+  if (authorize) await f.registry.source(f.source(file));
+  // Model a missing synthetic destination record after the original export.
+  // Only this disposable fixture can remove a row without a deletion marker.
+  if (missing) f.db.prepare("DELETE FROM v3_records WHERE owner=? AND id=?").run(uid,id);
+  const contentDigest=await sha256(file.data.nodes.find(n=>n.id===id));
+  const action=(attemptId="try-1")=>f.request({operationId,attemptId,id,contentDigest});
+  const receipt=(attemptId="try-1")=>f.request({operationId,attemptId,backupInput:canonicalJSON(file)});
+  const target=()=>f.db.prepare("SELECT body FROM v3_records WHERE owner=? AND id=?").get(uid,id)?.body;
+  const outcomes=()=>f.db.prepare("SELECT count(*) AS n FROM registered_attempts").get().n;
+  return {...f,file,action,receipt,target,outcomes};
+}
+
+test("create once, survive restart before signing and retrieve the original signed observation",async t=>{
+  const dir=mkdtempSync(join(tmpdir(),"synthetic-publication-")),path=join(dir,"local.sqlite");
+  t.after(()=>{unlinkSync(path);rmdirSync(dir);});
+  const f=await publicationFixture(t,{database:new DatabaseSync(path)});
+  const result=await f.registry.create(f.action());
+  assert.equal(result.result,"created");
+  const original=f.file.data.nodes.find(n=>n.id===id);
+  assert.deepEqual(JSON.parse(f.target()),original);
+  f.db.close();
+  const db=new DatabaseSync(path);
+  try {
+    const ports={...f.ports,db};
+    const registry=bindExportRegistry(ports);
+    assert.deepEqual(await registry.create(f.action()),result);
+    assert.deepEqual(await registry.cancel(f.action()),result);
+    await assert.rejects(registry.create(f.action("new-id")));
+    await assert.rejects(bindExportRegistry({...ports,signMessage:async()=>{throw Error("offline");}})
+      .receipt(f.receipt()),/offline/);
+    const proof=await registry.receipt(f.receipt());
+    assert.equal(proof.claim.kind,"creation-confirmed");
+    assert.deepEqual(proof.claim.observation.serverNode,original);
+    assert.ok(await crypto.subtle.verify(algorithm,keys.publicKey,Buffer.from(proof.signature,"hex"),
+      new TextEncoder().encode(canonicalJSON(proof.claim))));
+    const offline=bindExportRegistry({...ports,signMessage:async()=>{throw Error("unexpected signing");}});
+    assert.deepEqual(await offline.receipt(f.receipt()),proof);
+    for (const table of ["registered_attempts","registered_reservations","registered_sources","registered_receipts"])
+      for (const sql of ["DELETE FROM "+table,"UPDATE "+table+" SET body='x'",
+        "INSERT OR REPLACE INTO "+table+" SELECT * FROM "+table])
+        assert.throws(()=>db.exec(sql),/immutable/);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM registered_attempts").get().n,1);
+  } finally {db.close();}
+});
+
+test("cancel closes a dispatched attempt before a late create, only a new attempt can succeed",async t=>{
+  const f=await publicationFixture(t);
+  let signal,release;
+  const started=new Promise(r=>{signal=r;}), wait=new Promise(r=>{release=r;});
+  const delayed=bindExportRegistry({...f.ports,readAttestation:async statement=>{
+    signal();await wait;return f.ports.readAttestation(statement);
+  }});
+  const flight=delayed.create(f.action());
+  await started;
+  await assert.rejects(f.registry.receipt(f.receipt()));
+  await assert.rejects(f.registry.create(f.action("competing")));
+  await assert.rejects(f.registry.cancel(f.action("competing")));
+  const cancelled=await f.registry.cancel(f.action());
+  assert.equal(cancelled.result,"cancelled");
+  release();
+  assert.deepEqual(await flight,cancelled);
+  assert.equal(f.target(),undefined);
+  const proof=await f.registry.receipt(f.receipt());
+  assert.equal(proof.claim.kind,"definitive-non-commit");
+  assert.equal((await f.registry.create(f.action("fresh"))).result,"created");
+  assert.deepEqual(await f.registry.create(f.action()),cancelled);
+  assert.deepEqual(await f.registry.receipt(f.receipt()),proof);
+  assert.equal(f.outcomes(),2);
+});
+
+test("interrupted reservation persists and cannot move to another approved candidate",async t=>{
+  const f=await registryFixture(t);
+  const file=await f.registry.registerExport(f.request({}));
+  await f.registry.requestGrant(await f.approve(file,[id,"other"]));
+  await f.registry.source(f.source(file));
+  const action=async (which,attemptId)=>f.request({operationId,attemptId,id:which,
+    contentDigest:await sha256(file.data.nodes.find(n=>n.id===which))});
+  const original=await action(id,"first");
+  const interrupted=bindExportRegistry({...f.ports,readAttestation:async()=>{throw Error("interrupted");}});
+  await assert.rejects(interrupted.create(original),/interrupted/);
+  const resumed=bindExportRegistry(f.ports);
+  await assert.rejects(resumed.create(await action(id,"second")));
+  await assert.rejects(resumed.cancel(await action("other","first")));
+  assert.equal((await resumed.create(await action("other","second"))).result,"skipped");
+  assert.equal((await resumed.cancel(original)).result,"skipped");
+  assert.equal((await resumed.create(original)).result,"skipped");
+});
+
+test("concurrent retries settle once and a later V3 deletion never permits recreation",async t=>{
+  const f=await publicationFixture(t);
+  const [a,b]=await Promise.all([f.registry.create(f.action()),f.registry.create(f.action())]);
+  assert.deepEqual(a,b);
+  assert.equal(a.result,"created");
+  const marker=f.remove();
+  assert.equal(f.target(),null);
+  assert.deepEqual(await f.registry.cancel(f.action()),a);
+  await assert.rejects(f.registry.create(f.action("again")));
+  const receipt=await f.registry.receipt(f.receipt());
+  assert.equal(receipt.claim.kind,"creation-confirmed");
+  assert.equal(receipt.claim.observation.serverMarker,null);
+  assert.equal(f.target(),null);
+  assert.equal(f.outcomes(),1);
+  assert.deepEqual(JSON.parse(f.db.prepare("SELECT image FROM v3_markers").get().image),marker);
+});
+
+test("existing nodes and active or superseded markers skip without any mutation",async t=>{
+  for (const mode of ["live","active","superseded"]) {
+    const f=await publicationFixture(t,{missing:false});
+    if (mode==="live") f.commit({kind:"upsert",id,baseRev:1,
+      node:{...f.node,rev:2,title:"Destination edit",updatedAt:"2026-12-02T00:00:00Z"}});
+    else {
+      const marker=f.remove();
+      if (mode==="superseded") f.restore(marker);
+    }
+    const state=()=>["v3_records","v3_markers","recovery_history","v3_outbox"].map(table=>
+      f.db.prepare("SELECT * FROM "+table).all());
+    const before=state();
+    const result=await f.registry.create(f.action());
+    assert.equal(result.result,"skipped");
+    assert.deepEqual(await f.registry.cancel(f.action()),result);
+    const {claim}=await f.registry.receipt(f.receipt());
+    assert.equal(claim.kind,"skip-verified");
+    assert.equal(claim.skipReason,mode==="live" ? "already-exists-on-destination" : "deletion-marker-present");
+    assert.deepEqual(state(),before);
+  }
+});
+
+test("marker changes during attestation require a fresh decision and revocation blocks receipt release",async t=>{
+  const f=await publicationFixture(t,{missing:false});
+  const race=bindExportRegistry({...f.ports,readAttestation:async statement=>{
+    f.remove();
+    return f.ports.readAttestation(statement);
+  }});
+  await assert.rejects(race.create(f.action()));
+  assert.equal(f.outcomes(),0);
+  assert.equal((await f.registry.create(f.action())).result,"skipped");
+  const revoked=bindExportRegistry({...f.ports,signMessage:async bytes=>{
+    f.control.revoke(uid,7);
+    return f.ports.signMessage(bytes);
+  }});
+  await assert.rejects(revoked.receipt(f.receipt()));
+  assert.equal(f.db.prepare("SELECT count(*) AS n FROM registered_receipts").get().n,0);
+  assert.equal(f.target(),null);
+  assert.equal(f.outcomes(),1);
+});
+
+test("attempt or owner substitution, unsigned sources, altered history and expired grants fail closed",async t=>{
+  const f=await publicationFixture(t,{authorize:false});
+  await assert.rejects(f.registry.create(f.action()));
+  await f.registry.source(f.source(f.file));
+  for (const change of [{id:"other"},{operationId:"other"},{contentDigest:"0".repeat(64)},{node:f.node}])
+    await assert.rejects(f.registry.create(f.request({...f.action().data,...change})));
+  await assert.rejects(f.registry.cancel({...f.action(),auth:{uid:"other"}}));
+  await assert.rejects(bindExportRegistry({...f.ports,now:()=>20}).create(f.action()));
+  await assert.rejects(bindExportRegistry({...f.ports,readAttestation:async()=>"0".repeat(128)}).create(f.action()));
+  assert.equal(f.target(),undefined);
+  assert.equal(f.outcomes(),0);
+  await f.registry.cancel(f.action());
+  await assert.rejects(f.registry.receipt(f.request({...f.receipt().data,backupInput:"{}"})));
+  await assert.rejects(f.registry.receipt({...f.receipt(),auth:{uid:"other"}}));
+  f.control.revoke(uid,7);
+  await assert.rejects(f.registry.receipt(f.receipt()));
+  await assert.rejects(f.registry.create(f.action("later")));
+});
+
+test("late revocation, competing ordinary writes and persistence faults cannot leave a partial create",async t=>{
+  for (const sql of [
+    "BEFORE INSERT ON registered_attempts BEGIN SELECT RAISE(ABORT,'fault'); END",
+    "AFTER INSERT ON registered_attempts BEGIN UPDATE v3_authority SET writerGeneration=8; END",
+    "AFTER INSERT ON registered_attempts BEGIN UPDATE v3_records SET rev=99; END"
+  ]) {
+    const f=await publicationFixture(t);
+    f.db.exec("CREATE TRIGGER interrupt "+sql);
+    await assert.rejects(f.registry.create(f.action()));
+    assert.equal(f.target(),undefined);
+    assert.equal(f.outcomes(),0);
+  }
+  const f=await publicationFixture(t);
+  const competing=bindExportRegistry({...f.ports,readAttestation:async statement=>{
+    f.commit({kind:"upsert",id,node:{...f.node,title:"Competing writer"}});
+    return f.ports.readAttestation(statement);
+  }});
+  assert.equal((await competing.create(f.action())).result,"skipped");
+  assert.equal(JSON.parse(f.target()).title,"Competing writer");
+});
 
 test("server export, owner retrieval, approved subset and pinned canonical v1 signature",async t=>{
   const f=await registryFixture(t), {registry,request}=f;

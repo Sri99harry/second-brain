@@ -990,3 +990,9 @@ The candidate provides no production transport or server restoration. Client-wri
 - Added owner-scoped create-only SQLite export and grant registrations. The isolated server builds settled account v2 files, verifies independent capture and history evidence, and checks the exact approved candidate set against existing provenance, retirement and deletion gates.
 - Revalidated stored evidence around the protected signing call. Only synthetic test keys were used. Production identity, approval, attestation and Cloud KMS integrations remain external. See recovery-corrections/BACKEND.md.
 - Focused backend-contracts, recovery-source, ordinary-v3 and writer-migration tests passed 36/36. Covered forged files and registrations, incomplete captures, unauthorized subsets, active and superseded markers, size limits and changes during signing. No live changes, activation, production access, billing, provisioning, push or deployment. Batch 5 has not started.
+
+### Transactional create-only recovery · Batch 5 from 7465e06
+
+- Added local durable attempt reservations, verified source pins, atomic create/skip/cancel outcomes and idempotent signed receipt retrieval. Rechecked grant, generation, retirement and authoritative marker history around the SQLite transaction. Only an absent unmarked target can receive the exact exported node.
+- Focused backend-contracts, recovery-source, ordinary-v3 and writer-migration tests passed 44/44. Covered disk restart, interrupted signing, delayed creates, concurrent retries, conflicting attempts, marker races, rollback, immutable evidence and generation revocation.
+- Synthetic data and signing only. No live publication, host integration, import or recovery activation, billing, provisioning, production access, push or deployment. Batch 6 has not started.

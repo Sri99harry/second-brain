@@ -1,4 +1,4 @@
-# Recovery backend contracts · Through Batch 4
+# Recovery backend contracts · Through Batch 5
 
 Local ES modules only. No callable registration, SDK initialization, production keys or app imports of the backend. See [the existing handoff](INTEGRATION.md) for the independent client gates.
 
@@ -12,20 +12,30 @@ Only a trusted Firebase callable host may supply verified `request.auth.uid`. Th
 | getExport | sourceDigest | Retrieve an immutable owner-scoped file after verifying the registration |
 | requestGrant | sourceDigest, candidateIds, storageGeneration | Check the exact independently approved subset and register its operation once |
 | source | operationId, backupInput | Derive verified-source from settled account v2 evidence |
-| receipt | operationId, attemptId, backupInput | Derive a terminal claim from closed evidence |
-| create, cancel | operationId, attemptId, id, contentDigest | Parse only. No target payload or outcome accepted |
+| receipt | operationId, attemptId, backupInput | Verify the closed transaction and return its signed v1 claim |
+| create, cancel | operationId, attemptId, id, contentDigest | Reserve and close one local attempt. No target payload or outcome accepted |
 
 `backupInput` is serialized JSON for comparison. The host calls `readAtomic(uid, operationId, attemptId, challenge)` with a fresh random challenge. The adapter must load the grant by owner and operation, then resolve its export by digest within the same consistent server view. It must independently verify current policy and retirement evidence. Missing or inconsistent evidence fails closed. Synthetic flags cannot establish these facts.
 
 ## Local export registry
 
-[export-registry.mjs](export-registry.mjs) exposes only the first four interfaces above. The backend generates the export ID and timestamp. It reads all owner records, checks identity, revisions and marker consistency, and derives the revision high-water from retained record and field revisions. An unsettled queue, missing evidence, unsupported record, detected secret or oversized archive blocks registration. The 900 KiB budget includes the registration statement and signature.
+[export-registry.mjs](export-registry.mjs) exposes the interfaces above only to the isolated local host. The backend generates the export ID and timestamp. It reads all owner records, checks identity, revisions and marker consistency, and derives the revision high-water from retained record and field revisions. An unsettled queue, missing evidence, unsupported record, detected secret or oversized archive blocks registration. The 900 KiB budget includes the registration statement and signature.
 
 The trusted history authority must independently confirm the complete account capture and historical coverage. Its signed registration binds the full file digest, account incarnation and ordered history prefix. The host passes the generated export ID and time so the authority can reconstruct the file. Registration compares the complete account again under the SQLite writer lock before insertion. Retrieval verifies the signature, digest, owner and retained prefix. The original file stays immutable after later edits or deletions.
 
 The synchronous host lookup `readApproval(uid)` supplies the current protected owner pin and grant. Request data cannot establish approval. Grant registration requires the approved source, storage generation and exact candidate set, the existing provenance checks, verified retirement and fresh history evidence. Reopening an operation requires its unchanged registered grant and current approval. Both active and superseded deletions exclude a candidate even after export.
 
 The host rechecks approval, history and retirement before signing and before returning the verified signature. Tests alone provide synthetic approval, attestation and signing implementations. Production Firebase identity verification, independent attestation and Cloud KMS remain external boundaries. Source approval cannot create a node or establish an attempt outcome.
+
+## Local transactional recovery
+
+The registry retains the verified source claim and signature. Each create or cancel request must match that claim, the immutable export and the current grant. A durable reservation binds the owner, operation, attempt, record and digest. An interruption leaves the same attempt available for retry or cancellation. Only a closed cancellation permits a fresh attempt for that candidate.
+
+After fresh history verification, one SQLite writer transaction rechecks authority, generation, approval, retirement, pending work and ledger consistency. It reads the target and current marker, inserts the exact exported document only for an absent, unmarked create, and stores the outcome with both observed images and the history sequence. Existing nodes and either marker state yield an unchanged skip. A cancellation on absence closes the attempt without writing a node. A conflicting or delayed call returns the already closed result. Failed transactions leave no partial publication.
+
+The create and cancel responses are summaries. Obtain proof through the separate receipt interface. It rechecks the immutable reservation and outcome against the original source and the attested transaction boundary. Signing runs after commit. An interrupted signing call can be retried without repeating publication. Verified signatures are retained and rechecked before reuse. Expired or revoked authority blocks release.
+
+Only the synthetic fixtures model a missing destination by removing a test row after export. There is no corresponding deletion shortcut in the adapter. Live host integration and recovery activation remain disabled.
 
 ## Historical coverage and migration eligibility
 
@@ -48,7 +58,7 @@ Under `recoveryOwners/{uid}`, deny every client read and write, including descen
 | operations/{operationId} | Create once per owner. Bind exact candidate IDs, source, additions-only policy, storage and writer generations, retirement ID and server UTC millisecond validity interval [issuedAt, expiresAt) |
 | operations/{operationId}/attempts/{attemptId} | Create once. Bind grant digest, owner, operation, source, storage generation, record ID, content digest and before/after images to one closed outcome |
 
-Never reuse operation or attempt paths. Future commits must atomically check current authority and persist the attempt alongside the target decision. A cancellation must fence that same attempt. Retries must return the stored result. Created means absent to exact node, skipped means unchanged node or marker, cancelled means fenced non-commit with explicit absence. No absence-only retry. Expired or revoked grants block this interface pending reviewed re-entry.
+Never reuse operation or attempt paths. A future Firestore implementation must preserve the local reservation, transaction, uniqueness and signature retention guarantees. Include protected records for the source signature, reservation and signed receipt. No absence-only retry.
 
 Store each logical document as one unindexed canonical JSON string, capped locally at 900 KiB UTF-8 including both attempt images where applicable. [Firestore limits](https://firebase.google.com/docs/firestore/quotas) include 1 MiB per document, 1 MiB minus 89 bytes per field value, 1,500 bytes per ID and 6 KiB per document name. Check encoded document, index and aggregate transaction limits before any future writes. Reject oversized exports and outcomes before dispatch. Never truncate, split a transaction or rename IDs to fit. Larger exports need separate design review.
 

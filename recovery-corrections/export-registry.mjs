@@ -1,4 +1,4 @@
-// Isolated trusted host. No network, private keys, publication or receipt route.
+// Isolated local server. No network, private keys or live publication route.
 import {createHash,KeyObject,randomUUID,verify} from "node:crypto";
 import {canonicalJSON,createBackup,emptyPending} from "../backup-corrections/backup-format.mjs";
 import {inspectSecrets} from "../backup-corrections/destination-capture.mjs";
@@ -29,7 +29,8 @@ function transaction(db,fn) {
 }
 
 function initialize(db) {
-  for (const table of ["registered_exports","registered_grants"]) {
+  for (const table of ["registered_exports","registered_grants","registered_sources",
+    "registered_reservations","registered_attempts","registered_receipts"]) {
     db.exec(`CREATE TABLE IF NOT EXISTS ${table} (
       owner TEXT NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(owner,id));
       CREATE TRIGGER IF NOT EXISTS ${table}_once BEFORE INSERT ON ${table}
@@ -40,6 +41,11 @@ function initialize(db) {
       CREATE TRIGGER IF NOT EXISTS ${table}_fixed BEFORE UPDATE ON ${table}
         BEGIN SELECT RAISE(ABORT,'immutable registration'); END;`);
   }
+  db.exec(`CREATE INDEX IF NOT EXISTS reserved_recovery_candidate ON registered_reservations
+    (owner,json_extract(body,'$.input.operationId'),json_extract(body,'$.input.id'));
+    CREATE UNIQUE INDEX IF NOT EXISTS final_recovery_candidate ON registered_attempts
+    (owner,json_extract(body,'$.attempt.operationId'),json_extract(body,'$.attempt.id'))
+    WHERE json_extract(body,'$.attempt.result') IN ('created','skipped')`);
 }
 
 function readAccount(db,uid) {
@@ -144,24 +150,33 @@ export function bindExportRegistry({db,issuer,publicKey,historyKey,retirementKey
       current:account.data.deletionMarkers,exportCount,attemptCount:null};
     return {uid,owner,grant,snapshot,history,file};
   }
-  async function evidenceFor(view,challenge) {
+  async function evidenceFor(view,challenge,closed) {
     const {uid,owner,grant,snapshot,history}=view;
     await validateOperationGrant(owner,grant,uid,grant.operationId,now(),ports);
-    const statement=await historyStatement({challenge,uid,grant,...history});
+    const cut={...history,attemptCount:closed?.attemptCount ?? null};
+    const statement=await historyStatement({challenge,uid,grant,...cut,attempt:closed?.attempt});
     const signature=await readAttestation(detach(statement));
-    return {uid,owner,grant,snapshot,history:{...history,signature}};
+    return {uid,owner,grant,snapshot,history:{...cut,signature},
+      ...(closed ? {attempt:closed.attempt} : {})};
   }
-  function unchanged(view,registered) {
+  function checkCurrent(view,registered) {
     const {uid,grant,history}=view;
+    check(digest(capture(uid,grant.operationId,registered))===digest(view));
+    const time=now();
+    check(time>=grant.issuedAt && time<grant.expiresAt &&
+      requireRetirement(ports,grant,time)===history.origin);
+  }
+  function unchanged(view,registered,commit) {
     return transaction(db,()=>{
-      check(digest(capture(uid,grant.operationId,registered))===digest(view));
-      const time=now();
-      check(time>=grant.issuedAt && time<grant.expiresAt &&
-        requireRetirement(ports,grant,time)===history.origin);
+      checkCurrent(view,registered);
       if (!registered) {
         db.prepare("INSERT INTO registered_grants VALUES(?,?,?)")
-          .run(uid,grant.operationId,canonicalJSON(grant));
+          .run(view.uid,view.grant.operationId,canonicalJSON(view.grant));
       }
+      if (!commit) return;
+      const result=commit();
+      checkCurrent(view,registered);
+      return result;
     });
   }
   async function requestGrant(request) {
@@ -176,21 +191,134 @@ export function bindExportRegistry({db,issuer,publicKey,historyKey,retirementKey
     unchanged(view,false);
     return Object.freeze({operationId:grant.operationId,sourceDigest});
   }
-  async function source(request) {
-    const {uid,operationId}=parseRecoveryRequest("source",request);
+  function readClosed(uid,key) {
+    const row=db.prepare("SELECT body FROM registered_attempts WHERE owner=? AND id=?").get(uid,key);
+    if (!row) return null;
+    const closed=JSON.parse(row.body);
+    const {operationId,attemptId,id,contentDigest,grantDigest}=closed.attempt;
+    const reservation=db.prepare("SELECT body FROM registered_reservations WHERE owner=? AND id=?").get(uid,key);
+    check(closed.attempt.uid===uid && key===canonicalJSON([operationId,attemptId]) &&
+      reservation?.body===canonicalJSON({input:{uid,operationId,attemptId,id,contentDigest},grantDigest}));
+    return closed;
+  }
+  function readSource(uid,operationId) {
+    const row=db.prepare("SELECT body FROM registered_sources WHERE owner=? AND id=?").get(uid,operationId);
+    return row ? JSON.parse(row.body) : null;
+  }
+  function approved(view,input,expected) {
+    const {uid,operationId,id,contentDigest}=input;
+    const signed=readSource(uid,operationId);
+    check(signed && signed.claim.issuer===issuer && digest(signed.claim)===digest(expected) &&
+      signed.claim.candidateIds.includes(id) && signed.claim.candidateDigests[id]===contentDigest &&
+      verify("sha256",Buffer.from(canonicalJSON(signed.claim)),{key:KeyObject.from(publicKey),
+        dsaEncoding:"ieee-p1363"},Buffer.from(signed.signature,"hex")));
+    const node=view.snapshot.data.nodes.find(n=>n.id===id);
+    check(node && !recoveryDocumentIssue(node) && digest(node)===contentDigest);
+    return node;
+  }
+
+  // An interrupted request owns this candidate until the same attempt closes.
+  // Retain old reservations so an ID can never be rebound to another payload.
+  function reserve(view,input,key,expected) {
+    const {uid,operationId,id}=input;
+    approved(view,input,expected);
+    const pin=canonicalJSON({input,grantDigest:view.owner.grantDigest});
+    const existing=db.prepare("SELECT body FROM registered_reservations WHERE owner=? AND id=?").get(uid,key);
+    if (existing) {
+      check(existing.body===pin);
+      return readClosed(uid,key);
+    }
+    check(!db.prepare(`SELECT 1 FROM registered_reservations r
+      LEFT JOIN registered_attempts a ON a.owner=r.owner AND a.id=r.id
+      WHERE r.owner=? AND json_extract(r.body,'$.input.operationId')=?
+      AND json_extract(r.body,'$.input.id')=?
+      AND (a.id IS NULL OR json_extract(a.body,'$.attempt.result') IS NOT 'cancelled')`)
+      .get(uid,operationId,id));
+    db.prepare("INSERT INTO registered_reservations VALUES(?,?,?)").run(uid,key,pin);
+    return null;
+  }
+
+  // Close exactly once under the same writer lock as the conditional insert.
+  // An absence observation outside this transaction never authorizes retry.
+  async function settle(kind,request) {
+    const input=parseRecoveryRequest(kind,request);
+    const {uid,operationId,attemptId,id}=input;
+    const key=canonicalJSON([operationId,attemptId]);
     const view=transaction(db,()=>capture(uid,operationId,true));
+    await validateOperationGrant(view.owner,view.grant,uid,operationId,now(),ports);
+    const expected=await bindSourceProvenance({issuer,readServerEvidence:async()=>view})(operationId,view.file);
+    const replay=closed=>detach({...input,result:closed.attempt.result});
+    const prior=unchanged(view,true,()=>reserve(view,input,key,expected));
+    if (prior) return replay(prior);
+    const challenge=randomUUID(), evidence=await evidenceFor(view,challenge);
+    const history=await assessMigration({db,historyKey,challenge,evidence});
+    return unchanged(view,true,()=>{
+      const raced=readClosed(uid,key);
+      if (raced) return replay(raced);
+      const node=approved(view,input,expected);
+      const target=db.prepare("SELECT body FROM v3_records WHERE owner=? AND id=?");
+      const row=target.get(uid,id);
+      const marker=view.history.current.find(m=>m.id===id) ?? null;
+      check(history.excludedIds.includes(id)===!!marker);
+      const before={node:row?.body ? JSON.parse(row.body) : null,marker};
+      const result=row || marker ? "skipped" : kind==="cancel" ? "cancelled" : "created";
+      const after=result==="created" ? {node,marker:null} : before;
+      check(!inspectSecrets(after,"$.attempt").length);
+      const attempt={...input,...settled,sourceDigest:view.grant.sourceDigest,
+        storageGeneration:view.grant.storageGeneration,grantDigest:view.owner.grantDigest,
+        closed:true,immutable:true,lateCommitFenced:true,durableMarkerCoverage:"complete",
+        before,after,result};
+      const closed={attempt,attemptCount:history.count};
+      bounded(closed);
+      if (result==="created") {
+        db.prepare("INSERT INTO v3_records(owner,id,rev,createdAt,body) VALUES(?,?,?,?,?)")
+          .run(uid,id,node.rev,node.createdAt,canonicalJSON(node));
+      }
+      db.prepare("INSERT INTO registered_attempts VALUES(?,?,?)").run(uid,key,canonicalJSON(closed));
+      check(digest(readClosed(uid,key))===digest(closed) &&
+        target.get(uid,id)?.body===(result==="created" ? canonicalJSON(node) : row?.body));
+      return replay(closed);
+    });
+  }
+
+  async function signedEvidence(kind,request) {
+    const {uid,operationId,attemptId}=parseRecoveryRequest(kind,request);
+    const view=transaction(db,()=>capture(uid,operationId,true));
+    const receipt=kind==="receipt";
+    const key=receipt ? canonicalJSON([operationId,attemptId]) : operationId;
+    const closed=receipt ? readClosed(uid,key) : null;
+    check(!receipt || closed);
+    const cached=()=>receipt ?
+      db.prepare("SELECT body FROM registered_receipts WHERE owner=? AND id=?").get(uid,key)?.body :
+      readSource(uid,key)?.signature;
     const endpoint=bindLocalEvidenceEndpoints({...ports,
       readAtomic:async(owner,id,attempt,challenge)=>{
-        check(owner===uid && id===operationId && attempt===undefined);
-        return evidenceFor(view,challenge);
+        check(owner===uid && id===operationId && attempt===attemptId);
+        return evidenceFor(view,challenge,closed);
       },
       signMessage:bytes=>{
         unchanged(view,true);
-        return signMessage(bytes);
+        const signature=cached();
+        return signature ? Buffer.from(signature,"hex") : signMessage(bytes);
       }});
-    const result=await endpoint.source(request);
-    unchanged(view,true);
-    return result;
+    const result=await endpoint[kind](request);
+    return unchanged(view,true,()=>{
+      if (receipt) check(digest(readClosed(uid,key))===digest(closed));
+      const prior=cached();
+      if (prior) {
+        check(verify("sha256",Buffer.from(canonicalJSON(result.claim)),
+          {key:KeyObject.from(publicKey),dsaEncoding:"ieee-p1363"},Buffer.from(prior,"hex")));
+        return Object.freeze({claim:result.claim,signature:prior});
+      }
+      if (receipt) db.prepare("INSERT INTO registered_receipts VALUES(?,?,?)").run(uid,key,result.signature);
+      else {
+        bounded(result);
+        db.prepare("INSERT INTO registered_sources VALUES(?,?,?)").run(uid,key,canonicalJSON(result));
+      }
+      return result;
+    });
   }
-  return Object.freeze({registerExport,getExport,requestGrant,source});
+  return Object.freeze({registerExport,getExport,requestGrant,
+    source:req=>signedEvidence("source",req),receipt:req=>signedEvidence("receipt",req),
+    create:req=>settle("create",req),cancel:req=>settle("cancel",req)});
 }
