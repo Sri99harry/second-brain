@@ -4,6 +4,7 @@ import {canonicalJSON, sha256, snapshotData} from "../backup-corrections/backup-
 import {deepFreeze, inspectSecrets} from "../backup-corrections/destination-capture.mjs";
 import {recoveryDocumentIssue} from "./recovery-document.mjs";
 import {bindSourceProvenance} from "./recovery-source.mjs";
+import {verifyMarkerLedger} from "./deletion-history.mjs";
 
 const text = s => typeof s === "string" && s.length > 0 && s.trim() === s;
 function check(ok) {
@@ -42,7 +43,18 @@ export function bindAttemptProvenance({issuer, uid, operationId, sourceDigest,
       if (image.node !== null) check(image.node?.id === id && !recoveryDocumentIssue(image.node));
       if (image.marker !== null) {
         check(image.marker?.id === id);
-        snapshotData({...evidence.snapshot.data,nodes:[],deletionMarkers:[image.marker]});
+        const revisions=image.marker.revisions;
+        if (revisions?.[0]?.action==="deleted" && revisions?.[1]?.action==="deleted") {
+          // M01 omits the legacy restoration when materializing revisions.
+          // Require the exact marker at the attempt cut in the retained ledger.
+          // The backend independently verifies the signed full log before signing.
+          const {events,attemptCount}=evidence.history ?? {};
+          check(Array.isArray(events) && Number.isSafeInteger(attemptCount) &&
+            attemptCount>0 && attemptCount<=events.length);
+          verifyMarkerLedger(events.slice(0,attemptCount).filter(m=>m.id===id),[image.marker]);
+        } else {
+          snapshotData({...evidence.snapshot.data,nodes:[],deletionMarkers:[image.marker]});
+        }
       }
     }
     const {node,marker} = after;

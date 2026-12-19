@@ -65,6 +65,7 @@ export function bindLocalRecoveryHost({ports,host,locks,prepareApproval,supporte
       check(result?.settled===true && result.uid===uid && result.operationId===operationId &&
         same(result.suspension,suspension) && host.canRelease()===true);
       clear();
+      check(snapshot.matches() && snapshot.inspect().markerCoverage==="verified");
       return result;
     };
     const storage={
@@ -86,7 +87,11 @@ export function bindLocalRecoveryHost({ports,host,locks,prepareApproval,supporte
     }
 
     let snapshot;
-    const captureSnapshot=()=>{snapshot=host.captureSnapshot();return snapshot;};
+    const captureSnapshot=()=>{
+      snapshot=host.captureSnapshot();
+      check(snapshot.inspect().markerCoverage==="verified");
+      return snapshot;
+    };
     async function execute({contracts,isLocallyClear}) {
       const guard=()=>{
         clear();

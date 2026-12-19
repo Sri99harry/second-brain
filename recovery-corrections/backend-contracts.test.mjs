@@ -194,6 +194,17 @@ function localSession(f,db=f.db) {
   return {state,local,host,ports,run,row};
 }
 
+test("unverified marker coverage blocks handoff before suspension or writer release",async t=>{
+  const f=await publicationFixture(t), s=localSession(f);
+  s.local.markerCoverage="memory-only";
+  let released=false;
+  s.host.releaseWriter=()=>{released=true;};
+  await assert.rejects(s.run());
+  assert.equal(released,false);
+  assert.equal(s.row(),undefined);
+  assert.equal(f.outcomes(),0);
+});
+
 test("local coordinator verifies signed creation, completes journal and releases only its own hold",async t=>{
   const f=await publicationFixture(t,{authorize:false});
   const session=localSession(f);
@@ -846,6 +857,22 @@ test("legacy supersession remains archived even when M01 materializes only the f
   assert.deepEqual(JSON.parse(f.ports.db.prepare("SELECT image FROM recovery_history WHERE seq=2")
     .get().image),second);
   assert.equal(third.revisions.length,2);
+});
+
+test("legacy re-deletion skip requires the actual intervening supersession in the signed history",async()=>{
+  const f=await fixture();
+  const first={id,state:"deleted",deletedAt:at};
+  const second={...first,state:"superseded",supersededAt:restored.updatedAt};
+  const third=nextDeletionMarker(id,second,again.updatedAt,"legacy-001");
+  f.attempt.result="skipped";
+  f.attempt.before=f.attempt.after={node:null,marker:third};
+  Object.assign(f.log,{events:[first,third],current:[third],attemptCount:2});
+  await assert.rejects(f.api.receipt(f.receipt));
+  assert.equal(f.signed.length,0);
+  Object.assign(f.log,{events:[first,second,third],attemptCount:3});
+  const {claim}=await f.api.receipt(f.receipt);
+  assert.equal(claim.skipReason,"deletion-marker-present");
+  assert.deepEqual(claim.observation.serverMarker,third);
 });
 
 test("receipt uses the attested attempt cut and a later deletion still blocks approval",async()=>{
