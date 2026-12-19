@@ -1,3 +1,4 @@
+import { cinemaRecords } from "../cinema/metadata.js";
 import { all, flush, getSettings, openCinemaLibrarySettings, openCinemaDetails, save, setSettings } from "../store.js";
 import { summarizeViewingHistory } from "../cinema/ratings/viewing-engine.js";
 import { esc } from "../util.js";
@@ -707,7 +708,7 @@ export const catalog = { formats: DEFAULT_FORMATS, titles: [] };
 // Browsing uses the adapter's legacy assignment fallback without writing titles.
 function refreshCatalog() {
   const formatState = readFormatState();
-  const nodes = all();
+  const nodes = cinemaRecords();
   const built = buildFormats(nodes, formatState);
   const byId = new Map(nodes.map(node => [String(node.id), node]));
   catalog.formats = built.formats;

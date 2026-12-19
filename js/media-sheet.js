@@ -1,6 +1,7 @@
-import { all, save } from "./store.js";
+import { save, openCinemaDetails, captureLocalOwner } from "./store.js";
 import { go } from "./router.js";
-import { MEDIA_CATALOG, MEDIA_GROUPS } from "./catalog.js";
+import { cinemaRecords, existingMatch, providerUpdate, manualUpdate } from "./cinema/metadata.js";
+import { MEDIA_CATALOG, MEDIA_GROUPS, CINEMA_STATUS, CINEMA_STATUS_DEFAULT } from "./catalog.js";
 import {
   MediaError,
   debounce,
@@ -125,11 +126,17 @@ function paint(groupKey) {
       placeholder="${esc(group.placeholder)}"
     />
     <p class="hint" id="media-hint">${esc(group.hint)}</p>
+    ${group.key==="screen" ? cinemaStatus() : ""}
     <div class="media-results-list" id="media-results" role="listbox" aria-label="Search results"></div>
     ${group.key === "screen" ? '<button class="btn btn-quiet btn-sm" type="button" data-media-manual>Create manually</button>' : ""}`;
 
   bodyEl.querySelector("#media-q").addEventListener("input", onQuery);
   requestAnimationFrame(() => bodyEl.querySelector("#media-q")?.focus({ preventScroll: true }));
+}
+
+function cinemaStatus() {
+  return `<label class="label">Viewing status<select class="select" name="cinemaStatus">${CINEMA_STATUS.map(status=>
+    `<option ${status===CINEMA_STATUS_DEFAULT?"selected":""}>${esc(status)}</option>`).join("")}</select></label>`;
 }
 
 function paintManual() {
@@ -142,6 +149,7 @@ function paintManual() {
     <select class="select" id="media-manual-format" name="format">${DEFAULT_FORMATS.map((format) => `<option value="${esc(format.id)}">${esc(format.name)}</option>`).join("")}</select>
     <label class="label" for="media-manual-year">Release year (optional)</label>
     <input class="input" id="media-manual-year" name="year" type="number" min="1870" max="2200" />
+    ${cinemaStatus()}
     <p class="hint" id="media-manual-error" role="status"></p>
     <button class="btn btn-primary" type="submit">Add title</button>
   </form>`;
@@ -155,12 +163,17 @@ function paintManual() {
     const error = form.querySelector("#media-manual-error");
     if (!title || !format) { error.textContent = "Enter a title and format."; return; }
     const type = format.episodic ? "series" : "movie";
-    const duplicate = all().find((node) => node.type === type &&
+    const duplicate = cinemaRecords().find((node) => node.type === type &&
       node.title.trim().toLocaleLowerCase() === title.toLocaleLowerCase() &&
       (Number(node.meta?.year) || null) === year);
     if (duplicate) { finish(duplicate, duplicate.title, true); return; }
     try {
-      const node = save({ title, type, content: "", tags: [], meta: { formatId, year, status: "Yet to Watch" } });
+      const node = save({ title, type, content: "", tags: [], meta: { formatId, year, status: form.elements.cinemaStatus.value } });
+      if (!node) throw Error("Save refused");
+      if (year) {
+        try { openCinemaDetails(node.id).save({metadata:manualUpdate(node,undefined,{year})}); }
+        catch { finish(node,title); toast("Title saved. The existing year remains protected."); return; }
+      }
       finish(node, title);
     } catch { error.textContent = "Could not save the title. Check local storage and try again."; }
   });
@@ -283,6 +296,8 @@ function paintLink(group) {
 }
 
 async function choose(index) {
+  const active = captureLocalOwner();
+  const request = requestId;
   const pick = results[Number(index)];
   if (!pick || !pick.type) return;
 
@@ -300,11 +315,53 @@ async function choose(index) {
           : await tmdbDetail(pick, controller?.signal);
       } catch (error) {
         if (error.name === "AbortError") return;
+        if (!(error instanceof MediaError)) throw error;
         full = pick;
       }
-      const existing = all().find(node => node.type === full.type &&
-        Number(node.meta?.tmdbId) === Number(full.tmdbId));
+      if (!active() || request !== requestId) return;
+      const records = cinemaRecords();
+      const existing = existingMatch(records,full);
       if (existing) return finish(existing, existing.title, true);
+      const manual = records.filter(n => n.type === full.type && !n.meta?.tmdbId &&
+        n.title.trim().toLowerCase() === full.title.trim().toLowerCase() &&
+        (!n.meta?.year || !full.year || Number(n.meta.year) === Number(full.year)));
+      if (manual.length) {
+        if (rows) {
+          rows.classList.remove("is-busy");
+          rows.innerHTML = '<p class="hint">Possible existing title. Open it and use Metadata to link TMDB, or confirm a distinct work.</p>';
+          for (const record of manual) {
+            const open = document.createElement("button");
+            open.className = "btn btn-quiet";
+            open.textContent = record.title + " (" + (record.meta?.year || "year unknown") + ")";
+            open.onclick = () => finish(record,record.title,true);
+            rows.append(open);
+          }
+          const distinct = document.createElement("button");
+          distinct.className = "btn btn-quiet";
+          distinct.textContent = "Add as a distinct work";
+          distinct.onclick = () => addCinema(full);
+          rows.append(distinct);
+        }
+        return;
+      }
+      return addCinema(full);
+      function addCinema(details) {
+        if (!active() || request !== requestId) return;
+        const duplicate = existingMatch(cinemaRecords(), details);
+        if (duplicate) return finish(duplicate,duplicate.title,true);
+        const input = mediaNodeInput(details.type, details);
+        input.meta.status = bodyEl.querySelector("[name=cinemaStatus]")?.value || CINEMA_STATUS_DEFAULT;
+        const created = save(input);
+        if (!created) { if (rows) rows.textContent="Title could not be saved."; return; }
+        try {
+          openCinemaDetails(created.id).save({metadata:providerUpdate(created,undefined,details,true)});
+        } catch {
+          finish(created,created.title);
+          toast("Title saved. Source tracking failed. Existing fields remain protected.");
+          return;
+        }
+        finish(created,created.title);
+      }
     }
     const input = mediaNodeInput(full.type, full);
     const node = save(input);

@@ -1,9 +1,9 @@
+import { cinemaRecords as all } from "../cinema/metadata.js";
 // Glue for Personal Characters (js/cinema/characters/characters.js + model.js),
 // mounted inside the existing Characters' World page below the derived cast
 // browsing. Profiles are created only by explicit user selection and live in
 // the volatile preview overlay (js/cinema/ratings/preview-store.js); cast
 // records, character browsing and journal/Art records are never duplicated.
-import { all } from "../store.js";
 import { go } from "../util.js";
 import { mountCharacterWorld } from "../cinema/characters/characters.js";
 import { buildPeople } from "../cinema/people.js";

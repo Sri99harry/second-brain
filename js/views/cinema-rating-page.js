@@ -1,4 +1,5 @@
-import { all, openCinemaDetails } from "../store.js";
+import { cinemaRecords as all } from "../cinema/metadata.js";
+import { openCinemaDetails } from "../store.js";
 import { esc, go } from "../util.js";
 import { mountRatingEditor } from "../cinema/ratings/rating-editor.js";
 import { previewOverlay } from "../cinema/ratings/preview-store.js";

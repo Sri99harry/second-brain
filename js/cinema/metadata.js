@@ -1,0 +1,183 @@
+// Cinema-only read model. Never pass the projected object to store.save().
+import { all, get, isPendingDelete, openCinemaDetails, restorationIntent } from "../store.js";
+import { tmdbDetailFull } from "../media.js";
+import { applyManualTmdbPick, tmdbCoordinator, TMDB_FIELDS } from "../tmdb-refresh-guard.js";
+
+export const editable = {
+  originalTitle:"Original title", overview:"Synopsis", year:"Release year", releaseDate:"Release date",
+  runTime:"Runtime", genres:"Genres", subgenres:"Subgenres", moods:"Moods",
+  originalLanguage:"Original language", languages:"Audio languages", productionCountries:"Countries",
+  regions:"Regions", industries:"Industries", directors:"Directors", actors:"Actors",
+  creators:"Creators", cinematographers:"Cinematographers", editors:"Editors",
+  producers:"Producers", composers:"Composers", sourceType:"Source type", platforms:"Platforms",
+};
+export const lists = new Set(["genres","subgenres","moods","languages","productionCountries","regions","industries",
+  "directors","actors","creators","cinematographers","editors","producers","composers","platforms"]);
+const fields = new Set([...TMDB_FIELDS,...Object.keys(editable)]);
+const empty = v => v == null || (typeof v === "string" && !v.trim()) ||
+  (typeof v === "object" && Object.values(v).every(empty));
+const same = (a,b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+const initial = () => ({version:1, manual:{}, provider:{}, base:{}});
+export const kindOf = node => node.type === "series" ? "tv" : "movie";
+
+function mergeKnown(previous, incoming) {
+  if (empty(incoming)) return previous;
+  if (Array.isArray(incoming) || typeof incoming !== "object") return incoming;
+  const next = {...previous};
+  for (const [key,value] of Object.entries(incoming)) {
+    if (!empty(value)) next[key] = mergeKnown(previous?.[key],value);
+  }
+  return next;
+}
+
+// Episode numbers are scoped to their season. Partial API results cannot remove
+// locally known episodes or replace a numbered record with a conflicting ID.
+function mergeNumbers(previous = [], incoming = [], key = "seasonNumber") {
+  const result = new Map(previous.map(row => [row[key],row]));
+  for (const row of incoming) {
+    const number = row[key];
+    if (!Number.isInteger(number) || number < (key === "seasonNumber" ? 0 : 1)) continue;
+    const old = result.get(number);
+    if (old?.tmdbId && row.tmdbId && old.tmdbId !== row.tmdbId) throw Error("Conflicting TMDB season or episode identity.");
+    if (row.tmdbId && [...result.values()].some(r => r.tmdbId === row.tmdbId && r[key] !== number)) {
+      throw Error("Conflicting TMDB numbering.");
+    }
+    const merged = mergeKnown(old,row);
+    if (key === "seasonNumber" && (old?.episodes || row.episodes)) {
+      merged.episodes = mergeNumbers(old?.episodes,row.episodes,"episodeNumber");
+      if (merged.episodeCount != null) merged.episodeCount = Math.max(merged.episodeCount,merged.episodes.length);
+    }
+    result.set(number,merged);
+  }
+  return [...result.values()].sort((a,b)=>a[key]-b[key]);
+}
+
+export function metadataFor(node, data = initial()) {
+  const meta = {...node.meta}, sources = {};
+  const compatible = !data.tmdbId || (kindOf(node) === data.mediaType &&
+    (!meta.tmdbId || Number(meta.tmdbId) === data.tmdbId));
+  for (const key of fields) {
+    const original = meta[key];
+    const unchanged = same(original,data.base[key]);
+    sources[key] = empty(original) ? "Unknown" : "Existing (protected)";
+    if (compatible && unchanged && Object.hasOwn(data.provider,key)) {
+      if (key === "seasonDetails" && data.preserveSeasons) {
+        meta[key] = mergeNumbers(data.provider[key],original);
+        sources[key] = "Existing + TMDB";
+      } else {
+        meta[key] = data.provider[key];
+        sources[key] = "TMDB";
+      }
+    }
+    if (Object.hasOwn(data.manual,key) && unchanged) {
+      meta[key] = data.manual[key];
+      sources[key] = "Manual";
+    }
+  }
+  if (compatible && data.tmdbId) {
+    meta.tmdbId = data.tmdbId;
+    meta.mediaType = data.mediaType;
+  }
+  // Rich credits must not conceal a different existing/manual list of names.
+  for (const key of ["directors","creators","cinematographers","editors","producers","composers"]) {
+    if (Array.isArray(meta.crew?.[key]) && Array.isArray(meta[key]) && sources[key] !== "TMDB") {
+      const people = meta.crew[key];
+      meta.crew = {...meta.crew,[key]:meta[key].map(name=>people.find(p=>p.name===name) || {name})};
+    }
+  }
+  return {node:{...node,meta}, sources};
+}
+
+export function cinemaRecords() {
+  return all().map(node => {
+    if (!["movie","series"].includes(node.type)) return node;
+    const data = openCinemaDetails(node.id).metadata;
+    return data ? metadataFor(node,data).node : node;
+  });
+}
+
+export function existingMatch(nodes, pick, except = null) {
+  return nodes.find(n => n.id !== except && ["movie","series"].includes(n.type) &&
+    (n.meta?.mediaType || kindOf(n)) === pick.mediaType && Number(n.meta?.tmdbId) === Number(pick.tmdbId));
+}
+
+export function providerUpdate(node, data = initial(), detail, fromAdd = false) {
+  if (!Number.isSafeInteger(Number(detail.tmdbId)) || Number(detail.tmdbId)<=0 ||
+      detail.mediaType !== kindOf(node) || (node.meta?.mediaType && node.meta.mediaType !== detail.mediaType) ||
+      [node.meta?.tmdbId,data.tmdbId].some(id=>id && Number(id)!==Number(detail.tmdbId))) {
+    throw Error("This provider identity conflicts with the saved title.");
+  }
+  if (!TMDB_FIELDS.some(key=>!empty(detail[key])) && !detail.title) {
+    throw Error("No usable metadata was returned.");
+  }
+  const next = structuredClone(data);
+  const now = new Date().toISOString();
+  next.tmdbId = Number(detail.tmdbId);
+  next.mediaType = detail.mediaType;
+  next.updated = {...data.updated};
+  for (const key of TMDB_FIELDS) {
+    const value = detail[key], stored = node.meta?.[key];
+    if (empty(value)) continue;
+    if (!Object.hasOwn(next.base,key)) {
+      if (!empty(stored) && !(fromAdd && same(stored,value))) {
+        if (key !== "seasonDetails" || !Array.isArray(stored) ||
+            !stored.every(row=>Number.isInteger(row?.seasonNumber))) continue;
+        next.preserveSeasons = true;
+      }
+      if (key === "runTime" && node.meta?.runtime || key === "overview" && (node.meta?.synopsis || node.meta?.description)) continue;
+      next.base[key] = stored ?? null;
+    }
+    if (!same(stored,next.base[key])) continue;
+    if (key === "tmdbVoteCount" && detail.tmdbRating == null && next.provider.tmdbRating != null) continue;
+    if (key === "releaseDate" && node.meta?.year && !Object.hasOwn(data.provider,"year") &&
+        Number(value.slice(0,4)) !== Number(node.meta.year)) continue;
+    if (key === "seasonDetails") {
+      next.provider[key] = mergeNumbers(next.provider[key],value);
+      if (next.preserveSeasons) mergeNumbers(next.provider[key],stored);
+    }
+    else if (key === "watchProviders") next.provider[key] = value;
+    else next.provider[key] = mergeKnown(next.provider[key],value);
+    next.updated[key] = now;
+  }
+  next.checkedAt = now;
+  return next;
+}
+
+export function manualUpdate(node, data = initial(), changes, reset = []) {
+  const next = structuredClone(data);
+  for (const key of reset) delete next.manual[key];
+  for (const [key,value] of Object.entries(changes)) {
+    if (!Object.hasOwn(editable,key)) throw Error("This field is not editable here.");
+    if (!same(node.meta?.[key],next.base[key])) delete next.provider[key];
+    next.base[key] = node.meta?.[key] ?? null;
+    next.manual[key] = value;
+  }
+  return next;
+}
+
+export async function refreshMetadata(id, pick, region = "IN", load = tmdbDetailFull) {
+  const node = get(id), local = openCinemaDetails(id);
+  const check = () => {
+    if (existingMatch(cinemaRecords(),pick,id)) throw Error("That TMDB title already exists in Cinema.");
+  };
+  check();
+  let response;
+  const result = await applyManualTmdbPick({
+    titleId:id, pick, replace:false, getNode:get, isDeleted:isPendingDelete,
+    restorationIntent, coordinator:tmdbCoordinator,
+    detail:async (request,signal) => {
+      response = await load(request,signal,{region});
+      if (!response || Number(response.tmdbId)!==Number(pick.tmdbId) || response.mediaType!==pick.mediaType) {
+        throw Error("TMDB returned conflicting details.");
+      }
+      return response;
+    },
+    commit:() => {
+      check();
+      local.save({metadata:providerUpdate(node,local.metadata,response)});
+      return node;
+    },
+  });
+  if (!result.applied) throw Error("Metadata was not saved ("+result.reason+"). Reopen the title and try again.");
+  return response;
+}

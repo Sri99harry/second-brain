@@ -1,10 +1,6 @@
-// Isolated corrective implementation for asynchronous TMDB refresh races
-// in Second Brain (`js/tmdb-bulk.js` and `js/views/cinema-panel.js`).
-//
-// Zero modifications to the main repository; pure/injectable primitives so
-// `node --test` can exercise every race deterministically without network or Firebase.
-
+// Shared identity, ownership and request ordering checks for Cinema refreshes.
 export const TMDB_FIELDS = Object.freeze([
+  "releaseDate", "producers", "tvType", "recommendations",
   "poster",
   "backdrop",
   "year",
@@ -70,20 +66,23 @@ function blank(value) {
   return String(value).trim() === "";
 }
 
-/**
- * Mirrors `mergeCinemaMeta` in `js/tmdb-bulk.js`, preserving protected personal
- * metadata and never mutating the supplied `node`.
- */
-export function mergeCinemaMeta(node, detail, { replace = false } = {}) {
+// Fill missing fields only. Device-local refresh handles known TMDB-owned values.
+export function mergeCinemaMeta(node, detail) {
   const meta = { ...(node?.meta ?? {}) };
+  if ((meta.tmdbId && detail?.tmdbId && Number(meta.tmdbId)!==Number(detail.tmdbId)) ||
+      (meta.mediaType && detail?.mediaType && meta.mediaType!==detail.mediaType)) {
+    throw Error("TMDB association conflict.");
+  }
   for (const key of TMDB_FIELDS) {
     if (PROTECTED_SET.has(key)) continue;
     const value = detail?.[key];
     if (blank(value)) continue;
-    if (replace || blank(meta[key])) meta[key] = value;
+    // Historical records carry no proof that a populated value belongs to TMDB.
+    if (blank(meta[key]) && !(key === "runTime" && meta.runtime) &&
+        !(key === "overview" && (meta.synopsis || meta.description))) meta[key] = value;
   }
-  if (detail?.tmdbId) meta.tmdbId = replace || !meta.tmdbId ? detail.tmdbId : meta.tmdbId;
-  if (detail?.mediaType) meta.mediaType = replace || !meta.mediaType ? detail.mediaType : meta.mediaType;
+  if (detail?.tmdbId && !meta.tmdbId) meta.tmdbId = detail.tmdbId;
+  if (detail?.mediaType && !meta.mediaType) meta.mediaType = detail.mediaType;
   if (!listOf(meta.types).length && detail?.typeLabel) meta.types = [detail.typeLabel];
   meta.tmdbChecked = true;
   return meta;
@@ -91,8 +90,7 @@ export function mergeCinemaMeta(node, detail, { replace = false } = {}) {
 
 export function patchFor(node, detail, options = {}) {
   const meta = mergeCinemaMeta(node, detail, options);
-  const type = detail?.type && defaultIsCinemaType(detail.type) ? detail.type : node.type;
-  return { id: node.id, type, meta };
+  return { id: node.id, type:node.type, meta };
 }
 
 /**
@@ -159,6 +157,8 @@ export function createTmdbCoordinator() {
   return { begin, supersede, isCurrent };
 }
 
+export const tmdbCoordinator = createTmdbCoordinator();
+
 /**
  * Pure post-fetch validation against the latest live store record.
  * Never mutates `latest`; returns `{ apply: true, patch }` or `{ apply: false, reason }`.
@@ -187,9 +187,9 @@ export function planSafeTmdbCommit({
   const latestTitle = String(latest.title ?? "").trim();
   const latestYear = latest.meta?.year ?? null;
 
-  // For non-replace auto/bulk runs (and unmatched stamps), verify neither
+  // For manual and bulk runs (including unmatched stamps), verify neither
   // title identity nor TMDB association was changed while the request was pending.
-  if (!replace && snapshot) {
+  if (snapshot) {
     if (latestTmdbId !== (snapshot.tmdbId ?? null)) {
       return { apply: false, reason: "tmdb-changed" };
     }
@@ -213,6 +213,11 @@ export function planSafeTmdbCommit({
     return { apply: false, reason: "no-details" };
   }
 
+  if ((details.type && details.type !== latest.type) ||
+      (details.mediaType && details.mediaType !== (latest.type === "series" ? "tv" : "movie")) ||
+      (latestTmdbId && details.tmdbId && Number(latestTmdbId) !== Number(details.tmdbId))) {
+    return {apply:false, reason:"identity-changed"};
+  }
   return {
     apply: true,
     patch: patchFor(latest, details, { replace }),

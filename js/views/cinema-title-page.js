@@ -1,4 +1,6 @@
-import { all, backlinksOf, getSettings, openCinemaDetails } from "../store.js";
+import { mountMetadata } from "./cinema-metadata.js";
+import { cinemaRecords as all } from "../cinema/metadata.js";
+import { backlinksOf, getSettings, openCinemaDetails } from "../store.js";
 import { esc, go } from "../util.js";
 import { categoryHref, categorySlug } from "../cinema-categories.js";
 import { normalizeFormatState, formatsForNode } from "../cinema-library-adapter.js";
@@ -83,6 +85,13 @@ export function adaptArtToDetailExtended(node) {
 function extendedFor(node) {
   const meta = node.meta || {};
   const extended = {};
+  if (meta.recommendations?.length) {
+    const records = cinemaTitles();
+    extended.related = [...(Array.isArray(meta.related) ? meta.related : []), ...meta.recommendations.map(r => ({
+      title:r.title, relation:"TMDB recommendation",
+      titleId:records.find(n => Number(n.meta?.tmdbId) === r.tmdbId && (n.type==="series"?"tv":"movie")===r.mediaType)?.id
+    }))];
+  }
   // `seasons` on extended TMDB records is a *count*; the component needs season
   // objects, which only `seasonDetails` (or an imported array) carries.
   if (Array.isArray(meta.seasonDetails) && meta.seasonDetails.length) extended.seasons = meta.seasonDetails;
@@ -279,7 +288,7 @@ function markStage2(view, host) {
 }
 
 export function renderCinemaTitlePage(view, titleId) {
-  const node = cinemaTitles().find((n) => n.id === titleId);
+  let node = cinemaTitles().find((n) => n.id === titleId);
   if (!node) {
     view.innerHTML = `
       <header class="cinema-head">
@@ -292,7 +301,22 @@ export function renderCinemaTitlePage(view, titleId) {
   }
   view.innerHTML = "";
   const host = document.createElement("div");
-  view.append(host);
+  const metadataPanel = document.createElement("section");
+  metadataPanel.className = "panel";
+  metadataPanel.id = "cinema-metadata";
+  metadataPanel.hidden = true;
+  view.append(metadataPanel,host);
+  function showMetadata(message = "") {
+    metadataPanel.hidden=false;
+    mountMetadata(metadataPanel,node.id,notice => {
+      node=cinemaTitles().find(n=>n.id===titleId);
+      refreshDetail();
+      remountViewing();
+      showMetadata(notice);
+    });
+    metadataPanel.querySelector("[role=status]").textContent=message;
+    metadataPanel.scrollIntoView({block:"start"});
+  }
   const viewingSection = document.createElement("section");
   viewingSection.id = VIEWING_SECTION_ID;
   viewingSection.className = "stage2-viewing";
@@ -327,6 +351,7 @@ export function renderCinemaTitlePage(view, titleId) {
     node,
     onRateTitle: ({ titleId: id, seasonId, episodeId } = {}) => go(rateHref(id || node.id, { seasonId, episodeId })),
     onAction: ({ action, kind, value, titleId: id, item }) => {
+      if (action === "metadata") return metadataPanel.hidden ? showMetadata() : void (metadataPanel.hidden=true);
       if (action === "edit") return void go(`/node/${encodeURIComponent(node.id)}?edit=1`);
       if (action === "rewatch-intent") {
         openCinemaDetails(node.id).save({wantToRewatch: value === "true"});
@@ -378,7 +403,7 @@ export function renderCinemaTitlePage(view, titleId) {
   function refreshDetail() {
     disposeDetail?.();
     disposeDetail = mountCinemaDetail(host, {
-      ...detailConfig, extended: extendedFor(node), ratingSummary: ratingSummaryOf(node),
+      ...detailConfig, node, extended: extendedFor(node), ratingSummary: ratingSummaryOf(node),
     });
     markStage2(view, host);
   }

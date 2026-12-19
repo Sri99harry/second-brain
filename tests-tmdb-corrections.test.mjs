@@ -1,3 +1,4 @@
+import {installTestLocks} from "./fixture-tests/storage-lock-fixture.mjs";
 // Stage 8A regression tests: TMDB asynchronous refresh data-loss races.
 // Scenarios 1–5 are the candidate's deterministic tests (Antigravity), preserved
 // verbatim except for the import path (the guard now lives in js/).
@@ -396,6 +397,7 @@ test("Scenario 5: Delayed unmatched, retry, transient failure, and refused save 
 // store boot and real save(), mocked only at the TMDB HTTP boundary and clock.
 // ---------------------------------------------------------------------------
 
+installTestLocks();
 const store = new Map();
 globalThis.localStorage = {
   get length() { return store.size; },
@@ -421,9 +423,13 @@ test("Integration: bulk fill through startFill preserves personal edits made whi
     createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",
     meta: { status: "Yet to Watch", year: 2021 },
   };
+  const s = await import("./js/store.js");
+  s.closeStore();
+  await s.waitForWriterRelease();
+  localStorage.clear();
+  assert.equal((await s.authorizeLocalOwner({uid:"synthetic-tmdb"})).ok,true);
   localStorage.setItem("sb:v1:nodes", JSON.stringify([seedNode]));
   localStorage.setItem("sb:v1:seeded", "1");
-  const s = await import("./js/store.js");
   s.boot();
   const bulk = await import("./js/tmdb-bulk.js");
 
@@ -460,9 +466,13 @@ test("Integration: deletion during startFill never recreates the record; restora
     createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",
     meta: { status: "Yet to Watch" },
   };
+  const s = await import("./js/store.js");
+  s.closeStore();
+  await s.waitForWriterRelease();
+  localStorage.clear();
+  assert.equal((await s.authorizeLocalOwner({uid:"synthetic-tmdb"})).ok,true);
   localStorage.setItem("sb:v1:nodes", JSON.stringify([seedNode]));
   localStorage.setItem("sb:v1:seeded", "1");
-  const s = await import("./js/store.js");
   s.boot();
   const bulk = await import("./js/tmdb-bulk.js");
 
@@ -504,9 +514,13 @@ test("Integration: manual pick through the shared coordinator wins over an in-fl
     createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",
     meta: {},
   };
+  const s = await import("./js/store.js");
+  s.closeStore();
+  await s.waitForWriterRelease();
+  localStorage.clear();
+  assert.equal((await s.authorizeLocalOwner({uid:"synthetic-tmdb"})).ok,true);
   localStorage.setItem("sb:v1:nodes", JSON.stringify([seedNode]));
   localStorage.setItem("sb:v1:seeded", "1");
-  const s = await import("./js/store.js");
   s.boot();
   const bulk = await import("./js/tmdb-bulk.js");
   const panel = await import("./js/views/cinema-panel.js").catch(() => null);

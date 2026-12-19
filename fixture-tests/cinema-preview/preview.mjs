@@ -12,7 +12,7 @@ if (navigator.serviceWorker?.controller ||
   }
   const note = document.createElement("aside");
   note.style.cssText = "position:fixed;bottom:4px;right:8px;z-index:1000;font:11px system-ui;padding:4px 8px;background:#161621eb;color:#eee;border-radius:6px;pointer-events:none";
-  note.textContent = "Synthetic library · Local only · No cloud or TMDB";
+  note.textContent = "Synthetic library · Local only · Simulated TMDB / no cloud";
   document.body.append(note);
   // Never ask for real keys in a demo.
   const disableKeys = () => {

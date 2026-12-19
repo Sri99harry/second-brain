@@ -22,6 +22,14 @@ export async function preview(port = 48752) {
   for (const {image} of CINEMA_ENTRANCE_CATEGORIES) files.set("/"+image,read("../../"+image));
   files.set("/js/seed.js",read("synthetic.mjs"));
   files.set("/preview.mjs",read("preview.mjs"));
+  files.set("/provider.mjs",read("provider.mjs").toString().replace("./synthetic.mjs","/js/seed.js"));
+  const media = files.get("/js/media.js").toString();
+  const start = media.indexOf("export function hasTmdbKey()");
+  const end = media.indexOf("export function youtubeKey()");
+  if (start < 0 || end <= start) throw Error("TMDB fixture boundary changed");
+  files.set("/js/media.js",media.slice(0,start) +
+    'import {sampleTmdb as tmdbGet} from "/provider.mjs";\nexport function hasTmdbKey(){return true;}\n' +
+    media.slice(end));
   const html = files.get("/index.html").toString()
     .replace(/<link\b[^>]*(?:https:\/\/|rel="manifest")[^>]*>/g,"")
     // The production SDK load timeout does not apply to the synthetic gate.

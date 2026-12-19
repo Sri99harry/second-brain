@@ -1,10 +1,10 @@
+import { cinemaRecords as all } from "../cinema/metadata.js";
 // Host glue for Luna's artist contributions component
 // (js/cinema/achievements). People come from the existing buildPeople index,
 // ratings from Antigravity's rating engine over the preview overlay. Favorites,
 // personal notes and contribution assessments stay in the volatile preview
 // store; no title or person record is written and no final achievement score,
 // bonus weight or tier is calculated (Q60 awaits further approval).
-import { all } from "../store.js";
 import { esc, go } from "../util.js";
 import { mountArtistContributions } from "../cinema/achievements/view.js";
 import { ROLES, assessmentKey } from "../cinema/achievements/model.js";

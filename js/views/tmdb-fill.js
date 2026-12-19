@@ -1,4 +1,3 @@
-import { all } from "../store.js";
 import { esc, toast } from "../util.js";
 import { hasTmdbKey } from "../media.js";
 import {
@@ -18,13 +17,13 @@ import {
 function unmatchedTitles() {
   const live = fillSnapshot().unmatched;
   if (live.length) return live;
-  return unmatchedNodes(all()).map((node) => node.title);
+  return unmatchedNodes().map((node) => node.title);
 }
 
 function bodyHtml(compact) {
   const state = fill;
   const key = hasTmdbKey();
-  const pending = pendingFill(all()).length;
+  const pending = pendingFill().length;
   const unmatched = unmatchedTitles();
   const parts = [];
 
@@ -105,7 +104,7 @@ function bodyHtml(compact) {
 }
 
 export function fillCardHtml({ compact = false } = {}) {
-  const pending = pendingFill(all()).length;
+  const pending = pendingFill().length;
   const unmatched = unmatchedTitles().length;
   if (compact && !pending && !unmatched && !fill.running && !fill.finished) return "";
 
@@ -131,7 +130,7 @@ export function wireFillCard(view) {
       return;
     }
     body.innerHTML = bodyHtml(compact);
-    if (pendingEl) pendingEl.textContent = String(pendingFill(all()).length);
+    if (pendingEl) pendingEl.textContent = String(pendingFill().length);
   };
 
   const off = onFillChange(paint);

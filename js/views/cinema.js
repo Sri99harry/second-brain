@@ -1,4 +1,4 @@
-import { all } from "../store.js";
+import { cinemaRecords as all } from "../cinema/metadata.js";
 import { TYPE_MARK } from "../parser.js";
 import { CINEMA_SORTS, CINEMA_STATUS_DEFAULT, cinemaGroupFor } from "../catalog.js";
 import { renderCinemaTitlePage } from "./cinema-title-page.js";

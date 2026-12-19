@@ -184,6 +184,14 @@ function tmdbImage(path, size) {
   return path ? `${TMDB_IMG}/${size}${path}` : "";
 }
 
+function validDate(value) {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return "";
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) && date.toISOString().startsWith(value) ? value : "";
+}
+const rows = value => Array.isArray(value) ? value.filter(item => item && typeof item === "object") : [];
+const positiveId = value => Number.isSafeInteger(Number(value)) && Number(value)>0 ? Number(value) : null;
+
 function tmdbYear(date) {
   const year = String(date ?? "").slice(0, 4);
   return /^\d{4}$/.test(year) ? Number(year) : null;
@@ -249,7 +257,7 @@ export function languageName(code, fallback = "") {
 // `spoken_languages` is a list of {iso_639_1, english_name, name} objects.
 export function languageNames(spoken = []) {
   const seen = new Set();
-  for (const item of spoken ?? []) {
+  for (const item of rows(spoken)) {
     const code = String(item?.iso_639_1 ?? "").trim().toLowerCase();
     const label = ISO_LANGUAGES[code] || String(item?.english_name || item?.name || "").trim();
     if (label) seen.add(label);
@@ -296,15 +304,15 @@ export async function searchTmdb(query, signal) {
 // matcher can pick by title and year instead of trusting TMDB's first hit.
 export async function searchTmdbAny(query, { signal } = {}) {
   const data = await tmdbGet("/search/multi", { query, page: 1, include_adult: "false" }, signal);
-  return (data.results ?? [])
-    .filter((item) => item.media_type === "movie" || item.media_type === "tv")
+  return rows(data?.results)
+    .filter(item => positiveId(item.id) && (item.title || item.name) && ["movie","tv"].includes(item.media_type))
     .map(mapTmdbItem);
 }
 
 // TMDB's default availability region for provider lookups (India).
 export const DEFAULT_WATCH_REGION = "IN";
 
-const TMDB_FULL_APPEND = "credits,videos,watch/providers";
+const TMDB_FULL_APPEND = "credits,videos,watch/providers,recommendations";
 
 const WRITER_JOBS = { Story: "story", Screenplay: "screenplay", Dialogue: "dialogue", Writer: "other" };
 const CREW_ROLE_JOBS = {
@@ -337,7 +345,7 @@ function uniquePeople(list) {
 
 function castFromTmdb(credits) {
   return uniquePeople(
-    (credits?.cast ?? []).slice(0, 12).map((person) => {
+    rows(credits?.cast).slice(0, 12).map((person) => {
       const entry = personEntry(person);
       if (!entry) return null;
       const roles = Array.isArray(person.roles)
@@ -369,7 +377,7 @@ function writersFromTmdb(crew) {
 // Director crew job, so a TV creator is never stored as a director.
 function crewFromTmdb(crew, createdBy, kind) {
   const groups = { directors: [], creators: [], cinematographers: [], editors: [], composers: [], producers: [] };
-  if (kind === "tv") groups.creators = uniquePeople((createdBy ?? []).map(personEntry));
+  if (kind === "tv") groups.creators = uniquePeople(rows(createdBy).map(personEntry));
   for (const person of crew ?? []) {
     for (const [key, jobs] of Object.entries(CREW_ROLE_JOBS)) {
       if (jobs.has(person?.job)) {
@@ -384,7 +392,7 @@ function crewFromTmdb(crew, createdBy, kind) {
 
 function trailersFromTmdb(videos) {
   const rank = (video) => (video.type === "Trailer" ? 0 : 1);
-  return (videos?.results ?? [])
+  return rows(videos?.results)
     .filter((video) => video && video.site === "YouTube" && video.key && (video.type === "Trailer" || video.type === "Teaser"))
     .sort((a, b) => Number(Boolean(b.official)) - Number(Boolean(a.official)) || rank(a) - rank(b))
     .slice(0, 6)
@@ -400,11 +408,11 @@ function trailersFromTmdb(videos) {
 function providersFromTmdb(entry) {
   const list = (items) =>
     uniquePeople(
-      (items ?? []).map((item) => {
+      rows(items).map((item) => {
         const name = String(item?.provider_name ?? "").trim();
         if (!name) return null;
         const id = Number(item?.provider_id);
-        return { providerId: Number.isFinite(id) && item?.provider_id != null ? id : null, name };
+        return { logo:tmdbImage(item.logo_path,"w92"), providerId: Number.isFinite(id) && item?.provider_id != null ? id : null, name };
       }),
     );
   return {
@@ -421,8 +429,10 @@ function providersFromTmdb(entry) {
 // listed:true with empty arrays = the region is listed with no availability.
 function watchProvidersFromTmdb(data, region) {
   const results = data?.["watch/providers"]?.results;
-  if (!results || typeof results !== "object") return null;
+  if (!results || typeof results !== "object" || Array.isArray(results)) return null;
   const entry = results[region];
+  if (entry && ["flatrate","free","ads","rent","buy"].some(k=>entry[k]!=null && !Array.isArray(entry[k]))) return null;
+  if (Object.hasOwn(results,region) && (!entry || typeof entry !== "object" || Array.isArray(entry))) return null;
   if (!entry) {
     return { region, listed: false, link: "", flatrate: [], free: [], ads: [], rent: [], buy: [] };
   }
@@ -435,17 +445,17 @@ function watchProvidersFromTmdb(data, region) {
 }
 
 function seasonDetailsFromTmdb(seasons) {
-  return (seasons ?? [])
+  return rows(seasons)
     .map((season) => {
       if (season?.season_number == null) return null;
       const seasonNumber = Number(season.season_number);
-      if (!Number.isFinite(seasonNumber)) return null;
+      if (!Number.isSafeInteger(seasonNumber) || seasonNumber < 0) return null;
       const episodeCount = Number(season.episode_count);
       return {
-        seasonNumber,
+        seasonNumber, tmdbId:positiveId(season.id),
         name: String(season.name ?? "").trim(),
-        episodeCount: season.episode_count != null && Number.isFinite(episodeCount) ? episodeCount : null,
-        airDate: String(season.air_date ?? "").trim(),
+        episodeCount: season.episode_count != null && Number.isSafeInteger(episodeCount) && episodeCount >= 0 ? episodeCount : null,
+        airDate: validDate(season.air_date),
         poster: tmdbImage(season.poster_path, "w342"),
         overview: String(season.overview ?? "").trim(),
       };
@@ -458,19 +468,24 @@ function seasonDetailsFromTmdb(seasons) {
 export function seasonFromTmdb(data = {}) {
   const number = Number(data.season_number);
   return {
-    seasonNumber: data.season_number != null && Number.isFinite(number) ? number : null,
+    tmdbId:positiveId(data.id),
+    seasonNumber: data.season_number != null && Number.isSafeInteger(number) && number >= 0 ? number : null,
     name: String(data.name ?? "").trim(),
-    airDate: String(data.air_date ?? "").trim(),
+    airDate: validDate(data.air_date),
     overview: String(data.overview ?? "").trim(),
     poster: tmdbImage(data.poster_path, "w342"),
-    episodes: (data.episodes ?? []).map((episode) => {
+    episodes: rows(data.episodes).filter(ep => positiveId(ep.episode_number) &&
+      (ep.season_number == null || Number(ep.season_number) === number)).map((episode) => {
       const epNumber = Number(episode?.episode_number);
       const runtime = Number(episode?.runtime);
       return {
-        tmdbId: episode?.id ?? null,
+        tmdbId: positiveId(episode.id),
+        crew: crewFromTmdb(rows(episode.crew), [], "episode"),
+        writers: writersFromTmdb(rows(episode.crew)),
+        guestStars: castFromTmdb({cast:episode.guest_stars}),
         episodeNumber: episode?.episode_number != null && Number.isFinite(epNumber) ? epNumber : null,
         name: String(episode?.name ?? "").trim(),
-        airDate: String(episode?.air_date ?? "").trim(),
+        airDate: validDate(episode.air_date),
         runtime: episode?.runtime != null && Number.isFinite(runtime) && runtime > 0 ? runtime : null,
         overview: String(episode?.overview ?? "").trim(),
         still: tmdbImage(episode?.still_path, "w300"),
@@ -511,7 +526,13 @@ export async function tmdbDetailFull(pick, signal, { region = DEFAULT_WATCH_REGI
   for (const summary of details.seasonDetails) {
     try {
       const season = await tmdbSeasonDetail(pick.tmdbId, summary.seasonNumber, signal);
-      seasonDetails.push({ ...summary, ...season, episodeCount: summary.episodeCount ?? season.episodes.length });
+      if (season.seasonNumber !== summary.seasonNumber ||
+          (season.tmdbId && summary.tmdbId && season.tmdbId !== summary.tmdbId)) {
+        seasonDetails.push(summary);
+        continue;
+      }
+      const known = Object.fromEntries(Object.entries(season).filter(([,v]) => v != null && v !== ""));
+      seasonDetails.push({...summary, ...known, episodeCount:summary.episodeCount ?? (season.episodes.length || null)});
     } catch (error) {
       if (error?.name === "AbortError") throw error;
       seasonDetails.push(summary);
@@ -524,11 +545,18 @@ export async function tmdbDetailFull(pick, signal, { region = DEFAULT_WATCH_REGI
 export function detailFromTmdb(data, pick = {}, { region = DEFAULT_WATCH_REGION } = {}) {
   const kind = pick.mediaType === "tv" ? "tv" : "movie";
   const type = typeForSource("tmdb", kind);
-  const crew = data.credits?.crew ?? [];
+  if (!data || typeof data !== "object" || Array.isArray(data) || data.success === false ||
+      (pick.tmdbId != null && (!positiveId(data.id) || Number(data.id) !== Number(pick.tmdbId))) ||
+      (data.media_type && data.media_type !== kind) ||
+      (kind === "movie" ? data.first_air_date && !data.release_date : data.release_date && !data.first_air_date)) {
+    throw Error("TMDB returned a different or invalid title. No changes were saved.");
+  }
+  const crew = rows(data.credits?.crew);
+  const releaseDate = validDate(kind === "tv" ? data.first_air_date : data.release_date);
   const crewRoles = crewFromTmdb(crew, data.created_by, kind);
   const writers = writersFromTmdb(crew);
   const cast = castFromTmdb(data.credits);
-  const voteCount = data.vote_count != null && Number.isFinite(Number(data.vote_count)) ? Number(data.vote_count) : null;
+  const voteCount = data.vote_count != null && Number.isSafeInteger(Number(data.vote_count)) && Number(data.vote_count)>=0 ? Number(data.vote_count) : null;
   const average = data.vote_average != null && Number.isFinite(Number(data.vote_average)) ? Number(data.vote_average) : null;
   const languageCode = String(data.original_language ?? "").trim().toLowerCase();
   const seasonDetails = kind === "tv" ? seasonDetailsFromTmdb(data.seasons) : [];
@@ -542,16 +570,19 @@ export function detailFromTmdb(data, pick = {}, { region = DEFAULT_WATCH_REGION 
     typeLabel: kind === "tv" ? "Web Series" : "Movie",
     title: data.title || data.name || pick.title,
     originalTitle: String(data.original_title || data.original_name || "").trim(),
-    year: tmdbYear(data.release_date || data.first_air_date) ?? pick.year ?? null,
+    releaseDate,
+    year: tmdbYear(releaseDate) ?? pick.year ?? null,
     poster: tmdbImage(data.poster_path, "w500") || pick.poster || "",
     backdrop: tmdbImage(data.backdrop_path, "w1280") || pick.backdrop || "",
     overview: data.overview || pick.overview || "",
-    genres: unique((data.genres ?? []).map((genre) => genre.name)),
+    genres: unique(rows(data.genres).map(genre => genre.name)),
     languages: languageNames(data.spoken_languages),
     originalLanguageCode: languageCode,
     originalLanguage: languageCode ? languageName(languageCode) : "",
-    productionCountries: unique((data.production_countries ?? []).map((country) => country?.name)),
-    tmdbRating: average != null && (voteCount == null || voteCount > 0) ? average : null,
+    productionCountries: unique(rows(data.production_countries).map(country => country.name)),
+    recommendations: rows(data.recommendations?.results).filter(r => positiveId(r.id) && (r.title || r.name))
+      .slice(0,12).map(r => ({tmdbId:Number(r.id),mediaType:r.media_type || kind,title:r.title || r.name})),
+    tmdbRating: average != null && average >= 0 && average <= 10 && voteCount > 0 ? average : null,
     tmdbVoteCount: voteCount,
     directors: crewRoles.directors.map((person) => person.name).slice(0, 4),
     creators: crewRoles.creators.map((person) => person.name),
@@ -567,7 +598,7 @@ export function detailFromTmdb(data, pick = {}, { region = DEFAULT_WATCH_REGION 
     // TMDB files a limited series under type "Miniseries"; the season count lets
     // the classifier tell it from an ordinary one-season show.
     tvType: kind === "tv" ? String(data.type ?? "") : "",
-    seasons: kind === "tv" && Number.isFinite(Number(data.number_of_seasons)) ? Number(data.number_of_seasons) : "",
+    seasons: kind === "tv" && data.number_of_seasons != null && Number.isSafeInteger(Number(data.number_of_seasons)) && Number(data.number_of_seasons)>=0 ? Number(data.number_of_seasons) : "",
     seasonDetails,
     trailers,
     watchProviders,
@@ -621,7 +652,7 @@ export function movieMeta(pick, rating = null, notes = "") {
       if (!value.length) continue;
     } else if (typeof value === "object") {
       const hasData = key === "watchProviders"
-        ? value.listed !== false
+        ? typeof value.listed === "boolean"
         : Object.values(value).some((entry) => (Array.isArray(entry) ? entry.length > 0 : Boolean(entry)));
       if (!hasData) continue;
     }

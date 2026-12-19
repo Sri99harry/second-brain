@@ -103,6 +103,8 @@ const PRECACHE = [
   "./js/sync-core.js",
   "./js/sync-settlement.js",
   "./js/sync.js",
+  "./js/cinema/metadata.js",
+  "./js/views/cinema-metadata.js",
   "./js/tmdb-bulk.js",
   "./js/tmdb-refresh-guard.js",
   "./js/upgrade-coordinator.js",

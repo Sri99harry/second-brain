@@ -15,7 +15,7 @@ export function adaptCinemaTitle(node = {}, extended = {}) {
   return {
     id: node.id, title: node.title || m.title || "Untitled",
     type: node.type || m.mediaType || "movie", originalTitle: m.originalTitle,
-    year: m.year, runtime: m.runTime || m.runtime, status: m.status, favorite: m.favorite,
+    releaseDate:m.releaseDate, year: m.year, runtime: m.runTime || m.runtime, status: m.status, favorite: m.favorite,
     poster: m.poster, backdrop: m.backdrop, synopsis: m.overview || m.synopsis,
     genres: list(m.genres), languages: list(m.languages || m.originalLanguage),
     countries: list(m.productionCountries), directors: list(m.directors || m.crew?.directors),
@@ -73,7 +73,7 @@ export function mountCinemaDetail(container, { node, extended, ratingSummary, on
       return cards ? `<div class="cd-provider-group"><strong>${l}</strong><div>${cards}</div></div>` : "";
     }).join("") : "";
   const providers = t.providers ? `<p class="cd-region">${esc(t.providers.region || "")}</p>` +
-    (providerGroups || (t.providers.listed === false ? `<p class="cd-note">Not listed on TMDB for this region.</p>` : "")) +
+    (providerGroups || (t.providers.listed === false ? `<p class="cd-note">Not listed on TMDB for this region.</p>` : `<p class="cd-note">No offers returned for this region.</p>`)) +
     (url(t.providers.link) ? `<a class="cd-link" href="${esc(url(t.providers.link))}" target="_blank" rel="noopener noreferrer">Availability details</a>` : "") : "";
   const summary = ratingSummary;
   const score = summary?.displayScore ?? summary?.score ?? summary?.rating;
@@ -88,10 +88,10 @@ export function mountCinemaDetail(container, { node, extended, ratingSummary, on
       ${t.originalTitle && t.originalTitle !== t.title ? `<p>${esc(t.originalTitle)}</p>` : ""}
       <p class="cd-meta">${[t.year,t.runtime,t.status,t.favorite ? "★ Favorite" : ""].filter(Boolean).map(esc).join(" · ")}</p>
       ${fact("Directed by",t.directors)}${credits}${fact("Created by",t.creators)}
-      <button type="button" class="cd-button cd-primary" data-rate="title">Rate title</button> ${action("Edit title","edit")} ${action(t.timesWatched > 0 ? "+ Log Rewatch" : "Log Viewing","watch")}
+      <button type="button" class="cd-button cd-primary" data-rate="title">Rate title</button> ${action("Edit title","edit")} ${action("Metadata","metadata")} ${action(t.timesWatched > 0 ? "+ Log Rewatch" : "Log Viewing","watch")}
       </div></div></header>
     <div class="cd-body"><div>
-      ${section("Overview", `<p class="cd-synopsis">${esc(t.synopsis || "No synopsis available.")}</p><div class="cd-metadata">${fact("Genres",t.genres,"genre")}${fact("Languages",t.languages,"language")}${fact("Production countries",t.countries,"country")}${plainFact("Format",t.format)}${plainFact("Industries",t.industries)}${plainFact("Regions",t.regions)}${t.sourceType ? plainFact("Source type",[t.sourceType]) : ""}${typeof t.tmdbRating === "number" ? `<div class="cd-fact"><strong>TMDB</strong><span>${esc(Number(t.tmdbRating).toFixed(1))}${t.tmdbVoteCount != null ? ` · ${esc(Number(t.tmdbVoteCount).toLocaleString("en-US"))} votes` : ""}</span></div>` : ""}</div>`)}
+      ${section("Overview", `<p class="cd-synopsis">${esc(t.synopsis || "No synopsis available.")}</p><div class="cd-metadata">${t.releaseDate ? plainFact("Released",[t.releaseDate]) : ""}${fact("Genres",t.genres,"genre")}${fact("Languages",t.languages,"language")}${fact("Production countries",t.countries,"country")}${plainFact("Format",t.format)}${plainFact("Industries",t.industries)}${plainFact("Regions",t.regions)}${t.sourceType ? plainFact("Source type",[t.sourceType]) : ""}${typeof t.tmdbRating === "number" ? `<div class="cd-fact"><strong>TMDB</strong><span>${esc(Number(t.tmdbRating).toFixed(1))}${t.tmdbVoteCount != null ? ` · ${esc(Number(t.tmdbVoteCount).toLocaleString("en-US"))} votes` : ""}</span></div>` : ""}</div>`)}
       ${section("Cast & crew", (cast ? `<div class="cd-grid">${cast}</div>` : "") + (credits || [t.directors,t.creators,t.composers,t.cinematographers,t.editors,t.producers].some(v => v.length) ? `<div class="cd-credits">${fact("Directors",t.directors) + credits + fact("Creators",t.creators) + fact("Composers",t.composers) + fact("Cinematographers",t.cinematographers) + fact("Editors",t.editors) + fact("Producers",t.producers)}</div>` : ""))}
       ${section("Seasons & episodes", seasons)}
       ${section("Trailers", trailers)}${section("Watch providers", providers)}

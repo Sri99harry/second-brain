@@ -1928,6 +1928,11 @@ export function openCinemaDetails(id) {
   function validate(value) {
     const rating = value?.ratingData;
     const history = value?.viewingData;
+    const metadata = value?.metadata;
+    if (metadata !== undefined && (metadata?.version !== 1 ||
+        [metadata.manual, metadata.provider, metadata.base].some(v => !v || typeof v !== "object" || Array.isArray(v)))) {
+      throw Error("Unrecognized Cinema metadata. Saved records were preserved.");
+    }
     if (value?.relationships !== undefined && (!Array.isArray(value.relationships) || value.relationships.some((edge) =>
       !edge || typeof edge !== "object" || typeof edge.id !== "string" || !edge.type || edge.sourceId !== id || edge.targetId == null))) {
       throw Error("Unrecognized local Cinema relationships. Saved records were preserved.");
@@ -1949,7 +1954,8 @@ export function openCinemaDetails(id) {
     viewingData: data.viewingData,
     wantToRewatch: data.wantToRewatch === true,
     relationships: Array.isArray(data.relationships) ? data.relationships : [],
-    save({ratingData, viewingData, wantToRewatch, relationships}) {
+    metadata:data.metadata,
+    save({ratingData, viewingData, wantToRewatch, relationships, metadata}) {
       requireOpen();
       if (!current() || get(id) !== node || updateRequired() || isPendingDelete(id) ||
           localStorage.getItem(key) !== raw) {
@@ -1960,6 +1966,7 @@ export function openCinemaDetails(id) {
       if (viewingData !== undefined) next.viewingData = viewingData;
       if (wantToRewatch !== undefined) next.wantToRewatch = wantToRewatch;
       if (relationships !== undefined) next.relationships = relationships;
+      if (metadata !== undefined) next.metadata = metadata;
       validate(next);
       const encoded = JSON.stringify(next);
       writeChecked(key, encoded);

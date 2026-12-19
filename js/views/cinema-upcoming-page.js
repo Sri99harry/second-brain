@@ -1,9 +1,9 @@
+import { cinemaRecords as all } from "../cinema/metadata.js";
 // Glue for Cinema Upcoming (js/cinema/upcoming/view.js + model.js). The tracker
 // is mounted inside the Cinema view (no new entrance category); followed series,
 // release dates, season details and provider snapshots come from the volatile
 // preview overlay in js/cinema/ratings/preview-store.js. No scheduling, network
 // requests, notification delivery or persistence happens here.
-import { all } from "../store.js";
 import { go } from "../util.js";
 import { mountCinemaUpcoming } from "../cinema/upcoming/view.js";
 import { DEFAULT_REGION, providerState } from "../cinema/upcoming/model.js";

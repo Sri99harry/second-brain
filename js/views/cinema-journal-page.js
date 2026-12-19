@@ -1,5 +1,6 @@
+import { cinemaRecords as all } from "../cinema/metadata.js";
 // Legacy reviews and notes remain read-only projections.
-import { all, openCinemaNotebook } from "../store.js";
+import { openCinemaNotebook } from "../store.js";
 import { go } from "../util.js";
 import { mountCinemaJournal } from "../cinema/journal/journal.js";
 import { withPreviewOverlay } from "../cinema/ratings/preview-store.js";

@@ -1,4 +1,4 @@
-import { all, findByTitle, get, isPendingDelete, restorationIntent, save, storageStatus } from "../store.js";
+import { all, findByTitle, get, openCinemaDetails, save } from "../store.js";
 import {
   CINEMA_META_FIELDS,
   CINEMA_STATUS,
@@ -11,7 +11,8 @@ import {
 } from "../catalog.js";
 import { esc, fmtDay, toast } from "../util.js";
 import { MediaError, hasTmdbKey, searchTmdbAny, tmdbDetailFull } from "../media.js";
-import { applyManualTmdbPick, pickMatch, tmdbCoordinator } from "../tmdb-bulk.js";
+import { refreshMetadata, kindOf, metadataFor } from "../cinema/metadata.js";
+import { pickMatch } from "../tmdb-bulk.js";
 
 // Films and series carry the Notion "Pictures" properties. The reader and the
 // editor share one list of fields (CINEMA_META_FIELDS) and the same Status
@@ -103,7 +104,7 @@ function tmdbState(meta) {
 }
 
 function tmdbMatchBlock(node) {
-  const meta = node.meta ?? {};
+  const {meta} = metadataFor(node,openCinemaDetails(node.id).metadata).node;
   return `<div class="tmdb-match" data-tmdb-match>
       <div class="panel-head">
         <h3>TMDB match</h3>
@@ -111,7 +112,7 @@ function tmdbMatchBlock(node) {
       </div>
       <p class="hint" data-tmdb-note>Fills only what is empty. A remake or a regional title needs the right pick by hand.</p>
       <div class="tmdb-actions">
-        <button class="btn btn-quiet btn-sm" type="button" data-tmdb-auto>Fetch / fix TMDB match</button>
+        <button class="btn btn-quiet btn-sm" type="button" data-tmdb-auto>Fetch / refresh TMDB match</button>
         <button class="btn btn-quiet btn-sm" type="button" data-tmdb-open aria-expanded="false">Search manually</button>
       </div>
       <div class="tmdb-search" data-tmdb-search hidden>
@@ -199,39 +200,13 @@ function wireTmdbMatch(view, node) {
   // Manual and bulk refreshes share one request coordinator: a newer request
   // for this title supersedes the earlier one, and the commit is refused if the
   // record was deleted, changed identity, or storage refused the write.
-  const applyPick = async (pick, { replace }) => {
-    note(`Fetching ${pick.title}…`);
-    const result = await applyManualTmdbPick({
-      titleId: node.id,
-      pick,
-      replace,
-      getNode: (id) => get(id) ?? null,
-      isDeleted: isPendingDelete,
-      isCinemaType,
-      detail: (match, signal) => tmdbDetailFull(match, signal),
-      commit: save,
-      isStorageOk: () => storageStatus() === "ok",
-      restorationIntent: (id) => restorationIntent(id),
-      coordinator: tmdbCoordinator,
-    });
-    if (!result.applied) {
-      const messages = {
-        superseded: "A newer TMDB request replaced this one; nothing was overwritten.",
-        deleted: "This record was deleted while TMDB was responding; nothing was restored.",
-        restored: "This record was deleted and restored while TMDB was responding; the obsolete response was discarded.",
-        "identity-changed": "The title changed while TMDB was responding; nothing was overwritten.",
-        "tmdb-changed": "A manual TMDB match took over while this request was running; nothing was overwritten.",
-        "save-refused": "Could not save TMDB details — storage refused the write. Nothing was overwritten.",
-        "not-cinema": "Only film and series records can be matched to TMDB.",
-        "no-details": "TMDB returned no details for this pick.",
-      };
-      const message = messages[result.reason] || "TMDB details were not applied.";
-      note(message, "error");
-      if (result.reason === "superseded" || result.reason === "save-refused") toast(message);
-      return;
-    }
-    // The node re-renders from the save; the reader shows the filled details.
-    toast(`TMDB: ${result.details.title}`);
+  const applyPick = async pick => {
+    note("Fetching details...");
+    try {
+      await refreshMetadata(node.id,pick);
+      stateEl.textContent = tmdbState(pick);
+      note("TMDB details saved on this device. Open the Cinema title to see them.");
+    } catch(error) { note(error.message, "error"); }
   };
 
   const run = async (fn) => {
@@ -256,15 +231,16 @@ function wireTmdbMatch(view, node) {
       autoButton.disabled = true;
       note(`Searching TMDB for “${node.title}”…`);
       try {
-        const found = await searchTmdbAny(node.title);
-        const match = pickMatch(found, node);
+        const {meta} = metadataFor(node,openCinemaDetails(node.id).metadata).node;
+        if (meta.tmdbId) return await applyPick({tmdbId:meta.tmdbId,mediaType:kindOf(node)});
+        const found = (await searchTmdbAny(node.title)).filter(item=>item.mediaType===kindOf(node) &&
+          (!meta.year || Number(meta.year)===item.year) && item.title.trim().toLowerCase()===node.title.trim().toLowerCase());
+        const match = found.length===1 ? found[0] : null;
         if (!match) {
           note("No confident match. Use Search manually and pick the exact title.", "error");
           return;
         }
-        // An existing match is a correction, so its TMDB fields are replaced.
-        // Read the live record: it may have changed while the search ran.
-        await applyPick(match, { replace: Boolean(get(node.id)?.meta?.tmdbId) });
+        await applyPick(match);
       } finally {
         autoButton.disabled = false;
       }
@@ -304,7 +280,7 @@ function wireTmdbMatch(view, node) {
     const pick = results[Number(button.dataset.tmdbPick)];
     if (!pick) return;
     button.disabled = true;
-    run(() => applyPick(pick, { replace: true }));
+    run(() => applyPick(pick));
   });
 
   if (!hasTmdbKey() && stateEl) stateEl.textContent = `${tmdbState(node.meta ?? {})} · no key`;

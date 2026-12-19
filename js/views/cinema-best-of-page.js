@@ -1,7 +1,8 @@
+import { cinemaRecords as all } from "../cinema/metadata.js";
 // Glue for Antigravity's Best of Cinema view (js/cinema/ratings/best-of-cinema-view.js).
 // Derives its catalog from the existing node store through the same read-only
 // adapter the libraries use; no record is written.
-import { all, getSettings } from "../store.js";
+import { getSettings } from "../store.js";
 import { go } from "../util.js";
 import { normalizeFormatState } from "../cinema-library-adapter.js";
 import { mountBestOfCinema } from "../cinema/ratings/best-of-cinema-view.js";

@@ -1,4 +1,5 @@
-import { all, openCinemaNotebook } from "../store.js";
+import { cinemaRecords as all } from "../cinema/metadata.js";
+import { openCinemaNotebook } from "../store.js";
 import { go } from "../util.js";
 import { mountCinemaArt } from "../cinema/art/art.js";
 import { DEFAULT_TECHNIQUES } from "../cinema/art/model.js";

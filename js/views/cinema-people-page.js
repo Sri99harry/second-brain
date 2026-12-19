@@ -1,8 +1,8 @@
+import { cinemaRecords as all } from "../cinema/metadata.js";
 // Glue between the existing node store and the supplied people-world component
 // (js/cinema/people.js). The index is derived on the fly from stored title
 // records; nothing about a title or a person is written here. Favorites, notes
 // and achievements are personal-data writes and are left for later stages.
-import { all } from "../store.js";
 import { esc, go } from "../util.js";
 import { mountPeopleWorld } from "../cinema/people.js";
 import { getPreviewArtistInfo, togglePreviewArtistFavorite } from "../cinema/ratings/preview-store.js";
