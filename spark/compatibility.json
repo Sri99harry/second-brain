@@ -1,0 +1,8 @@
+{
+  "minClientVersion": 82,
+  "minProtocolVersion": 2,
+  "recommendedVersion": 82,
+  "latestBuildId": "m03-policy-v82",
+  "blockedVersions": [],
+  "blockedBuilds": []
+}

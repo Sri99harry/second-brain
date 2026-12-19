@@ -1050,3 +1050,10 @@ The candidate provides no production transport or server restoration. Client-wri
 - Passed 27/27 with no skips or cancellations. The full verify-callables.mjs suite passed 20/20 across all ten callable workers on the loopback Auth, Functions and Firestore emulators. The separate offline kms-signing.test.mjs suite passed 7/7 with fixed mock responses.
 - Verified owner authentication, atomic writes and rollback, direct-write restrictions, M01 validation, retained deletion history, signed coverage and retirement, generation fencing, concurrent clients, cancellation and restart after lost responses. Matching settlement released once. Missing receipts, substituted acknowledgements and pending work blocked unsafe release.
 - No integration defects reproduced. Only this log changed. Synthetic accounts and signing only. No live cloud or KMS access, production changes, provisioning, billing changes, activation, push or deployment.
+
+### Spark S1 · Single-owner rules and compatibility from d821642
+
+- Added an isolated Spark rules candidate. A protected appMeta/owner UID, verified Google sign-in and matching user path are required. Only that identity can get appMeta/compatibility. Clients cannot edit either document. Actual owner configuration remains pending explicit approval.
+- Prepared spark/compatibility.json for client 82, protocol 2 and build m03-policy-v82. Preserve any stricter existing blocks or floors. The original M01 rules remain untouched. The Spark candidate preserves their node, marker, restoration and default-deny protections.
+- Focused verification passed 12/12. Five Spark checks included synthetic Auth and Firestore access, policy compatibility, M01 parity and atomic deletion and restoration. Seven existing M01 checks covered policy freshness, revocation, retirement, shell and rules. Corrected the fixture's empty-array encoding and isolated its restoration setup.
+- No live configuration, personal data, sync or F1–F6 changes. Cinema-specific cloud paths and advanced recovery remain disabled. No billing, production access, provisioning, activation, push or deployment.

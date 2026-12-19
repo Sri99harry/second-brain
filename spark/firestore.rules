@@ -1,0 +1,348 @@
+// S1 Spark candidate. M01 record and marker protections stay intact.
+// The owner pin is configured separately by an administrator after approval.
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function approvedOwner() {
+      let pin = get(/databases/$(database)/documents/appMeta/owner).data;
+      return pin.keys().hasOnly(['uid'])
+        && pin.uid is string && pin.uid.size() > 0 && pin.uid.size() <= 128
+        && request.auth.uid == pin.uid;
+    }
+
+    function verifiedOwner() {
+      return request.auth != null
+        && request.auth.token.firebase.sign_in_provider == 'google.com'
+        && !('tenant' in request.auth.token.firebase)
+        && request.auth.token.email_verified == true
+        && approvedOwner();
+    }
+
+    function isOwner(uid) {
+      return verifiedOwner() && request.auth.uid == uid;
+    }
+
+    match /appMeta/owner {
+      allow read, write: if false;
+    }
+
+    function nodePath(uid, id) {
+      return /databases/$(database)/documents/users/$(uid)/nodes/$(id);
+    }
+
+    function markerPath(uid, id) {
+      return /databases/$(database)/documents/users/$(uid)/deletions/$(id);
+    }
+
+    // ISO-8601 UTC strings written by new Date().toISOString().
+    function isTimestampString(v) {
+      return v is string
+        && v.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,3})?Z$');
+    }
+
+    function isDocumentId(v) {
+      return v is string && v.size() >= 1 && v.size() <= 200 && !v.matches('.*/.*');
+    }
+
+    // M01. Read one server-managed document. A version number supplied by
+    // a client never authorizes a write.
+    match /appMeta/compatibility {
+      allow get: if verifiedOwner();
+      allow list, write: if false;
+    }
+
+    function supportedRecord(d) {
+      return d.type in [
+        'thought', 'note', 'research', 'task', 'area', 'notebook', 'topic',
+        'project', 'resource', 'movie', 'series', 'book', 'playlist'
+      ] && d.meta is map
+        && d.meta.get('schemaVersion', 1) is int && d.meta.get('schemaVersion', 1) == 1
+        && d.get('schemaVersion', 1) is int && d.get('schemaVersion', 1) == 1;
+    }
+
+    function preservesTracking(old, proposed) {
+      return (!('fm' in old) || ('fm' in proposed && proposed.fm.keys().hasAll(old.fm.keys())))
+        && (!('fr' in old) || ('fr' in proposed && proposed.fr.keys().hasAll(old.fr.keys())))
+        && (!('schemaVersion' in old.meta) || 'schemaVersion' in proposed.meta)
+        && (!('schemaVersion' in old) || 'schemaVersion' in proposed);
+    }
+
+    // ---------- Node validation ----------
+
+    function validStamps(d) {
+      return !('fm' in d) || (d.fm is map && d.fm.size() <= 1000);
+    }
+
+    function validFieldRevisions(d) {
+      return !('fr' in d) || (d.fr is map && d.fr.size() <= 1000);
+    }
+
+    function validNodeFields(d, id) {
+      return d.keys().hasAll(['id', 'title', 'type', 'content', 'createdAt', 'updatedAt', 'tags', 'links', 'meta', 'rev'])
+        && supportedRecord(d)
+        && d.id == id
+        && d.title is string && d.title.size() <= 512
+        && d.type is string && d.type.size() >= 1 && d.type.size() <= 64
+        && d.content is string && d.content.size() <= 900000
+        && isTimestampString(d.createdAt)
+        && isTimestampString(d.updatedAt)
+        && d.tags is list && d.tags.size() <= 1000
+        && d.links is list && d.links.size() <= 5000
+        && d.meta is map
+        && d.rev is int && d.rev >= 1
+        && (!('deleted' in d) || d.deleted == false)
+        && validStamps(d)
+        && validFieldRevisions(d);
+    }
+
+    function markerActiveAfter(uid, id) {
+      return existsAfter(markerPath(uid, id))
+        && getAfter(markerPath(uid, id)).data.state == 'deleted';
+    }
+
+    function markerSupersededAfter(uid, id) {
+      return existsAfter(markerPath(uid, id))
+        && getAfter(markerPath(uid, id)).data.state == 'superseded';
+    }
+
+    // Node materialisation (create/update) is legal only while no marker is
+    // active. If a marker existed active before, the same commit must supersede
+    // it through the marker update rule (which itself requires node existsAfter
+    // and node.deleted == false).
+    function nodeWriteMarkerAllowed(uid, id) {
+      return !existsAfter(markerPath(uid, id)) || markerSupersededAfter(uid, id);
+    }
+
+    // A node delete is legal only when the same commit leaves an active marker
+    // that was either created now or transitioned from superseded to deleted.
+    function nodeDeleteMarkerAllowed(uid, id) {
+      return existsAfter(markerPath(uid, id))
+        && markerActiveAfter(uid, id)
+        && (
+          !exists(markerPath(uid, id))
+          || get(markerPath(uid, id)).data.state == 'superseded'
+        );
+    }
+
+    match /users/{uid}/nodes/{id} {
+      allow read: if isOwner(uid);
+
+      allow create: if isOwner(uid)
+        && isDocumentId(id)
+        && validNodeFields(request.resource.data, id)
+        && nodeWriteMarkerAllowed(uid, id);
+
+      allow update: if isOwner(uid)
+        && isDocumentId(id)
+        && validNodeFields(request.resource.data, id)
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.createdAt == resource.data.createdAt
+        && supportedRecord(resource.data)
+        && preservesTracking(resource.data, request.resource.data)
+        && request.resource.data.rev >= resource.data.get('rev', 0)
+        && nodeWriteMarkerAllowed(uid, id);
+
+      allow delete: if isOwner(uid)
+        && isDocumentId(id)
+        && (!exists(nodePath(uid, id)) || supportedRecord(resource.data))
+        && nodeDeleteMarkerAllowed(uid, id);
+    }
+
+    // ---------- Deletion markers (append-only) ----------
+
+    function markerIsActive(m) {
+      return m.state == 'deleted'
+        && m.get('deletedAt', '') is string
+        && m.get('deletedAt', '') != ''
+        && (!m.keys().hasAny(['supersededAt']) || m.supersededAt == null);
+    }
+
+    function validMarkerEnvelope(m, id) {
+      return m.keys().hasOnly(['id', 'state', 'deletedAt', 'supersededAt', 'updatedAt', 'revisions'])
+        && m.keys().hasAll(['id', 'state', 'deletedAt', 'supersededAt', 'updatedAt', 'revisions'])
+        && m.id == id
+        && (m.state == 'deleted' || m.state == 'superseded')
+        && isTimestampString(m.updatedAt)
+        && m.revisions is list
+        && m.revisions.size() >= 1
+        && m.revisions.size() <= 17;
+    }
+
+    function validRevisionShape(r) {
+      return r is map
+        && r.keys().hasOnly(['action', 'at', 'opId'])
+        && r.keys().hasAll(['action', 'at'])
+        && (r.action == 'deleted' || r.action == 'restored')
+        && isTimestampString(r.at)
+        && (!r.keys().hasAny(['opId'])
+          || (r.opId is string && r.opId.size() >= 8 && r.opId.size() <= 128))
+        && (r.action != 'deleted'
+          || (r.keys().hasAny(['opId']) && r.opId is string && r.opId.size() >= 8 && r.opId.size() <= 128));
+    }
+
+    // Modern history is capped at 16 prior entries so the prefix can be
+    // compared positionally; the 17th entry is the single appended revision.
+    function prefixPreserved(oldR, newR) {
+      return oldR.size() <= 16
+        && newR.size() == oldR.size() + 1
+        && (oldR.size() < 1 || oldR[0] == newR[0])
+        && (oldR.size() < 2 || oldR[1] == newR[1])
+        && (oldR.size() < 3 || oldR[2] == newR[2])
+        && (oldR.size() < 4 || oldR[3] == newR[3])
+        && (oldR.size() < 5 || oldR[4] == newR[4])
+        && (oldR.size() < 6 || oldR[5] == newR[5])
+        && (oldR.size() < 7 || oldR[6] == newR[6])
+        && (oldR.size() < 8 || oldR[7] == newR[7])
+        && (oldR.size() < 9 || oldR[8] == newR[8])
+        && (oldR.size() < 10 || oldR[9] == newR[9])
+        && (oldR.size() < 11 || oldR[10] == newR[10])
+        && (oldR.size() < 12 || oldR[11] == newR[11])
+        && (oldR.size() < 13 || oldR[12] == newR[12])
+        && (oldR.size() < 14 || oldR[13] == newR[13])
+        && (oldR.size() < 15 || oldR[14] == newR[14])
+        && (oldR.size() < 16 || oldR[15] == newR[15]);
+    }
+
+    function lastRevision(m) {
+      return m.revisions[m.revisions.size() - 1];
+    }
+
+    function previousLastRevision(m) {
+      return m.revisions[m.revisions.size() - 1];
+    }
+
+    // opId of the deletion revision immediately before the current tail. A
+    // restored tail carries no opId, so comparing against it (as the previous
+    // helper did) never caught reuse of the prior deletion's opId.
+    function previousDeletedOpId(m) {
+      return m.revisions.size() >= 2
+        && m.revisions[m.revisions.size() - 2].action == 'deleted'
+        ? m.revisions[m.revisions.size() - 2].get('opId', '')
+        : '';
+    }
+
+    // Legacy markers (pre-revisions) carry deletedAt/supersededAt only.
+    // Updating one materialises the legacy history plus exactly one new entry.
+    function legacyActiveMarker(m) {
+      return !m.keys().hasAny(['revisions'])
+        && m.state == 'deleted'
+        && m.get('deletedAt', '') is string
+        && m.get('deletedAt', '') != ''
+        && (!m.keys().hasAny(['supersededAt']) || m.supersededAt == null);
+    }
+
+    function legacySupersededMarker(m) {
+      return !m.keys().hasAny(['revisions'])
+        && m.state == 'superseded'
+        && m.get('deletedAt', '') is string
+        && m.get('deletedAt', '') != ''
+        && m.get('supersededAt', '') is string
+        && m.get('supersededAt', '') != '';
+    }
+
+    function isNodeDeletedFalse(uid, id) {
+      return existsAfter(nodePath(uid, id))
+        && getAfter(nodePath(uid, id)).data.deleted == false;
+    }
+
+    match /users/{uid}/deletions/{id} {
+      allow read: if isOwner(uid);
+      allow delete: if false;
+
+      // Creation: one deleted revision, node deleted in this same commit.
+      allow create: if isOwner(uid)
+        && isDocumentId(id)
+        && validMarkerEnvelope(request.resource.data, id)
+        && request.resource.data.state == 'deleted'
+        && request.resource.data.deletedAt == request.resource.data.updatedAt
+        && request.resource.data.supersededAt == null
+        && request.resource.data.revisions.size() == 1
+        && validRevisionShape(request.resource.data.revisions[0])
+        && request.resource.data.revisions[0].action == 'deleted'
+        && request.resource.data.revisions[0].at == request.resource.data.updatedAt
+        && exists(nodePath(uid, id))
+        && !existsAfter(nodePath(uid, id));
+
+      // Update: append exactly one revision, preserve prior history and identity.
+      allow update: if isOwner(uid)
+        && isDocumentId(id)
+        && validMarkerEnvelope(request.resource.data, id)
+        && request.resource.data.id == resource.data.id
+        && (
+          // Modern stored history: active -> superseded (restoration).
+          (
+            resource.data.get('revisions', null) is list
+            && markerIsActive(resource.data)
+            && prefixPreserved(resource.data.revisions, request.resource.data.revisions)
+            && request.resource.data.state == 'superseded'
+            && request.resource.data.deletedAt == resource.data.deletedAt
+            && request.resource.data.supersededAt == request.resource.data.updatedAt
+            && validRevisionShape(lastRevision(request.resource.data))
+            && lastRevision(request.resource.data).action == 'restored'
+            && lastRevision(request.resource.data).at == request.resource.data.updatedAt
+            && isNodeDeletedFalse(uid, id)
+          )
+          ||
+          // Modern stored history: superseded -> deleted (new deletion).
+          (
+            resource.data.get('revisions', null) is list
+            && resource.data.state == 'superseded'
+            && prefixPreserved(resource.data.revisions, request.resource.data.revisions)
+            && request.resource.data.state == 'deleted'
+            && request.resource.data.deletedAt == request.resource.data.updatedAt
+            && request.resource.data.supersededAt == null
+            && validRevisionShape(lastRevision(request.resource.data))
+            && lastRevision(request.resource.data).action == 'deleted'
+            && lastRevision(request.resource.data).at == request.resource.data.updatedAt
+            && lastRevision(request.resource.data).opId != previousDeletedOpId(resource.data)
+            && exists(nodePath(uid, id))
+            && !existsAfter(nodePath(uid, id))
+          )
+          ||
+          // Legacy marker (no revisions array) restored.
+          (
+            legacyActiveMarker(resource.data)
+            && request.resource.data.state == 'superseded'
+            && request.resource.data.deletedAt == resource.data.deletedAt
+            && request.resource.data.supersededAt == request.resource.data.updatedAt
+            && request.resource.data.revisions.size() == 2
+            && request.resource.data.revisions[0] is map
+            && request.resource.data.revisions[0].keys().hasOnly(['action', 'at'])
+            && request.resource.data.revisions[0].action == 'deleted'
+            && request.resource.data.revisions[0].at == resource.data.deletedAt
+            && validRevisionShape(request.resource.data.revisions[1])
+            && request.resource.data.revisions[1].action == 'restored'
+            && request.resource.data.revisions[1].at == request.resource.data.updatedAt
+            && isNodeDeletedFalse(uid, id)
+          )
+          ||
+          // Legacy superseded marker followed by a new deletion. The current
+          // markerRevisions() helper materialises only the legacy deleted
+          // entry, then nextDeletionMarker appends the new deleted entry.
+          (
+            legacySupersededMarker(resource.data)
+            && request.resource.data.state == 'deleted'
+            && request.resource.data.deletedAt == request.resource.data.updatedAt
+            && request.resource.data.supersededAt == null
+            && request.resource.data.revisions.size() == 2
+            && request.resource.data.revisions[0] is map
+            && request.resource.data.revisions[0].keys().hasOnly(['action', 'at'])
+            && request.resource.data.revisions[0].action == 'deleted'
+            && request.resource.data.revisions[0].at == resource.data.deletedAt
+            && validRevisionShape(request.resource.data.revisions[1])
+            && request.resource.data.revisions[1].action == 'deleted'
+            && request.resource.data.revisions[1].at == request.resource.data.updatedAt
+            && exists(nodePath(uid, id))
+            && !existsAfter(nodePath(uid, id))
+          )
+        );
+    }
+
+    // Default deny for every path not matched above (including user profile
+    // documents and unknown subcollections).
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
