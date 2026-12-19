@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {withControlledRecoveryHandoff} from "./recovery-handoff.mjs";
 import {createRecoveryPublication} from "./recovery-publication.mjs";
 import {createVerifiedRecoveryCoordinator} from "./recovery-proofs.mjs";
+import {bindSourceProvenance} from "./recovery-source.mjs";
 import {bindManifestOperations} from "./recovery-manifest.mjs";
 import {createRecoveryCoordinator} from "./recovery-journal.mjs";
 import {authorizeLocalOwner,boot,closeStore,waitForWriterRelease,captureRecoveryDurableSnapshot,saveDetailed,markSynced,pendingSyncIds} from "../js/store.js";
@@ -56,7 +57,13 @@ async function signedFixture(run) {
       policy:"additions-only",issuer,uid,operationId,sourceDigest,...fields}));
     return Buffer.from(await crypto.subtle.sign({name:"ECDSA",hash:"SHA-256"},keys.privateKey,bytes)).toString("hex");
   }
-  const sourceSignature=await sign({kind:"verified-source",candidateIds:[id],candidateDigests:{[id]:contentDigest}});
+  const prepare=bindSourceProvenance({issuer,readServerEvidence:async()=>({
+    uid,grant:{uid,operationId,active:true,policy:"additions-only",sourceDigest,candidateIds:[id]},
+    snapshot:{uid,atomic:true,nodesComplete:true,durableMarkerCoverage:"complete",fromCache:false,
+      hasPendingWrites:false,backupId:"file-42",exportedAt:at,
+      data:{nodes:[node],deletionMarkers:[],pending,revisionHighWater:2}}
+  })});
+  const sourceSignature=await sign(await prepare(operationId,backupInput));
   const locks={request:async(name,options,fn)=>fn({name})};
   const bind=options=>createVerifiedRecoveryCoordinator({uid,operationId,issuer,sourceDigest,
     publicKey:keys.publicKey,locks,...options});
