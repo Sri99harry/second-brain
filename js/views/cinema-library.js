@@ -1,4 +1,4 @@
-import { all, flush, getSettings, openCinemaDetails, save, setSettings } from "../store.js";
+import { all, flush, getSettings, openCinemaLibrarySettings, openCinemaDetails, save, setSettings } from "../store.js";
 import { summarizeViewingHistory } from "../cinema/ratings/viewing-engine.js";
 import { esc } from "../util.js";
 import { FILM_INDUSTRIES, matchesCategoryTitle } from "../cinema-categories.js";
@@ -12,7 +12,6 @@ import {
   formatIconSvg,
   moveFormat,
   normalizeFormatState,
-  planAssignmentMigration,
   setTitleFormat,
   setTitleIndustries,
   updateFormat,
@@ -27,7 +26,7 @@ L.UNSUPPORTED.splice(0, L.UNSUPPORTED.length, ...UNSUPPORTED_FIELDS);
 // The stored record keeps a list of directors; the demo engine expects one.
 L.GROUPS.director.get = (t) => (t.directors?.length ? t.directors : t.director ? [t.director] : []);
 const SUPPORTED = new Set([
-  "genre",
+  "genre", "subgenre", "mood", "sourceType", "availability", "verdict", "excellence", "watchedYear",
   "language",
   "audioLanguage",
   "country",
@@ -45,11 +44,10 @@ const advancedGroups = () =>
 
 // Persisted in the store's existing device-local settings (`sb:v1:settings`):
 // `cinemaFormats` = { formats, assignments } — `assignments` is only the legacy
-// fallback that gets migrated onto node meta — and `cinemaLibrary` =
+// fallback for explicit title assignments — and `cinemaLibrary` =
 // { prefs, saved }. A title's format assignment lives on its synced node as
 // `meta.formatId`; an empty value means the inferred format.
 const FORMAT_SETTING = "cinemaFormats";
-const LIBRARY_SETTING = "cinemaLibrary";
 
 function readFormatState() {
   return normalizeFormatState(getSettings()[FORMAT_SETTING]);
@@ -60,29 +58,16 @@ function writeFormatState(state) {
 }
 
 let libStore = null;
-// Created lazily so the settings are booted before persisted preferences load.
+let librarySession = null;
 function store() {
-  if (!libStore) {
-    libStore = L.createLibraryStore({
-      getItem: () => {
-        const data = getSettings()[LIBRARY_SETTING];
-        return data ? JSON.stringify(data) : null;
-      },
-      setItem: (_key, value) => {
-        try {
-          setSettings({ [LIBRARY_SETTING]: JSON.parse(value) }, { silent: true });
-        } catch {
-          /* memory copy in the engine still holds the value for this session */
-        }
-      },
-    });
-  }
+  if (!librarySession?.current()) throw Error("Reopen the library for this account.");
   return libStore;
 }
 
 let page = null;
 
 function statusLabel(status) {
+  if (status === "unknown") return "Unknown";
   const found = L.STATUSES.find((s) => s.id === status);
   return found ? found.label : status;
 }
@@ -114,7 +99,9 @@ function card(t) {
         t.favorite ? '<span class="lib-fav" title="Favorite">★</span>' : ""
       }</span>`
     : demoPoster(t, "grid");
-  const rating = t.rating != null || t.ratingLabel ? esc(t.ratingLabel || `${t.rating}/10`) : "Unrated";
+  const rating = t.score75 != null
+    ? esc(`${Number(t.score75.toFixed(2))}/75`)
+    : esc(t.ratingLabel || (t.rating != null ? `${t.rating}/10` : ""));
   const status = statusLabel(t.status);
   return `<li class="lib-card"><a class="lib-card-inner" href="#/cinema/title/${encodeURIComponent(t.id)}">
     ${art}
@@ -123,7 +110,7 @@ function card(t) {
       <p class="lib-meta">${metaLine(t)}</p>
       <p class="lib-tags">${esc(t.genres.join(", "))}</p>
       <p class="lib-people">${t.director ? "Dir. " + esc(t.director) : ""}${
-        t.rating != null || t.ratingLabel ? " · " + rating : ""
+        rating ? " · " + rating : ""
       }</p>
     </div>
     <span class="lib-badge" data-status="${esc(t.status)}" title="Stored status: ${esc(t.storedStatus || "—")}">${esc(status)}</span>
@@ -229,7 +216,7 @@ function scalar(id, label, type, value, extra) {
 }
 
 export function createLibraryView() {
-  const transient = {
+  const freshTransient = () => ({
     drawerOpen: false,
     openGroup: "",
     groupQuery: {},
@@ -239,7 +226,8 @@ export function createLibraryView() {
     pickId: null,
     focusSel: null,
     focusCheck: null,
-  };
+  });
+  const transient = freshTransient();
   let format = null;
   let state = null;
 
@@ -272,7 +260,7 @@ export function createLibraryView() {
 
   function mutate(next, focusSel) {
     state = L.normalizeFilters(Object.assign({}, state, next));
-    persist();
+    try { persist(); transient.notice = ""; } catch (error) { transient.notice = error.message; }
     transient.pickId = null;
     if (focusSel) transient.focusSel = focusSel;
     repaint();
@@ -294,7 +282,7 @@ export function createLibraryView() {
     const tabs = L.tabsFor(f);
     const counts = tabCounts(allTitles);
     const shown = L.sortTitles(L.filterTitles(allTitles, state), state.sort);
-    const chips = L.activeChips(state);
+    const chips = L.activeChips(state, "/ 10");
     const pool = L.randomPool(shown, state.includeAllStatuses);
     const presets = store().presets(f.id);
     const decades = [...new Set(allTitles.filter((t) => t.year != null).map((t) => Math.floor(t.year / 10) * 10))].sort(
@@ -372,6 +360,8 @@ export function createLibraryView() {
         .join("")}</select></label>
       ${scalar("runtimeMin", "Runtime min", "number", state.runtimeMin, ' min="0"')}
       ${scalar("runtimeMax", "Runtime max", "number", state.runtimeMax, ' min="0"')}
+      ${scalar("score75Min", "Advanced rating min (/75)", "number", state.score75Min, ' min="0" max="75" step="any"')}
+      ${scalar("score75Max", "Advanced rating max (/75)", "number", state.score75Max, ' min="0" max="75" step="any"')}
       ${scalar("ratingMin", "Personal rating min (0–10)", "number", state.ratingMin, ' min="0" max="10" step="0.5"')}
       ${scalar("ratingMax", "Personal rating max (0–10)", "number", state.ratingMax, ' min="0" max="10" step="0.5"')}
       <label class="lib-field" for="lib-watchHistory"><span>Watch history</span><select id="lib-watchHistory" data-lib-field="watchHistory"><option value=""></option>${L.WATCH_HISTORY.map(
@@ -456,6 +446,7 @@ export function createLibraryView() {
     return `<section class="lib" data-library>
       ${tabbar}
       ${toolbar}
+      ${transient.notice ? `<p class="lib-note" role="status">${esc(transient.notice)}</p>` : ""}
       ${chipbar}
       ${pickbar}
       ${resultsHtml}
@@ -485,7 +476,7 @@ export function createLibraryView() {
       transient.focusSel = null;
       if (el) {
         el.focus({ preventScroll: true });
-        if (typeof el.setSelectionRange === "function" && el.value) el.setSelectionRange(el.value.length, el.value.length);
+        if (["text","search"].includes(el.type) && el.value) el.setSelectionRange(el.value.length, el.value.length);
       }
     }
   }
@@ -575,7 +566,8 @@ export function createLibraryView() {
         return repaint();
       }
       if (a === "delete-preset") {
-        store().deletePreset(action.dataset.id);
+        try { store().deletePreset(action.dataset.id); transient.notice = ""; }
+        catch (error) { transient.notice = error.message; }
         return repaint();
       }
     }
@@ -614,11 +606,16 @@ export function createLibraryView() {
     const node = all().find((item) => item.id === select.dataset.titleFormat);
     if (!node) return;
     try {
-      const patch = setTitleFormat(node, select.value || null, readFormatState());
-      if ((patch.meta.formatId ?? "") === (node.meta?.formatId ?? "")) return;
-      if (!save(patch, { silent: true }) || !flush()) {
-        select.value = node.meta?.formatId ?? "";
+      const formats = readFormatState();
+      const patch = setTitleFormat(node, select.value || null, formats);
+      const changed = (patch.meta.formatId ?? "") !== (node.meta?.formatId ?? "");
+      if (changed && (!save(patch, { silent: true }) || !flush())) {
+        select.value = node.meta?.formatId ?? formats.assignments[node.id] ?? "";
         return;
+      }
+      if (formats.assignments[node.id]) {
+        delete formats.assignments[node.id];
+        writeFormatState(formats);
       }
       refreshCatalog();
       repaint();
@@ -656,6 +653,7 @@ export function createLibraryView() {
       if (key === "sort" || key === "watchHistory" || key === "decade")
         return mutate({ [key]: el.value === "" ? null : el.value }, focus);
       if (key === "favorite" || key === "includeAllStatuses" || key === "wantToRewatch") return mutate({ [key]: el.checked }, focus);
+      if (el.type === "date") return mutate({ [key]: el.value || null }, focus);
       return mutate({ [key]: el.value === "" ? null : Number(el.value) }, focus);
     }
   }
@@ -691,6 +689,7 @@ export function createLibraryView() {
 
   return {
     bind,
+    reset() { format = null; state = null; Object.assign(transient, freshTransient()); },
     results,
     openFormat,
     attach(next) {
@@ -705,27 +704,9 @@ export function createLibraryView() {
 
 export const catalog = { formats: DEFAULT_FORMATS, titles: [] };
 
-let migratingAssignments = false;
-
+// Browsing uses the adapter's legacy assignment fallback without writing titles.
 function refreshCatalog() {
-  let formatState = readFormatState();
-  if (!migratingAssignments && Object.keys(formatState.assignments).length) {
-    // Move legacy device-local overrides onto the title nodes (synced via
-    // node meta); only clear them from settings once the node write persisted.
-    migratingAssignments = true;
-    try {
-      const plan = planAssignmentMigration(all(), formatState);
-      const ok =
-        !plan.updates.length ||
-        (plan.updates.map((patch) => save(patch, { silent: true })).every(Boolean) && flush());
-      if (ok) {
-        writeFormatState(plan.state);
-        formatState = plan.state;
-      }
-    } finally {
-      migratingAssignments = false;
-    }
-  }
+  const formatState = readFormatState();
   const nodes = all();
   const built = buildFormats(nodes, formatState);
   const byId = new Map(nodes.map(node => [String(node.id), node]));
@@ -735,8 +716,19 @@ function refreshCatalog() {
     if (!node || !["movie", "series"].includes(node.type)) return title;
     const local = openCinemaDetails(node.id);
     const summary = summarizeViewingHistory({...node, ratingData:local.ratingData, viewingData:local.viewingData});
-    return {...title, watchCount:summary.completedWatchCount,
-      lastWatched:summary.latestKnownDate ?? title.lastWatched, wantToRewatch:local.wantToRewatch};
+    const rating = summary.ratingSummary;
+    const advanced = rating.scoreScale?.scale === "75-point";
+    const lastWatched = summary.latestKnownDate ?? title.lastWatched;
+    return {...title,
+      score75:advanced ? rating.score : null,
+      verdict:rating.verdict || "",
+      excellence:(rating.criterionExcellence || []).map(c => c.label),
+      favorite:title.favorite || rating.isFavorite,
+      watchCount:summary.totalSessions ? summary.completedWatchCount :
+        title.status === "to-watch" && !lastWatched ? 0 : null,
+      lastWatched, lastWatchedYear:summary.latestKnownYear ?? lastWatched?.slice(0,4),
+      wantToRewatch:local.wantToRewatch};
+
   });
 }
 
@@ -865,13 +857,12 @@ function openIndustryDialog(nodeId, onSaved) {
 }
 
 function pruneLibraryForFormat(id) {
-  const data = getSettings()[LIBRARY_SETTING];
-  if (!data || typeof data !== "object") return;
-  const prefs = { ...(data.prefs ?? {}) };
+  const backend = openCinemaLibrarySettings();
+  const data = JSON.parse(backend.getItem());
+  if (!data) return;
+  const prefs = {...data.prefs};
   delete prefs[id];
-  const saved = Array.isArray(data.saved) ? data.saved.filter((item) => item.formatId !== id) : [];
-  setSettings({ [LIBRARY_SETTING]: { ...data, prefs, saved } }, { silent: true });
-  libStore = null;
+  backend.setItem(null, JSON.stringify({prefs, saved:(data.saved || []).filter(item => item.formatId !== id)}));
 }
 
 function focusFormatAction(view, selector, formatId) {
@@ -1144,6 +1135,9 @@ export function renderScopedLibrary(view, { format, backHref, backLabel, palette
 const libraryView = createLibraryView();
 
 function prepareLibrary(view, format) {
+  if (!librarySession?.current()) libraryView.reset();
+  librarySession = openCinemaLibrarySettings();
+  libStore = L.createLibraryStore(librarySession);
   if (!view.dataset.libBound) {
     libraryView.bind(view);
     view.dataset.libBound = "1";

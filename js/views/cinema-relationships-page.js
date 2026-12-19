@@ -3,11 +3,11 @@
 // through relationshipsFromLinks; note bodies and node.links are never
 // rewritten. Typed Cinema edges live in account-scoped device storage through
 // openCinemaDetails; cross-module target records remain references by node id.
-import { all } from "../store.js";
+import { all, captureLocalOwner, openCinemaDetails } from "../store.js";
 import { esc, go } from "../util.js";
 import { mountRelationships } from "../cinema/relationships/view.js";
 import { DEFAULT_TYPES, prepareRelationship, relationKey, relationshipsFromLinks } from "../cinema/relationships/model.js";
-import { getLocalTitleRelationships, saveLocalTitleRelationships } from "../cinema/ratings/preview-store.js";
+import { getLocalTitleRelationships } from "../cinema/ratings/preview-store.js";
 
 const CINEMA_TYPES = new Set(["movie", "series"]);
 export const RECORD_TYPE_LABELS = { book: "Literature", playlist: "Music", note: "Notes", thought: "Notes", research: "Notes", project: "Projects" };
@@ -22,8 +22,8 @@ function isNodeLink(id) {
   return String(id ?? "").startsWith("node-link:");
 }
 
-// Existing node links plus the volatile typed overlay, each edge exposed once.
-// Overlay entries whose target was deleted keep a readable label so the
+// Existing node links plus account-local typed relationships, each edge exposed once.
+// Entries whose target was deleted keep a readable label so the
 // component shows "Missing record" and the host can still remove them.
 export function mergedRelationships(nodes = relationshipNodes()) {
   const seen = new Set();
@@ -57,20 +57,27 @@ export function relationshipHref(id) {
 
 export function savePreviewRelationship(descriptor, nodes = relationshipNodes()) {
   if (isNodeLink(descriptor?.id)) throw new Error(LINK_READONLY);
-  const prepared = prepareRelationship(descriptor, { nodes, relationships: mergedRelationships(nodes), types: DEFAULT_TYPES });
-  const source = nodes.find((n) => String(n.id) === String(prepared.sourceId));
-  const target = nodes.find((n) => String(n.id) === String(prepared.targetId));
-  const stored = {
-    ...prepared,
-    id: prepared.id ?? crypto.randomUUID(),
-    sourceLabel: prepared.sourceLabel || source?.title || "",
-    targetLabel: target?.title || prepared.targetLabel || "",
-  };
-  const local = getLocalTitleRelationships(source.id);
-  const index = local.findIndex((edge) => String(edge.id) === String(stored.id));
+  const relationships = mergedRelationships(nodes);
+  let prepared = prepareRelationship(descriptor, { nodes, relationships, types: DEFAULT_TYPES });
+  let source = nodes.find(n => n.id === prepared.sourceId);
+  let target = nodes.find(n => n.id === prepared.targetId);
+  // A link initiated on a book, note or playlist belongs to its Cinema endpoint.
+  if (!CINEMA_TYPES.has(source.type)) {
+    if (!CINEMA_TYPES.has(target.type)) throw Error("Choose a Cinema title at one end of the relationship.");
+    const type = DEFAULT_TYPES.find(t => t.id === prepared.type);
+    [source, target] = [target, source];
+    prepared = {...prepared, sourceId:source.id, targetId:target.id, type:type.inverseId || type.id};
+  }
+  const existing = relationships.find(r => r.id === prepared.id);
+  if (existing && existing.sourceId !== source.id) throw Error("Edit the target or remove the original relationship first.");
+  const stored = {...prepared, id:prepared.id ?? crypto.randomUUID(),
+    sourceLabel:source.title || "", targetLabel:target.title || ""};
+  const record = openCinemaDetails(source.id);
+  const local = record.relationships;
+  const index = local.findIndex(edge => edge.id === stored.id);
   if (index >= 0) local[index] = stored;
   else local.push(stored);
-  saveLocalTitleRelationships(source.id, local);
+  record.save({relationships:local});
   return stored;
 }
 
@@ -79,11 +86,15 @@ export function removePreviewRelationship(descriptor) {
   const owner = relationshipNodes().find((node) => CINEMA_TYPES.has(node.type) &&
     getLocalTitleRelationships(node.id).some((edge) => String(edge.id) === String(descriptor?.id)));
   if (!owner) throw new Error("Relationship is unavailable.");
-  saveLocalTitleRelationships(owner.id, getLocalTitleRelationships(owner.id)
-    .filter((edge) => String(edge.id) !== String(descriptor?.id)));
+  const record = openCinemaDetails(owner.id);
+  record.save({relationships:record.relationships.filter(edge => edge.id !== descriptor.id)});
 }
 
 export function mountRelationshipHost(container, anchorId) {
+  const current = captureLocalOwner();
+  function requireSession() {
+    if (!current()) throw Error("Account changed. Reopen this record.");
+  }
   let view = null;
   const refresh = () => {
     const nodes = relationshipNodes();
@@ -95,11 +106,14 @@ export function mountRelationshipHost(container, anchorId) {
     anchorId,
     relationships: mergedRelationships(nodes),
     types: DEFAULT_TYPES,
+    lockSourceOnEdit: true,
     onSave: (descriptor) => {
+      requireSession();
       savePreviewRelationship(descriptor, relationshipNodes());
       refresh();
     },
     onRemove: (descriptor) => {
+      requireSession();
       removePreviewRelationship(descriptor);
       refresh();
     },
@@ -144,7 +158,7 @@ export function renderCinemaRecordPage(view, recordId) {
       <div class="section-head"><h2>${esc(record.title || "Untitled")}</h2><span class="chip chip-type">${esc(label)}</span></div>
       <a class="btn btn-quiet" href="#/node/${encodeURIComponent(record.id)}">Open record</a>
     </header>
-    <div class="cinema-readonly" role="note">Preview session: this record comes from the existing node store and is shown read-only here. Typed relationships edited below stay in memory for this session only; the record's own notes, links and backlinks are preserved.</div>
+    <div class="cinema-readonly" role="note">This record is read-only here. Typed relationships save on this device for this account. Notes, links and backlinks are preserved.</div>
     <section class="panel" aria-labelledby="record-excerpt-heading">
       <div class="panel-head"><h3 id="record-excerpt-heading">Record notes</h3></div>
       <p>${shortened ? esc(shortened) : "No notes on this record yet."}</p>

@@ -19,7 +19,7 @@ export function seedNodes() {
     const actor=names[n%4];
     const art=["formats","genres","world-cinema","languages","adaptations","analytics"][i%6];
     return {id:"demo-"+n,type,title,content:"",tags:[],links:[],createdAt:date,updatedAt:date,
-      meta:{formatId,genres:[genre],originalLanguage:language,languages:[language,"English"],
+      meta:{...(n===5 ? {} : {formatId}),genres:n===2 ? [genre,"Adventure"] : [genre],originalLanguage:language,languages:[language,"English"],
         productionCountries:[country],industries:[industry],year:2015+n%10,runtime:80+n,
         directors:[names[(n+1)%4]],writers:[names[(n+2)%4]],actors:[actor],
         cast:[{name:actor,character:["Ash","Dara","Jun","River"][n%4]}],
@@ -30,5 +30,6 @@ export function seedNodes() {
         ...(i===0?{sourceType:"Novel",adaptedFrom:"The Far Shore",movieSeries:"Horizon Collection"}:{}),
         ...(n===8?{seasonDetails:[{seasonNumber:1,name:"Season 1",episodeCount:10,
           episodes:Array.from({length:10},(_,episode)=>({episodeNumber:episode+1,name:`Episode ${episode+1}`,runtime:42}))}]}:{})}};
-  }));
+  })).concat({id:"demo-book",type:"book",title:"The Far Shore",content:"Synthetic source novel",
+    tags:[],links:[],meta:{},createdAt:"2025-01-01T00:00:00Z",updatedAt:"2025-01-01T00:00:00Z"});
 }

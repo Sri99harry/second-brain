@@ -77,9 +77,8 @@ function normalizeFormats(raw) {
 }
 
 // Legacy shape note: `assignments` (nodeId → formatId) used to live in the
-// device-local settings blob. It is still read as a fallback and migrated once
-// onto node `meta.formatId` (see planAssignmentMigration); new assignments are
-// always written to the node, never here.
+// device-local settings blob. Browsing reads the fallback without migrating
+// records. Explicit new assignments are written to the title node.
 export function normalizeFormatState(raw) {
   const source = raw && typeof raw === "object" ? raw : {};
   const formats = normalizeFormats(source.formats);
@@ -197,7 +196,7 @@ function listOf(value) {
 function writerNames(writers) {
   if (!writers || typeof writers !== "object") return [];
   const out = [];
-  for (const entries of Object.values(writers)) {
+  for (const entries of Array.isArray(writers) ? [writers] : Object.values(writers)) {
     for (const person of Array.isArray(entries) ? entries : []) {
       const name = String(typeof person === "string" ? person : person?.name ?? "").trim();
       if (name && !out.includes(name)) out.push(name);
@@ -235,10 +234,11 @@ export const STATUS_MAP = {
 
 export function libraryStatus(status) {
   const raw = String(status ?? "").trim();
-  if (!raw) return "to-watch";
-  if (STATUS_MAP[raw]) return STATUS_MAP[raw];
   const lower = raw.toLowerCase();
-  return STATUS_MAP[lower] ?? "to-watch";
+  if (["to-watch", "to watch"].includes(lower)) return "to-watch";
+  if (["watched","unfinished","shouldnt-watch"].includes(lower)) return lower;
+  const key = Object.keys(STATUS_MAP).find(k => k.toLowerCase() === lower);
+  return key ? STATUS_MAP[key] : "unknown";
 }
 
 // Which format a title is manually assigned to, if any. The node's own
@@ -367,6 +367,9 @@ function isoDate(value) {
 export function titleFromNode(node, formatState) {
   const meta = node?.meta ?? {};
   const languages = listOf(meta.languages);
+  const providers = meta.watchProviders;
+  const streaming = ["flatrate","free","ads"].flatMap(key =>
+    Array.isArray(providers?.[key]) ? providers[key].map(p => typeof p === "string" ? p : p?.name) : []);
   const directors = listOf(meta.directors);
   const state = formatState ? normalizeFormatState(formatState) : DEFAULT_FORMAT_STATE;
   const formats = formatsForNode(node, state);
@@ -382,6 +385,10 @@ export function titleFromNode(node, formatState) {
     year: Number.isFinite(Number(meta.year)) && Number(meta.year) > 0 ? Number(meta.year) : null,
     runtime: runtimeMinutes(meta.runTime ?? meta.runtime ?? meta.episodeRuntime),
     genres: listOf(meta.genres),
+    subgenres: listOf(meta.subgenres ?? meta.subgenre),
+    moods: listOf(meta.moods ?? meta.mood),
+    externalRating: meta.tmdbRating != null && String(meta.tmdbRating).trim() && Number.isFinite(Number(meta.tmdbRating))
+      ? Number(meta.tmdbRating) : null,
     // `language` is the stored original language only; spoken/available
     // languages stay in `languages` (audioLanguages). Older records without
     // originalLanguage show no original language rather than claiming the
@@ -400,7 +407,9 @@ export function titleFromNode(node, formatState) {
     characters: listOf((Array.isArray(meta.cast) ? meta.cast : []).map((person) => person?.character)),
     sourceType: String(meta.sourceType ?? "").trim(),
     adaptedFrom: String(meta.adaptedFrom ?? "").trim(),
-    platforms: listOf(meta.whereToWatch ?? meta.platforms),
+    platforms: unique([...listOf(meta.whereToWatch), ...listOf(meta.platforms), ...streaming]),
+    availabilityRegions: unique([...listOf(meta.availabilityRegions), ...(providers?.listed === false ||
+      !["flatrate","free","ads","rent","buy"].some(k => providers?.[k]?.length) ? [] : listOf(providers.region))]),
     status: libraryStatus(meta.status),
     storedStatus: String(meta.status ?? "").trim(),
     favorite: meta.favorite === true,
@@ -429,13 +438,5 @@ export function buildFormats(nodes, formatState) {
   return { formats, titles };
 }
 
-// Filters with no stored source in current records. Kept visible in the drawer
-// as disabled so a missing value is never treated as a match. Country,
-// industry, audio language, writer, character, source type and adapted-from
-// were moved out of this list once records stored them.
-export const UNSUPPORTED_FIELDS = [
-  { id: "subgenre", label: "Subgenre", reason: "Not stored on titles yet." },
-  { id: "mood", label: "Mood", reason: "Not stored on titles yet." },
-  { id: "verdict", label: "Verdict", reason: "Existing ratings and labels are preserved as stored; verdict bands are not computed in this pass." },
-  { id: "excellence", label: "Excellence in an individual criterion", reason: "Not yet available — needs the rating module." },
-];
+// All library filter families now have a data source.
+export const UNSUPPORTED_FIELDS = [];

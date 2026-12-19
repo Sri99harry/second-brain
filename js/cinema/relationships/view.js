@@ -14,7 +14,7 @@ export function mountRelationships(root,config={}){
   function render(){
     if(draft){
       root.innerHTML=`<main class="cinema-rel"><h1>${draft.id?"Edit":"Create"} relationship</h1><p role="status">${esc(message)}</p>
-      <form data-form><label>From <select name="sourceId" required data-source>${options(data.nodes,draft.sourceId,"Select record")}</select></label>
+      <form data-form><label>From <select name="sourceId" required data-source ${config.lockSourceOnEdit && draft.id ? "disabled" : ""}>${options(data.nodes,draft.sourceId,"Select record")}</select></label>
       <label>Search target <input data-query value="${esc(query)}"></label>
       <label>To <select name="targetId" required data-target>${targetOptions()}</select></label>
       <label>Relationship <select name="type">${data.types.map(t=>`<option value="${esc(t.id)}" ${t.id===draft.type?"selected":""}>${esc(t.label)}</option>`).join("")}</select></label>
@@ -57,7 +57,7 @@ export function mountRelationships(root,config={}){
     if(!e.target.matches("[data-form]"))return;
     e.preventDefault();if(busy)return;
     const f=new FormData(e.target);
-    draft={...draft,sourceId:f.get("sourceId"),targetId:f.get("targetId"),type:f.get("type")};
+    draft={...draft,sourceId:f.get("sourceId") ?? draft.sourceId,targetId:f.get("targetId"),type:f.get("type")};
     try{
       const result=prepareRelationship(draft,{nodes:data.nodes,relationships:relations(),types:data.types});
       if(!result.id)result.id=crypto.randomUUID();

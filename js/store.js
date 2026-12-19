@@ -1968,6 +1968,43 @@ export function openCinemaDetails(id) {
   };
 }
 
+// Library queries stay in device settings. Legacy untagged queries belong to
+// the verified owner of this store. Never reuse a handle across grants.
+export function openCinemaLibrarySettings() {
+  requireOpen();
+  const uid = ownerGrant.uid;
+  const current = captureLocalOwner(uid);
+  let expected = settings.cinemaLibrary;
+  function check() {
+    requireOpen();
+    if (!current() || expected !== settings.cinemaLibrary ||
+        (expected?.ownerUid != null && expected.ownerUid !== uid)) {
+      throw Error("Library account or preferences changed. Reopen the library.");
+    }
+  }
+  check();
+  return {
+    strict: true,
+    current,
+    getItem() {
+      check();
+      return expected == null ? null : JSON.stringify(expected);
+    },
+    setItem(_key, value) {
+      check();
+      if (updateRequired()) throw Error("Update required before saving library preferences.");
+      const queries = JSON.parse(value);
+      if (!Array.isArray(queries?.saved) || !queries.prefs || typeof queries.prefs !== "object") {
+        throw Error("Invalid library preferences.");
+      }
+      const next = {...settings, cinemaLibrary:{...queries, ownerUid:uid}};
+      writeChecked(SETTINGS_KEY, JSON.stringify(next));
+      settings = next;
+      expected = next.cinemaLibrary;
+    },
+  };
+}
+
 export function getSettings() {
   requireOpen();
   return { ...settings };

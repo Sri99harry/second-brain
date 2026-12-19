@@ -40,6 +40,9 @@
     actor: { label: 'Actor / actress', get: t => t.actors },
     character: { label: 'Fictional character', get: t => t.characters },
     sourceType: { label: 'Source type', get: t => t.sourceType ? [t.sourceType] : [] },
+    watchedYear: { label: 'Last watched year', get: t => t.lastWatchedYear ? [String(t.lastWatchedYear)] : [] },
+    availability: { label: 'Availability region', get: t => t.availabilityRegions || [] },
+    excellence: { label: 'Criterion excellence', get: t => t.excellence || [] },
     platform: { label: 'Streaming platform', get: t => t.platforms },
     verdict: { label: 'Verdict', get: t => t.verdict ? [t.verdict] : [] },
     status: { label: 'Viewing status', get: t => t.status ? [t.status] : [] }
@@ -59,6 +62,8 @@
     { id: 'title-desc', label: 'Title Z–A', field: 'name', dir: -1 },
     { id: 'year-desc', label: 'Release newest', field: 'year', dir: -1 },
     { id: 'year-asc', label: 'Release oldest', field: 'year', dir: 1 },
+    { id: 'score75-desc', label: 'Advanced rating highest /75', field: 'score75', dir: -1 },
+    { id: 'score75-asc', label: 'Advanced rating lowest /75', field: 'score75', dir: 1 },
     { id: 'rating-desc', label: 'Personal rating highest', field: 'rating', dir: -1 },
     { id: 'rating-asc', label: 'Personal rating lowest', field: 'rating', dir: 1 },
     { id: 'runtime-asc', label: 'Runtime shortest', field: 'runtime', dir: 1 },
@@ -96,11 +101,12 @@
     out.industry = text(raw.industry)
     out.director = text(raw.director)
     out.sourceType = text(raw.sourceType)
-    out.status = STATUSES.some(s => s.id === raw.status) ? raw.status : 'to-watch'
+    out.status = STATUSES.some(s => s.id === raw.status) ? raw.status : raw.status === 'unknown' ? 'unknown' : 'to-watch'
     out.favorite = raw.favorite === true
+    out.score75 = num(raw.score75)
     out.rating = num(raw.rating)
     out.verdict = text(raw.verdict)
-    out.watchCount = Number.isInteger(raw.watchCount) && raw.watchCount >= 0 ? raw.watchCount : 0
+    out.watchCount = Number.isInteger(raw.watchCount) && raw.watchCount >= 0 ? raw.watchCount : raw.watchCount === null ? null : 0
     out.lastWatched = date(raw.lastWatched)
     out.addedAt = date(raw.addedAt)
     out.externalRating = num(raw.externalRating)
@@ -132,7 +138,7 @@
       q: '', tab: 'all', view: 'grid', sort: 'added-desc', groups,
       yearFrom: null, yearTo: null, decade: null,
       runtimeMin: null, runtimeMax: null,
-      ratingMin: null, ratingMax: null,
+      ratingMin: null, ratingMax: null, score75Min: null, score75Max: null,
       favorite: false,
       wantToRewatch: false,
       watchHistory: null, watchCountMin: null, watchCountMax: null,
@@ -155,7 +161,7 @@
   function normalizeFilters(raw) {
     const base = defaultFilters()
     if (!raw || typeof raw !== 'object') return base
-    base.q = text(raw.q)
+    base.q = typeof raw.q === 'string' ? raw.q : ''
     if (['all', 'watched', 'to-watch', 'favorites', 'shouldnt-watch'].includes(raw.tab)) base.tab = raw.tab
     if (['grid', 'list'].includes(raw.view)) base.view = raw.view
     if (SORTS.some(s => s.id === raw.sort)) base.sort = raw.sort
@@ -170,7 +176,7 @@
         }
       }
     }
-    for (const k of ['yearFrom', 'yearTo', 'decade', 'runtimeMin', 'runtimeMax', 'ratingMin', 'ratingMax', 'watchCountMin', 'watchCountMax']) {
+    for (const k of ['yearFrom', 'yearTo', 'decade', 'runtimeMin', 'runtimeMax', 'ratingMin', 'ratingMax', 'score75Min', 'score75Max', 'watchCountMin', 'watchCountMax']) {
       base[k] = toNumOrNull(raw[k])
     }
     for (const k of ['lastWatchedFrom', 'lastWatchedTo', 'addedFrom', 'addedTo']) base[k] = toDateOrNull(raw[k])
@@ -228,19 +234,20 @@
     if (!matchesTab(t, f.tab)) return false
     const q = norm(f.q)
     if (q) {
-      const hay = searchText(t)
+      const hay = norm(searchText(t))
       if (!q.split(/\s+/).every(tok => hay.includes(tok))) return false
     }
     for (const key of GROUP_KEYS) if (!groupMatches(t, key, f.groups[key])) return false
     if (!inRange(t.year, f.yearFrom, f.yearTo)) return false
     if (f.decade != null && (t.year == null || Math.floor(t.year / 10) * 10 !== f.decade)) return false
     if (!inRange(t.runtime, f.runtimeMin, f.runtimeMax)) return false
+    if (!inRange(t.score75, f.score75Min, f.score75Max)) return false
     if (!inRange(t.rating, f.ratingMin, f.ratingMax)) return false
     if (f.favorite && t.favorite !== true) return false
     if (f.wantToRewatch && t.wantToRewatch !== true) return false
     if (f.watchHistory === 'never' && t.watchCount !== 0) return false
     if (f.watchHistory === 'once' && t.watchCount !== 1) return false
-    if (f.watchHistory === 'rewatched' && t.watchCount < 2) return false
+    if (f.watchHistory === 'rewatched' && (t.watchCount == null || t.watchCount < 2)) return false
     if (!inRange(t.watchCount, f.watchCountMin, f.watchCountMax)) return false
     if (!inRange(t.lastWatched, f.lastWatchedFrom, f.lastWatchedTo)) return false
     if (!inRange(t.addedAt, f.addedFrom, f.addedTo)) return false
@@ -307,7 +314,7 @@
   }
 
   // Chips describe the active filter set only (tab, view and sort are not filters).
-  function activeChips(filters) {
+  function activeChips(filters, ratingScale = '/ 75') {
     const f = normalizeFilters(filters)
     const chips = []
     const q = f.q.trim()
@@ -324,7 +331,8 @@
     if (f.yearFrom != null || f.yearTo != null) chips.push({ id: 'year', label: rangeLabel('Year', f.yearFrom, f.yearTo), patch: { key: 'year' } })
     if (f.decade != null) chips.push({ id: 'decade', label: 'Decade: ' + f.decade + 's', patch: { key: 'decade' } })
     if (f.runtimeMin != null || f.runtimeMax != null) chips.push({ id: 'runtime', label: rangeLabel('Runtime', f.runtimeMin, f.runtimeMax, 'min'), patch: { key: 'runtime' } })
-    if (f.ratingMin != null || f.ratingMax != null) chips.push({ id: 'rating', label: rangeLabel('Personal rating', f.ratingMin, f.ratingMax, '/ 75'), patch: { key: 'rating' } })
+    if (f.score75Min != null || f.score75Max != null) chips.push({ id: 'score75', label: rangeLabel('Advanced rating', f.score75Min, f.score75Max, '/ 75'), patch: { key: 'score75' } })
+    if (f.ratingMin != null || f.ratingMax != null) chips.push({ id: 'rating', label: rangeLabel('Personal rating', f.ratingMin, f.ratingMax, ratingScale), patch: { key: 'rating' } })
     if (f.favorite) chips.push({ id: 'favorite', label: 'Favorites only', patch: { key: 'favorite' } })
     if (f.wantToRewatch) chips.push({ id: 'wantToRewatch', label: 'Want to rewatch', patch: { key: 'wantToRewatch' } })
     if (f.watchHistory) {
@@ -344,6 +352,7 @@
     else if (patch.key === 'year') { next.yearFrom = null; next.yearTo = null }
     else if (patch.key === 'decade') next.decade = null
     else if (patch.key === 'runtime') { next.runtimeMin = null; next.runtimeMax = null }
+    else if (patch.key === 'score75') { next.score75Min = null; next.score75Max = null }
     else if (patch.key === 'rating') { next.ratingMin = null; next.ratingMax = null }
     else if (patch.key === 'favorite') next.favorite = false
     else if (patch.key === 'wantToRewatch') next.wantToRewatch = false
@@ -411,23 +420,30 @@
         const raw = backend && typeof backend.getItem === 'function' ? backend.getItem(STORE_KEY) : null
         if (!raw) return clone(memory)
         return clean(JSON.parse(raw))
-      } catch { return clone(memory) }
+      } catch (error) { if (backend?.strict) throw error; return clone(memory) }
     }
     function persist() {
       try {
         if (backend && typeof backend.setItem === 'function') backend.setItem(STORE_KEY, JSON.stringify(data))
         else throw Error('no backend')
-      } catch { memory.prefs = data.prefs; memory.saved = data.saved }
+      } catch (error) {
+        if (backend?.strict) { data = load(); throw error }
+        memory.prefs = data.prefs; memory.saved = data.saved
+      }
+    }
+    function requireCurrent() {
+      if (backend?.strict && !backend.current()) throw Error('Reopen the library for this account.')
     }
     function newId() {
       if (globalThis.crypto && typeof globalThis.crypto.randomUUID === 'function') return globalThis.crypto.randomUUID()
       return 'preset-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8)
     }
     return {
-      getState(formatId) { return clone(data.prefs[formatId] || defaultFilters()) },
+      getState(formatId) { requireCurrent(); return clone(data.prefs[formatId] || defaultFilters()) },
       setState(formatId, state) { data.prefs[formatId] = normalizeFilters(state); persist() },
-      presets(formatId) { return clone(data.saved.filter(p => p.formatId === formatId)) },
+      presets(formatId) { requireCurrent(); return clone(data.saved.filter(p => p.formatId === formatId)) },
       savePreset(formatId, name, state) {
+        requireCurrent()
         name = text(name).replace(/\s+/g, ' ')
         if (!name || name.length > 48) throw Error('Enter a name of 1 to 48 characters.')
         if (!formatId) throw Error('Format unavailable.')
@@ -442,6 +458,7 @@
         persist()
       },
       applyPreset(id) {
+        requireCurrent()
         const preset = data.saved.find(p => p.id === id)
         if (!preset) throw Error('Saved combination unavailable.')
         return clone(preset.filters)
