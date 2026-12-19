@@ -581,10 +581,12 @@ function summarizeSeriesProgress(sessions, seasonCatalog) {
       episodesOut.push(epEntry);
     }
 
-    const knownTotalForSeason = info?.episodeCount ?? sortedEpNums.length;
+    // The observed episodes are not a reliable denominator. Only explicit
+    // season metadata (episodeCount or a complete episode catalog) establishes it.
+    const knownTotalForSeason = info?.episodeCount ?? null;
     const isSpecial = sNum === 0;
     if (!isSpecial) {
-      totalKnownEpisodeCount += knownTotalForSeason;
+      if (knownTotalForSeason != null) totalKnownEpisodeCount += knownTotalForSeason;
       completedEpisodeCount += seasonCompletedEps;
       totalRegularSeasonCount += 1;
     }
@@ -592,8 +594,9 @@ function summarizeSeriesProgress(sessions, seasonCatalog) {
     const seasonDirectRewatches = sessions.filter(
       (s) => s.scope === "season" && s.seasonNumber === sNum && s.completed,
     ).length;
-    const seasonCompleted =
-      knownTotalForSeason > 0 ? seasonCompletedEps >= knownTotalForSeason : seasonDirectRewatches >= 1;
+    const seasonCompleted = knownTotalForSeason != null && knownTotalForSeason > 0
+      ? seasonCompletedEps >= knownTotalForSeason
+      : false;
 
     if (!isSpecial && seasonCompleted) {
       completedSeasonCount += 1;
@@ -604,10 +607,11 @@ function summarizeSeriesProgress(sessions, seasonCatalog) {
       name: info?.name ?? (isSpecial ? "Specials" : `Season ${sNum}`),
       isSpecial,
       totalEpisodes: knownTotalForSeason,
+      totalEpisodesKnown: knownTotalForSeason != null,
       completedEpisodes: seasonCompletedEps,
       partialEpisodes: seasonPartialEps,
       completed: seasonCompleted,
-      completionRatio: knownTotalForSeason > 0 ? seasonCompletedEps / knownTotalForSeason : 0,
+      completionRatio: knownTotalForSeason > 0 ? seasonCompletedEps / knownTotalForSeason : null,
       seasonBulkWatchCount: seasonDirectRewatches,
       episodes: seasonEpisodes,
     });
@@ -633,6 +637,9 @@ function summarizeSeriesProgress(sessions, seasonCatalog) {
     completedEpisodeCount,
     totalKnownEpisodeCount,
     totalEpisodeWatches,
+    completedEpisodeSessions: sessions.filter(s => s.scope === "episode" && s.completed).length,
+    completedSeasonSessions: sessions.filter(s => s.scope === "season" && s.completed).length,
+    completedSeriesSessions: seriesBulkWatches,
     completedSeasonCount,
     totalRegularSeasonCount,
     seasons: seasonsOut,

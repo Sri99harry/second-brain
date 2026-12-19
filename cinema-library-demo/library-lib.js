@@ -134,6 +134,7 @@
       runtimeMin: null, runtimeMax: null,
       ratingMin: null, ratingMax: null,
       favorite: false,
+      wantToRewatch: false,
       watchHistory: null, watchCountMin: null, watchCountMax: null,
       lastWatchedFrom: null, lastWatchedTo: null,
       addedFrom: null, addedTo: null,
@@ -174,6 +175,7 @@
     }
     for (const k of ['lastWatchedFrom', 'lastWatchedTo', 'addedFrom', 'addedTo']) base[k] = toDateOrNull(raw[k])
     base.favorite = raw.favorite === true
+    base.wantToRewatch = raw.wantToRewatch === true
     base.includeAllStatuses = raw.includeAllStatuses === true
     base.watchHistory = WATCH_HISTORY.some(w => w.id === raw.watchHistory) ? raw.watchHistory : null
     return base
@@ -235,6 +237,7 @@
     if (!inRange(t.runtime, f.runtimeMin, f.runtimeMax)) return false
     if (!inRange(t.rating, f.ratingMin, f.ratingMax)) return false
     if (f.favorite && t.favorite !== true) return false
+    if (f.wantToRewatch && t.wantToRewatch !== true) return false
     if (f.watchHistory === 'never' && t.watchCount !== 0) return false
     if (f.watchHistory === 'once' && t.watchCount !== 1) return false
     if (f.watchHistory === 'rewatched' && t.watchCount < 2) return false
@@ -323,6 +326,7 @@
     if (f.runtimeMin != null || f.runtimeMax != null) chips.push({ id: 'runtime', label: rangeLabel('Runtime', f.runtimeMin, f.runtimeMax, 'min'), patch: { key: 'runtime' } })
     if (f.ratingMin != null || f.ratingMax != null) chips.push({ id: 'rating', label: rangeLabel('Personal rating', f.ratingMin, f.ratingMax, '/ 75'), patch: { key: 'rating' } })
     if (f.favorite) chips.push({ id: 'favorite', label: 'Favorites only', patch: { key: 'favorite' } })
+    if (f.wantToRewatch) chips.push({ id: 'wantToRewatch', label: 'Want to rewatch', patch: { key: 'wantToRewatch' } })
     if (f.watchHistory) {
       const w = WATCH_HISTORY.find(x => x.id === f.watchHistory)
       chips.push({ id: 'watchHistory', label: 'Watch history: ' + (w ? w.label : f.watchHistory), patch: { key: 'watchHistory' } })
@@ -342,6 +346,7 @@
     else if (patch.key === 'runtime') { next.runtimeMin = null; next.runtimeMax = null }
     else if (patch.key === 'rating') { next.ratingMin = null; next.ratingMax = null }
     else if (patch.key === 'favorite') next.favorite = false
+    else if (patch.key === 'wantToRewatch') next.wantToRewatch = false
     else if (patch.key === 'watchHistory') next.watchHistory = null
     else if (patch.key === 'watchCount') { next.watchCountMin = null; next.watchCountMax = null }
     else if (patch.key === 'lastWatched') { next.lastWatchedFrom = null; next.lastWatchedTo = null }

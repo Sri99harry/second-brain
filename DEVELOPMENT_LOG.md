@@ -834,3 +834,7 @@ Manual verification
 - Failed phases (0) 
 - V02-A13 no summary.
 - firestore.m01.rules SHA-256 BC67554FE7628AACA3335A16577C1401A8CED994E0824286E484C6145593319D
+
+### Cinema viewing and rating owner acceptance (local)
+
+The owner inspected and accepted the corrected viewing terminology, episode rating, and episodic progress. Focused engine checks passed 5/5. The synthetic Chrome fixture advanced through episode logging and rating save, but its reload check remains incomplete because the preview returns to the sign-in gate; this automated limitation is separate from owner acceptance. No production access or deployment.

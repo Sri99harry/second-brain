@@ -670,6 +670,7 @@ export function mountRatingEditor(container, initialConfig = {}) {
           <textarea class="sbr-textarea" rows="3" placeholder="What earned these scores on this viewing…" data-input="note">${esc(noteDraft)}</textarea>
         </label>
 
+        ${structuredBlocked ? `<p class="sbr-feedback sbr-feedback-error" role="status">${activeScope === "episode" ? "Rate this episode after logging a completed viewing, or change the title or season watch status." : "This rating is unavailable until the title or season watch status permits it."}</p>` : ""}
         ${errorMessage ? `<p class="sbr-feedback sbr-feedback-error" role="alert">${esc(errorMessage)}</p>` : ""}
         ${statusMessage ? `<p class="sbr-feedback sbr-feedback-ok" role="status">${esc(statusMessage)}</p>` : ""}
 

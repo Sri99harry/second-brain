@@ -1,4 +1,5 @@
-import { all, flush, getSettings, save, setSettings } from "../store.js";
+import { all, flush, getSettings, openCinemaDetails, save, setSettings } from "../store.js";
+import { summarizeViewingHistory } from "../cinema/ratings/viewing-engine.js";
 import { esc } from "../util.js";
 import { FILM_INDUSTRIES, matchesCategoryTitle } from "../cinema-categories.js";
 import {
@@ -359,6 +360,7 @@ export function createLibraryView() {
       <h3>Basic filters</h3>
       <div class="lib-ms-grid">${basic.map((k) => multiSelect(k, L.availableOptions(allTitles, k), state, transient)).join("")}</div>
       <label class="lib-check"><input type="checkbox" data-lib-field="favorite" ${state.favorite ? "checked" : ""}> Favorites only</label>
+      <label class="lib-check"><input type="checkbox" data-lib-field="wantToRewatch" ${state.wantToRewatch ? "checked" : ""}> Want to rewatch</label>
     </div>`;
 
     const advGroups = advanced.map((k) => multiSelect(k, L.availableOptions(allTitles, k), state, transient)).join("");
@@ -653,7 +655,7 @@ export function createLibraryView() {
       const focus = '[data-lib-field="' + key + '"]';
       if (key === "sort" || key === "watchHistory" || key === "decade")
         return mutate({ [key]: el.value === "" ? null : el.value }, focus);
-      if (key === "favorite" || key === "includeAllStatuses") return mutate({ [key]: el.checked }, focus);
+      if (key === "favorite" || key === "includeAllStatuses" || key === "wantToRewatch") return mutate({ [key]: el.checked }, focus);
       return mutate({ [key]: el.value === "" ? null : Number(el.value) }, focus);
     }
   }
@@ -724,9 +726,18 @@ function refreshCatalog() {
       migratingAssignments = false;
     }
   }
-  const built = buildFormats(all(), formatState);
+  const nodes = all();
+  const built = buildFormats(nodes, formatState);
+  const byId = new Map(nodes.map(node => [String(node.id), node]));
   catalog.formats = built.formats;
-  catalog.titles = built.titles;
+  catalog.titles = built.titles.map(title => {
+    const node = byId.get(String(title.id));
+    if (!node || !["movie", "series"].includes(node.type)) return title;
+    const local = openCinemaDetails(node.id);
+    const summary = summarizeViewingHistory({...node, ratingData:local.ratingData, viewingData:local.viewingData});
+    return {...title, watchCount:summary.completedWatchCount,
+      lastWatched:summary.latestKnownDate ?? title.lastWatched, wantToRewatch:local.wantToRewatch};
+  });
 }
 
 export function renderFormatsPage(view) {

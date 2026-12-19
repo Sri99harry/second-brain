@@ -153,6 +153,9 @@ function extendedFor(node) {
     if (legacy.length) extended.watchHistory = legacy;
   }
 
+  extended.timesWatched = viewing.completedWatchCount;
+  extended.wantToRewatch = openCinemaDetails(node.id).wantToRewatch;
+
   // Legacy writing is projected read-only; structured journal entries are kept.
   const legacyJournal = [];
   if (typeof meta.review === "string" && meta.review.trim()) legacyJournal.push({ text: `Review (read-only): ${meta.review.trim()}` });
@@ -304,14 +307,13 @@ export function renderCinemaTitlePage(view, titleId) {
   viewingSection.append(viewingHost);
   view.append(viewingSection);
 
-  const local = openCinemaDetails(node.id);
   let viewingMount = null;
   const remountViewing = () => {
     viewingHost.innerHTML = "";
     viewingMount?.destroy?.();
     viewingMount = mountViewingHistory(viewingHost, {
       ...viewingConfigFor(node),
-      persistViewing: changes => local.save(changes),
+      persistViewing: changes => openCinemaDetails(node.id).save(changes),
       onSave: refreshDetail,
       onDelete: refreshDetail,
       onBulkUpdate: refreshDetail,
@@ -330,9 +332,19 @@ export function renderCinemaTitlePage(view, titleId) {
     node,
     onRateTitle: ({ titleId: id, seasonId, episodeId } = {}) => go(rateHref(id || node.id, { seasonId, episodeId })),
     onAction: ({ action, kind, value, titleId: id, item }) => {
+      if (action === "rewatch-intent") {
+        openCinemaDetails(node.id).save({wantToRewatch: value === "true"});
+        return refreshDetail();
+      }
       if (action === "watch") {
-        viewingSection.scrollIntoView({ behavior: "smooth", block: "start" });
-        viewingSection.querySelector("button, input, select, textarea, a")?.focus?.({ preventScroll: true });
+        const cancel = viewingSection.querySelector('[data-action="cancel-edit"]');
+        if (cancel) {
+          if (!window.confirm("Discard your unsaved viewing edits and start a new viewing?")) return;
+          cancel.click();
+        }
+        const form = viewingSection.querySelector("[data-viewing-form]") || viewingSection;
+        form.scrollIntoView({ behavior: "smooth", block: "center" });
+        (form.querySelector('[data-vh-input="watchedOn"]') || form.querySelector('select, input'))?.focus({preventScroll:true});
         return;
       }
       if (action === "scene") {

@@ -38,7 +38,14 @@ export function ratingEditorConfigFor(node, targetRef = {}) {
     episodeRuntime: meta.episodeRuntime ?? null,
     ratingData: overlay.ratingData ?? meta.cinemaRating ?? null,
     viewingSessions,
-    targetRef: { ...targetRef, viewingId: viewingSessions.find(s => s.id === targetRef.viewingId)?.id },
+    targetRef: {
+      ...targetRef,
+      viewingId: viewingSessions.find(s => s.id === targetRef.viewingId)?.id,
+      episodeStatus: targetRef.episodeNumber != null && viewingSessions.some(s =>
+        s.scope === "episode" && s.completed !== false &&
+        Number(s.seasonNumber) === Number(targetRef.seasonNumber) &&
+        Number(s.episodeNumber) === Number(targetRef.episodeNumber)) ? "Completed" : null,
+    },
   };
 }
 

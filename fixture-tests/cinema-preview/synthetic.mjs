@@ -27,6 +27,8 @@ export function seedNodes() {
         overview:"A fictional "+genre.toLowerCase()+" title from the local preview collection.",
         status:["Completed","Watching","Yet to Watch"][i%3],favorite:i===0,
         ...(i%3===0?{rating:7+n%3,watchedOn:date.slice(0,10)}:{}),
-        ...(i===0?{sourceType:"Novel",adaptedFrom:"The Far Shore",movieSeries:"Horizon Collection"}:{})}};
+        ...(i===0?{sourceType:"Novel",adaptedFrom:"The Far Shore",movieSeries:"Horizon Collection"}:{}),
+        ...(n===8?{seasonDetails:[{seasonNumber:1,name:"Season 1",episodeCount:10,
+          episodes:Array.from({length:10},(_,episode)=>({episodeNumber:episode+1,name:`Episode ${episode+1}`,runtime:42}))}]}:{})}};
   }));
 }

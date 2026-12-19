@@ -3,8 +3,8 @@ import {DEFAULT_TECHNIQUES} from "../art/model.js";
 import {openCinemaDetails, openCinemaNotebook} from "../../store.js";
 
 export function previewOverlay(titleId) {
-  const {ratingData, viewingData} = openCinemaDetails(titleId);
-  return {ratingData, viewingData};
+  const {ratingData, viewingData, wantToRewatch} = openCinemaDetails(titleId);
+  return {ratingData, viewingData, wantToRewatch};
 }
 
 export function withPreviewOverlay(node) {
@@ -18,7 +18,7 @@ export function withPreviewOverlay(node) {
 
 export function hasPreviewOverlay(titleId) {
   const slot = previewOverlay(titleId);
-  return Boolean(slot.ratingData || slot.viewingData);
+  return Boolean(slot.ratingData || slot.viewingData || slot.wantToRewatch);
 }
 
 export function getPreviewArtState() {

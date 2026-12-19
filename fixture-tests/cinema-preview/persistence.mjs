@@ -17,9 +17,11 @@ try {
     });
     const log = async date => {
       await tab.evaluate(value => {
+        const precision = document.querySelector('[data-vh-input="datePrecision"]');
+        precision.value = value ? "exact" : "unknown";
+        precision.dispatchEvent(new Event("input",{bubbles:true}));
         const input = document.querySelector('[data-vh-input="watchedOn"]');
-        input.value = value;
-        input.dispatchEvent(new Event("input",{bubbles:true}));
+        if (input) { input.value = value; input.dispatchEvent(new Event("input",{bubbles:true})); }
       },date);
       await click('[data-action="save-session"]');
     };

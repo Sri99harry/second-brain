@@ -133,6 +133,24 @@ test("notebook links survive restart and reject stale edits, unlinking by accide
   assert.deepEqual(b.openCinemaNotebook().entries,[]);
 });
 
+test("want-to-rewatch is account-local, independent of history and survives restart",async t=>{
+  const a=await restart(t);
+  a.openCinemaDetails(id).save({ratingData,viewingData,wantToRewatch:true});
+  assert.equal(a.openCinemaDetails(id).wantToRewatch,true);
+  assert.deepEqual(a.openCinemaDetails(id).viewingData,viewingData);
+  assert.deepEqual(a.openCinemaDetails(id).ratingData,ratingData);
+  assert.deepEqual(a.pendingSyncIds(),[]);
+  a.closeStore();
+  await a.waitForWriterRelease();
+  const b=await restart(t);
+  assert.equal(b.openCinemaDetails(id).wantToRewatch,true);
+  assert.deepEqual(b.openCinemaDetails(id).viewingData,viewingData);
+  assert.deepEqual(b.openCinemaDetails(id).ratingData,ratingData);
+  b.openCinemaDetails(id).save({wantToRewatch:false});
+  assert.equal(b.openCinemaDetails(id).wantToRewatch,false);
+  assert.deepEqual(b.openCinemaDetails(id).viewingData,viewingData);
+});
+
 test("notebook rejects account changes and unsupported records",async t=>{
   const a=await restart(t);
   const book=a.openCinemaNotebook();

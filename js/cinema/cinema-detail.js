@@ -24,7 +24,8 @@ export function adaptCinemaTitle(node = {}, extended = {}) {
     cinematographers: list(m.cinematographers || m.crew?.cinematographers),
     editors: list(m.editors || m.crew?.editors),
     seasons: list(m.seasons || m.seasonDetails), trailers: list(m.trailers),
-    providers: m.watchProviders, watchHistory: list(m.watchHistory),
+    providers: m.watchProviders, watchHistory: list(m.watchHistory), timesWatched: Number.isFinite(Number(m.timesWatched)) ? Number(m.timesWatched) : 0,
+    wantToRewatch: m.wantToRewatch === true,
     journal: list(m.journal), scenes: list(m.scenes), quotes: list(m.quotes),
     screenshots: list(m.screenshots), related: list(m.related), adaptations: list(m.adaptations),
     sourceType: m.sourceType, format: list(m.format), tmdbRating: m.tmdbRating, tmdbVoteCount: m.tmdbVoteCount,
@@ -48,7 +49,7 @@ export function mountCinemaDetail(container, { node, extended, ratingSummary, on
     return links ? `<div class="cd-fact"><strong>${label}</strong><span>${links}</span></div>` : "";
   };
   const section = (title, content) => content ? `<section class="cd-section"><h2>${title}</h2>${content}</section>` : "";
-  const action = (label, kind, index = "") => `<button type="button" class="cd-button" data-action="${kind}" data-index="${index}">${label}</button>`;
+  const action = (label, kind, index = "", value = undefined) => `<button type="button" class="cd-button" data-action="${kind}" data-index="${index}"${value === undefined ? "" : ` data-value="${esc(value)}"`}>${label}</button>`;
   const plainFact = (label, values) => {
     const items = list(values).filter(Boolean);
     return items.length ? `<div class="cd-fact"><strong>${label}</strong><span>${items.map(esc).join(", ")}</span></div>` : "";
@@ -87,7 +88,7 @@ export function mountCinemaDetail(container, { node, extended, ratingSummary, on
       ${t.originalTitle && t.originalTitle !== t.title ? `<p>${esc(t.originalTitle)}</p>` : ""}
       <p class="cd-meta">${[t.year,t.runtime,t.status,t.favorite ? "★ Favorite" : ""].filter(Boolean).map(esc).join(" · ")}</p>
       ${fact("Directed by",t.directors)}${credits}${fact("Created by",t.creators)}
-      <button type="button" class="cd-button cd-primary" data-rate="title">Rate title</button> ${action("Edit title","edit")}
+      <button type="button" class="cd-button cd-primary" data-rate="title">Rate title</button> ${action("Edit title","edit")} ${action(t.timesWatched > 0 ? "+ Log Rewatch" : "Log Viewing","watch")}
       </div></div></header>
     <div class="cd-body"><div>
       ${section("Overview", `<p class="cd-synopsis">${esc(t.synopsis || "No synopsis available.")}</p><div class="cd-metadata">${fact("Genres",t.genres,"genre")}${fact("Languages",t.languages,"language")}${fact("Production countries",t.countries,"country")}${plainFact("Format",t.format)}${plainFact("Industries",t.industries)}${plainFact("Regions",t.regions)}${t.sourceType ? plainFact("Source type",[t.sourceType]) : ""}${typeof t.tmdbRating === "number" ? `<div class="cd-fact"><strong>TMDB</strong><span>${esc(Number(t.tmdbRating).toFixed(1))}${t.tmdbVoteCount != null ? ` · ${esc(Number(t.tmdbVoteCount).toLocaleString("en-US"))} votes` : ""}</span></div>` : ""}</div>`)}
@@ -101,7 +102,7 @@ export function mountCinemaDetail(container, { node, extended, ratingSummary, on
       ${section("Franchise", textItems(t.movieSeries))}
     </div><aside>
       ${section("Personal rating", rating + `<button type="button" class="cd-button" data-rate="title">Rate title</button>`)}
-      ${section("Watch history", (t.watchHistory.map(w => `<article class="cd-item"><b>${esc(w.label || w.date || "Viewing")}</b><small>${esc([w.date,w.runtime].filter(Boolean).join(" · "))}</small></article>`).join("") || "<p>No viewings recorded.</p>") + action("Log viewing","watch"))}
+      ${section("Watch history", `<p class="cd-times-watched"><strong>Times Watched</strong><span>${esc(t.timesWatched)}</span></p>` + (t.wantToRewatch ? "<p>On your rewatch list.</p>" : "") + (t.watchHistory.map(w => `<article class="cd-item"><b>${esc(w.label || w.date || "Viewing")}</b><small>${esc([w.date,w.runtime].filter(Boolean).join(" · "))}</small></article>`).join("") || "<p>No viewings recorded.</p>") + action(t.wantToRewatch ? "Remove Want to Rewatch" : "Want to Rewatch","rewatch-intent","", t.wantToRewatch ? false : true) + action(t.timesWatched > 0 ? "Log Rewatch" : "Log Viewing","watch"))}
       ${section("Linked notes", t.backlinks.map(b => `<a class="cd-link" href="#/node/${encodeURIComponent(b.id)}">${esc(b.title || "Untitled")}</a>`).join(""))}
     </aside></div></main>`;
   const handle = event => {
@@ -114,7 +115,7 @@ export function mountCinemaDetail(container, { node, extended, ratingSummary, on
       const entity = entities[Number(button.dataset.index)];
       if (entity) onAction?.({ action: "entity", titleId: t.id, ...entity });
     } else if (button.dataset.action) {
-      onAction?.({ action: button.dataset.action, titleId: t.id, item: button.dataset.action === "related" ? related[Number(button.dataset.index)] : undefined });
+      onAction?.({ action: button.dataset.action, titleId: t.id, value: button.dataset.value, item: button.dataset.action === "related" ? related[Number(button.dataset.index)] : undefined });
     }
   };
   container.addEventListener("click", handle);

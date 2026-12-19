@@ -44,7 +44,7 @@ export function mountViewingHistory(container, initialConfig = {}) {
   let formSeason = firstSeasonNumber();
   let formEpisode = 1;
   let formCompleted = true;
-  let formDatePrecision = "exact";
+  let formDatePrecision = "unknown";
   let formWatchedOn = "";
   let formWatchedYear = "";
   let formDuration = "";
@@ -88,7 +88,7 @@ export function mountViewingHistory(container, initialConfig = {}) {
     formSeason = firstSeasonNumber();
     formEpisode = 1;
     formCompleted = true;
-    formDatePrecision = "exact";
+    formDatePrecision = "unknown";
     formWatchedOn = "";
     formWatchedYear = "";
     formDuration = "";
@@ -150,21 +150,24 @@ export function mountViewingHistory(container, initialConfig = {}) {
     const ser = summary.series;
     const pct = ser.totalKnownEpisodeCount > 0
       ? Math.round((ser.completedEpisodeCount / ser.totalKnownEpisodeCount) * 100)
-      : 0;
+      : null;
+    const episodeProgress = ser.totalKnownEpisodeCount > 0
+      ? `${ser.completedEpisodeCount} / ${ser.totalKnownEpisodeCount} distinct regular episodes (${pct}%)`
+      : `${ser.completedEpisodeCount} distinct regular episodes · total unknown`;
+    const seriesCounts = `Series viewings: ${ser.completedSeriesSessions} · season viewings: ${ser.completedSeasonSessions} · episode viewings: ${ser.completedEpisodeSessions}`;
 
     return `<section class="sbr-vh-card">
       <div class="sbr-vh-sec-head">
         <div>
           <h2>Episodic Progress</h2>
           <p class="sbr-vh-muted">
-            ${ser.completedEpisodeCount} / ${ser.totalKnownEpisodeCount} distinct regular episodes (${pct}%)
+            ${episodeProgress}
             · ${ser.completedSeasonCount} / ${ser.totalRegularSeasonCount} regular seasons completed
-            · Total episode watches (incl. rewatches): ${ser.totalEpisodeWatches}
+            · Total episode watches (incl. rewatches): ${ser.totalEpisodeWatches}<br>${seriesCounts}
           </p>
         </div>
         <div class="sbr-vh-actions">
-          <button type="button" class="sbr-vh-btn" data-bulk-series="complete-missing">Mark Remaining Episodes Watched</button>
-          <button type="button" class="sbr-vh-btn sbr-vh-btn-quiet" data-bulk-series="rewatch">Log Series Rewatch</button>
+          <button type="button" class="sbr-vh-btn" data-bulk-series="complete-missing">Log Series Viewing</button>
         </div>
       </div>
 
@@ -172,21 +175,23 @@ export function mountViewingHistory(container, initialConfig = {}) {
         ${ser.seasons
           .map((season) => {
             const isOpen = expandedSeasons.has(season.seasonNumber);
-            const sPct = season.totalEpisodes > 0
+            const sPct = season.totalEpisodesKnown && season.totalEpisodes > 0
               ? Math.round((season.completedEpisodes / season.totalEpisodes) * 100)
-              : 0;
+              : null;
+            const seasonProgress = season.totalEpisodesKnown
+              ? `${season.completedEpisodes} / ${season.totalEpisodes} episodes (${sPct}%)`
+              : `${season.completedEpisodes} episodes · total unknown`;
             return `<article class="sbr-vh-season${season.completed ? " is-complete" : ""}">
               <div class="sbr-vh-season-head">
                 <button type="button" class="sbr-vh-season-toggle" data-toggle-season="${season.seasonNumber}" aria-expanded="${isOpen}">
                   <strong>${esc(season.name)}</strong>
-                  <span class="sbr-vh-pill">${season.completedEpisodes} / ${season.totalEpisodes} episodes (${sPct}%)</span>
+                  <span class="sbr-vh-pill">${seasonProgress}</span>
                   ${season.completed ? '<span class="sbr-vh-pill sbr-vh-pill-ok">Completed</span>' : ""}
                   ${season.isSpecial ? '<span class="sbr-vh-pill">Specials</span>' : ""}
                   ${season.seasonBulkWatchCount > 0 ? `<span class="sbr-vh-pill">Season bulk watches: ${season.seasonBulkWatchCount}</span>` : ""}
                 </button>
                 <div class="sbr-vh-actions">
-                  <button type="button" class="sbr-vh-btn sbr-vh-btn-sm" data-bulk-season="${season.seasonNumber}" data-bulk-mode="complete-missing">Mark Missing Watched</button>
-                  <button type="button" class="sbr-vh-btn sbr-vh-btn-quiet sbr-vh-btn-sm" data-bulk-season="${season.seasonNumber}" data-bulk-mode="rewatch">+ Season Rewatch</button>
+                  <button type="button" class="sbr-vh-btn sbr-vh-btn-sm" data-bulk-season="${season.seasonNumber}" data-bulk-mode="complete-missing">Log Season Viewing</button>
                   ${
                     typeof config.onRateSession === "function"
                       ? `<button type="button" class="sbr-vh-btn sbr-vh-btn-quiet sbr-vh-btn-sm" data-rate-season="${season.seasonNumber}">Rate Season</button>`
@@ -216,7 +221,7 @@ export function mountViewingHistory(container, initialConfig = {}) {
                                     </span>
                                   </div>
                                   <div class="sbr-vh-actions">
-                                    <button type="button" class="sbr-vh-btn sbr-vh-btn-sm" data-quick-ep="${ep.seasonNumber}:${ep.episodeNumber}" data-completed="true">${ep.completed ? "+ Rewatch" : "Mark Watched"}</button>
+                                    <button type="button" class="sbr-vh-btn sbr-vh-btn-sm" data-quick-ep="${ep.seasonNumber}:${ep.episodeNumber}" data-completed="true">${ep.completed ? "Log Viewing" : "Log Viewing"}</button>
                                     <button type="button" class="sbr-vh-btn sbr-vh-btn-quiet sbr-vh-btn-sm" data-quick-ep="${ep.seasonNumber}:${ep.episodeNumber}" data-completed="false">+ Partial</button>
                                     ${
                                       typeof config.onRateSession === "function"
@@ -279,6 +284,7 @@ export function mountViewingHistory(container, initialConfig = {}) {
               ? `<button type="button" class="sbr-vh-btn sbr-vh-btn-quiet sbr-vh-btn-sm" data-rate-session="${esc(session.id)}">Rate</button>`
               : ""
           }
+          ${!session.completed ? `<button type="button" class="sbr-vh-btn sbr-vh-btn-sm" data-continue-session="${esc(session.id)}">Continue</button>` : ""}
           <button type="button" class="sbr-vh-btn sbr-vh-btn-quiet sbr-vh-btn-sm" data-edit-session="${esc(session.id)}">Edit</button>
           <button type="button" class="sbr-vh-btn sbr-vh-btn-danger sbr-vh-btn-sm" data-delete-session="${esc(session.id)}">Delete</button>
         </div>
@@ -321,7 +327,7 @@ export function mountViewingHistory(container, initialConfig = {}) {
 
         <div class="sbr-vh-metrics">
           <div class="sbr-vh-metric">
-            <span>Completed Watches</span>
+            <span>Times Watched</span>
             <strong>${summary.completedWatchCount}</strong>
           </div>
           <div class="sbr-vh-metric">
@@ -348,8 +354,8 @@ export function mountViewingHistory(container, initialConfig = {}) {
         }
       </section>
 
-      <section class="sbr-vh-card">
-        <h2>${editingSessionId ? `Edit Viewing Session (${esc(editingSessionId)})` : "Log Viewing Session"}</h2>
+      <section class="sbr-vh-card" data-viewing-form>
+        <h2>${editingSessionId ? "Continue Viewing" : summary.sessions.length ? "Log Another Viewing" : "Log Viewing"}</h2>
         <div class="sbr-vh-form-grid">
           ${
             isSeries
@@ -357,8 +363,8 @@ export function mountViewingHistory(container, initialConfig = {}) {
                   <span>Scope</span>
                   <select class="sbr-vh-select" data-vh-input="scope">
                     <option value="episode"${formScope === "episode" ? " selected" : ""}>Single Episode</option>
-                    <option value="season"${formScope === "season" ? " selected" : ""}>Season (Bulk / Rewatch)</option>
-                    <option value="series"${formScope === "series" ? " selected" : ""}>Whole Series (Bulk / Rewatch)</option>
+                    <option value="season"${formScope === "season" ? " selected" : ""}>Entire Season</option>
+                    <option value="series"${formScope === "series" ? " selected" : ""}>Entire Series</option>
                   </select>
                 </label>`
               : ""
@@ -420,7 +426,7 @@ export function mountViewingHistory(container, initialConfig = {}) {
           </label>
           <label class="sbr-vh-field sbr-vh-field-wide">
             <span>Session Note (optional)</span>
-            <input class="sbr-vh-input" type="text" maxlength="240" placeholder="Where/how watched, rewatch thoughts…" value="${esc(formNote)}" data-vh-input="note" />
+            <input class="sbr-vh-input" type="text" maxlength="240" placeholder="Viewing notes (optional)" value="${esc(formNote)}" data-vh-input="note" />
           </label>
         </div>
 
@@ -428,7 +434,7 @@ export function mountViewingHistory(container, initialConfig = {}) {
         ${feedbackMsg ? `<p class="sbr-vh-feedback is-ok" role="status">${esc(feedbackMsg)}</p>` : ""}
 
         <div class="sbr-vh-actions">
-          <button type="button" class="sbr-vh-btn" data-action="save-session">${editingSessionId ? "Update Session" : "Log Viewing Session"}</button>
+          <button type="button" class="sbr-vh-btn" data-action="save-session">${editingSessionId ? "Save Viewing" : formScope === "series" ? "Log Series Viewing" : formScope === "season" ? "Log Season Viewing" : "Log Viewing"}</button>
           ${editingSessionId ? '<button type="button" class="sbr-vh-btn sbr-vh-btn-quiet" data-action="cancel-edit">Cancel Edit</button>' : ""}
         </div>
       </section>
@@ -568,6 +574,18 @@ export function mountViewingHistory(container, initialConfig = {}) {
       return;
     }
 
+    const continueSession = event.target.closest("[data-continue-session]");
+    if (continueSession) {
+      const session = currentSummary().sessions.find(item => item.id === continueSession.dataset.continueSession);
+      if (!session) return;
+      loadSessionIntoForm(session);
+      pendingDeleteId = null;
+      feedbackMsg = "Continue this partial session, then mark it completed when finished.";
+      render();
+      container.querySelector("[data-viewing-form]")?.scrollIntoView?.({block:"nearest"});
+      return;
+    }
+
     const toggleSeason = event.target.closest("[data-toggle-season]");
     if (toggleSeason) {
       const sNum = Number(toggleSeason.dataset.toggleSeason);
@@ -591,10 +609,7 @@ export function mountViewingHistory(container, initialConfig = {}) {
       if (!persistViewing(res)) return;
       viewingData = res.viewingData;
       const summary = currentSummary();
-      feedbackMsg =
-        mode === "rewatch"
-          ? "Logged whole-series rewatch."
-          : `Marked ${res.createdSessions.length} remaining episodes watched (skipped ${res.skippedAlreadyWatched} already watched).`;
+      feedbackMsg = `Logged series viewing: ${res.createdSessions.length} missing episode viewing(s); skipped ${res.skippedAlreadyWatched} already completed in this viewing cycle.`;
       render();
       config.onBulkUpdate?.({
         scope: "series",
@@ -622,10 +637,7 @@ export function mountViewingHistory(container, initialConfig = {}) {
       viewingData = res.viewingData;
       expandedSeasons.add(seasonNumber);
       const summary = currentSummary();
-      feedbackMsg =
-        mode === "rewatch"
-          ? `Logged Season ${seasonNumber} rewatch.`
-          : `Marked ${res.createdSessions.length} missing episode(s) in Season ${seasonNumber} watched (skipped ${res.skippedAlreadyWatched} already watched).`;
+      feedbackMsg = `Logged Season ${seasonNumber} viewing: ${res.createdSessions.length} missing episode viewing(s); skipped ${res.skippedAlreadyWatched} already completed in this viewing cycle.`;
       render();
       config.onBulkUpdate?.({
         scope: "season",

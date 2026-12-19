@@ -1924,10 +1924,13 @@ export function openCinemaDetails(id) {
   const current = captureLocalOwner(uid);
   const key = "sb:v1:cinema-local:" + [uid, id, node.createdAt].map(encodeURIComponent).join(":");
   let raw = localStorage.getItem(key);
-  const data = raw === null ? {version:1, ratingData:null, viewingData:null} : JSON.parse(raw);
+  const data = raw === null ? {version:1, ratingData:null, viewingData:null, wantToRewatch:false} : JSON.parse(raw);
   function validate(value) {
     const rating = value?.ratingData;
     const history = value?.viewingData;
+    if (value?.wantToRewatch !== undefined && typeof value.wantToRewatch !== "boolean") {
+      throw Error("Unrecognized local Cinema data. Saved records were preserved.");
+    }
     if (value?.version !== 1 ||
         (rating !== null && (rating?.version !== 1 || !Array.isArray(rating.viewings) ||
           !Array.isArray(rating.episodes) || !rating.seasons || typeof rating.seasons !== "object" ||
@@ -1940,7 +1943,8 @@ export function openCinemaDetails(id) {
   return {
     ratingData: data.ratingData,
     viewingData: data.viewingData,
-    save({ratingData, viewingData}) {
+    wantToRewatch: data.wantToRewatch === true,
+    save({ratingData, viewingData, wantToRewatch}) {
       requireOpen();
       if (!current() || get(id) !== node || updateRequired() || isPendingDelete(id) ||
           localStorage.getItem(key) !== raw) {
@@ -1949,6 +1953,7 @@ export function openCinemaDetails(id) {
       const next = raw === null ? {version:1, ratingData:null, viewingData:null} : JSON.parse(raw);
       if (ratingData !== undefined) next.ratingData = ratingData;
       if (viewingData !== undefined) next.viewingData = viewingData;
+      if (wantToRewatch !== undefined) next.wantToRewatch = wantToRewatch;
       validate(next);
       const encoded = JSON.stringify(next);
       writeChecked(key, encoded);
