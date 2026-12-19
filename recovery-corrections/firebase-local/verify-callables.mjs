@@ -1,11 +1,13 @@
 import test,{before,after} from "node:test";
 import assert from "node:assert/strict";
-import {randomUUID} from "node:crypto";
+import {generateKeyPairSync,randomUUID,sign} from "node:crypto";
+import {writeFileSync,unlinkSync} from "node:fs";
 import {initializeApp,getApps,deleteApp} from "firebase-admin/app";
 import {getAuth} from "firebase-admin/auth";
 import {bindLocalCallables} from "./callables.mjs";
 import {projectId,syntheticPorts} from "./local-ports.mjs";
 import {bindFirestoreRegistry} from "./firestore-registry.mjs";
+import {retainCoverage} from "./firestore-coverage.mjs";
 import {canonicalJSON} from "../../backup-corrections/backup-format.mjs";
 import {digest} from "../registry-evidence.mjs";
 import {nextDeletionMarker,nextRestorationMarker} from "../../js/sync-core.js";
@@ -19,6 +21,9 @@ const node={id,type:"movie",title:"Local",content:"",tags:[],links:[],meta:{},cr
 const body=value=>({body:canonicalJSON(value)});
 const denied={code:"PERMISSION_DENIED",message:"Operation unavailable."};
 let admin,owner,other,anonymous,ports,db;
+const issuers=Array.from({length:2},()=>generateKeyPairSync("ec",{namedCurve:"P-256"}));
+const [signCoverage,signRetirement]=issuers.map(({privateKey})=>statement=>
+  sign("sha256",Buffer.from(canonicalJSON(statement)),{key:privateKey,dsaEncoding:"ieee-p1363"}).toString("hex"));
 async function post(url,data,token) {
   const headers={"content-type":"application/json"};
   if (token) headers.authorization="Bearer "+token;
@@ -39,6 +44,8 @@ async function account(uid) {
   return {uid,rawToken:idToken};
 }
 before(async()=>{
+  writeFileSync(process.env.SB_F3_PUBLIC_PINS,JSON.stringify(issuers.map(({publicKey})=>
+    publicKey.export({type:"spki",format:"pem"}))),{flag:"wx"});
   ports=syntheticPorts();
   db=ports.db;
   admin=getAuth(initializeApp({projectId}));
@@ -48,11 +55,14 @@ before(async()=>{
   assert.ok(idToken);
   anonymous={rawToken:idToken};
 });
-after(async()=>{await Promise.all(getApps().map(deleteApp));});
+after(async()=>{
+  await Promise.all(getApps().map(deleteApp));
+  if (ports) unlinkSync(process.env.SB_F3_PUBLIC_PINS);
+});
 
 // Only this trusted synthetic fixture can seed approval, retirement and
 // otherwise impossible unmarked loss. No callable can perform these writes.
-async function seed(uid) {
+async function seed(uid,{retain=true}={}) {
   const root=db.collection("recoveryOwners").doc(uid), control=root.collection("control");
   const user=db.collection("users").doc(uid),target=user.collection("nodes").doc(id);
   const marker=user.collection("deletions").doc(id);
@@ -63,14 +73,31 @@ async function seed(uid) {
   const fence={...scope,previousGeneration:6,origin,fencedAt:issuedAt};
   const statement={domain:"second-brain/writer-retirement/v1",fence,writerDigest,issuedAt,expiresAt,
     directNodesDenied:true,directMarkersDenied:true,offlineReplayDenied:true,priorDispatchFenced:true};
-  const evidence={issuedAt,expiresAt,activatedAt:issuedAt,signature:ports.attestRetirement(statement)};
+  const evidence={issuedAt,expiresAt,activatedAt:issuedAt,signature:signRetirement(statement)};
+  const retirement={fence,evidence};
   const batch=db.batch();
   batch.create(root,body({...scope,grantDigest:null}));
   batch.create(control.doc("authority"),body(state));
-  batch.create(control.doc("retirement"),body({fence,evidence}));
-  batch.create(root.collection("history").doc("0"),body(origin));
   batch.create(target,node);
   await batch.commit();
+  // The issuer is given a complete synthetic sequence. It never reads the
+  // recovery ledger or derives coverage from the current user collection.
+  const head=db.collection("recoveryAttestations").doc(uid);
+  async function issue(events,prior,overrides={},proof=retirement) {
+    const claim={domain:"second-brain/firestore-coverage/v1",coverage:"inception-through-read",
+      ...scope,origin,version:(prior?.statement.version ?? 0)+1,previousDigest:prior ? digest(prior) : null,
+      writerDigest,retirementDigest:digest(proof),count:events.length,eventsDigest:digest(events),
+      issuedAt,expiresAt,...overrides};
+    const value=body({uid,version:claim.version,checkpointDigest:digest(claim)});
+    const write=prior ? await head.set(value) : await head.create(value);
+    const statement={...claim,anchorVersion:[write.writeTime.seconds,write.writeTime.nanoseconds]};
+    return {events,checkpoint:{statement,retirement:proof,signature:signCoverage(statement)}};
+  }
+  let initial;
+  if (retain) {
+    initial=await issue([],null);
+    await retainCoverage(ports,uid,initial);
+  }
   const request=data=>({auth:{uid},data});
   const action=(attemptId="try-1")=>({operationId,attemptId,id,contentDigest:digest(node)});
   async function approve(file) {
@@ -84,7 +111,7 @@ async function seed(uid) {
     await batch.commit();
     return {input,owner};
   }
-  return {root,control,user,target,marker,state,request,action,approve,
+  return {uid,root,control,user,target,marker,state,request,action,approve,head,issue,initial,retirement,statement,
     op:root.collection("operations").doc(operationId)};
 }
 async function prepared(uid) {
@@ -227,10 +254,9 @@ test("retained active and superseded markers exclude recovery and preserve exact
     const marker=events.at(-1),live={...node,rev:2,deleted:false};
     const batch=db.batch();
     if (restored) batch.create(f.target,live);
-    events.forEach((event,i)=>batch.create(f.root.collection("history").doc(String(i+1)),body(event)));
-    batch.set(f.control.doc("authority"),body({...f.state,eventsDigest:digest(events)}));
     batch.create(f.marker,marker);
     await batch.commit();
+    await retainCoverage(ports,f.uid,await f.issue(events,f.initial.checkpoint));
     await assert.rejects(f.api.source(f.request(f.source)));
     assert.equal((await f.api.create(f.request(f.action()))).result,"skipped");
     const {claim}=await f.api.receipt(f.request({...f.source,attemptId}));
@@ -279,7 +305,8 @@ test("candidate rules fence owner and foreign direct writes including atomic leg
   assert.equal(await status(reader,f.target.path),200);
   for (const auth of [owner,anonymous,null]) assert.equal(await status(auth,f.target.path),403);
   for (const auth of [reader,owner]) {
-    for (const path of [f.root.path,f.control.doc("approval").path,f.op.path,
+    for (const path of [f.root.path,f.head.path,f.root.collection("checkpoints").doc("1").path,
+      f.control.doc("approval").path,f.op.path,
       f.op.collection("attempts").doc("foreign").path,f.root.collection("history").doc("0").path]) {
       assert.equal(await status(auth,path),403);
       assert.equal(await status(auth,path,"PATCH",body(node)),403);
@@ -303,4 +330,143 @@ test("candidate rules fence owner and foreign direct writes including atomic leg
   assert.equal(await status(reader,f.marker.path,"PATCH",nextRestorationMarker(id,marker,at)),403);
   assert.equal(await status(reader,f.marker.path,"DELETE"),403);
   assert.deepEqual((await f.marker.get()).data(),marker);
+});
+
+test("explicit empty inception and valid retirement are mandatory before even an export",async()=>{
+  const f=await seed("unproven",{retain:false}),api=bindFirestoreRegistry(ports);
+  const capture=()=>api.registerExport(f.request({}));
+  await assert.rejects(capture());
+  const bundle=await f.issue([],null);
+  await assert.rejects(capture());
+  const forged=structuredClone(bundle);
+  forged.checkpoint.signature="0".repeat(128);
+  await assert.rejects(retainCoverage(ports,f.uid,forged));
+  await assert.rejects(retainCoverage(ports,"different",bundle));
+  assert.equal((await f.root.collection("history").get()).size,0);
+  assert.equal((await f.control.doc("retirement").get()).exists,false);
+  assert.equal(await retainCoverage(ports,f.uid,bundle),1);
+  assert.equal((await capture()).manifest.accountScope,f.uid);
+  await f.control.doc("retirement").delete();
+  await assert.rejects(capture());
+  await assert.rejects(retainCoverage(ports,f.uid,bundle));
+});
+
+test("an existing F2 ledger requires exact independent evidence and is never rewritten",async()=>{
+  const f=await seed("baseline",{retain:false}),api=bindFirestoreRegistry(ports);
+  const marker=nextDeletionMarker(id,null,at,"delete-007");
+  const history=f.root.collection("history"),retirement=f.control.doc("retirement");
+  await db.batch().delete(f.target).create(f.marker,marker)
+    .create(history.doc("0"),body(f.state.origin)).create(history.doc("1"),body(marker))
+    .set(f.control.doc("authority"),body({...f.state,eventsDigest:digest([marker])})).commit();
+  const bundle=await f.issue([marker],null);
+  await assert.rejects(retainCoverage(ports,f.uid,bundle));
+  await retirement.create(body(f.retirement));
+  await assert.rejects(api.registerExport(f.request({})));
+  const refs=[history.doc("0"),history.doc("1"),retirement,f.control.doc("authority"),f.marker];
+  const before=await db.getAll(...refs);
+  await retainCoverage(ports,f.uid,bundle);
+  const after=await db.getAll(...refs);
+  for (const [i,doc] of before.entries()) assert.ok(doc.updateTime.isEqual(after[i].updateTime));
+  const file=await api.registerExport(f.request({}));
+  assert.deepEqual(file.data.deletionMarkers,[marker]);
+});
+
+test("coverage and each retirement guarantee need independent, current signatures",async()=>{
+  for (const route of ["directNodesDenied","directMarkersDenied","offlineReplayDenied","priorDispatchFenced"]) {
+    const f=await seed("route-"+route,{retain:false});
+    const proof=structuredClone(f.retirement);
+    proof.evidence.signature=signRetirement({...f.statement,[route]:false});
+    const bundle=await f.issue([],null,{},proof);
+    await assert.rejects(retainCoverage(ports,f.uid,bundle));
+    assert.equal((await f.root.collection("checkpoints").get()).size,0);
+  }
+  const invalid=[{coverage:"partial"},{origin:"other"},{count:1},{writerGeneration:6},
+    {writerDigest:"0".repeat(64)},{policyVersion:1},{retirementId:"previous"},
+    {issuedAt:Date.now()+60000},{expiresAt:Date.now()-1}];
+  for (const [i,patch] of invalid.entries()) {
+    const f=await seed("stale-"+i,{retain:false});
+    await assert.rejects(retainCoverage(ports,f.uid,await f.issue([],null,patch)));
+  }
+  const g=await seed("retired");
+  const deadline=g.retirement.evidence.expiresAt;
+  await assert.rejects(bindFirestoreRegistry({...ports,now:()=>deadline}).registerExport(g.request({})));
+  assert.throws(()=>bindFirestoreRegistry({...ports,coverageKey:ports.historyKey}));
+});
+
+test("append original images once, reject omissions, stale heads and mismatched prefixes",async()=>{
+  const f=await seed("append"),api=bindFirestoreRegistry(ports);
+  const capture=()=>api.registerExport(f.request({}));
+  const history=f.root.collection("history");
+  const first=nextDeletionMarker(id,null,at,"delete-007");
+  const restored=nextRestorationMarker(id,first,at);
+  const again=nextDeletionMarker(id,restored,at,"delete-008");
+  const pending=f.root.collection("outbox").doc("queued"),original=body({committed:null,original:f.action()});
+  await db.batch().delete(f.target).create(f.marker,first).commit();
+  const second=await f.issue([first],f.initial.checkpoint);
+  await assert.rejects(capture());
+  await assert.rejects(retainCoverage(ports,f.uid,{...second,events:[]}));
+  const [one,two]=await Promise.all([retainCoverage(ports,f.uid,second),retainCoverage(ports,f.uid,second)]);
+  assert.deepEqual([one,two],[2,2]);
+  const retained=await history.doc("1").get();
+  assert.deepEqual(retained.data(),body(first));
+  await assert.rejects(retainCoverage(ports,f.uid,f.initial));
+  await f.marker.set(again);
+  const third=await f.issue([first,restored,again],second.checkpoint);
+  await assert.rejects(retainCoverage(ports,f.uid,{...third,events:[first,again]}));
+  assert.equal((await history.doc("2").get()).exists,false);
+  await pending.create(original);
+  await retainCoverage(ports,f.uid,third);
+  assert.deepEqual((await pending.get()).data(),original);
+  await assert.rejects(capture());
+  assert.ok(retained.updateTime.isEqual((await history.doc("1").get()).updateTime));
+  assert.deepEqual((await history.doc("2").get()).data(),body(restored));
+  assert.deepEqual((await history.doc("3").get()).data(),body(again));
+  const substitute=nextDeletionMarker(id,null,at,"alternate-007");
+  await f.marker.set(substitute);
+  const replacement=await f.issue([substitute],third.checkpoint);
+  await assert.rejects(retainCoverage(ports,f.uid,replacement));
+  assert.equal((await history.get()).size,4);
+});
+
+test("rolling back markers, ledger, controls and a once-valid signed head cannot reopen creation",async()=>{
+  const f=await prepared("rollback-proof");
+  const old=(await f.head.get()).data(),request=f.request(f.action());
+  const marker=nextDeletionMarker(id,null,at,"delete-007");
+  await f.marker.create(marker);
+  await retainCoverage(ports,f.uid,await f.issue([marker],f.initial.checkpoint));
+  const batch=db.batch();
+  batch.delete(f.marker);
+  batch.delete(f.root.collection("history").doc("1"));
+  batch.delete(f.root.collection("checkpoints").doc("2"));
+  batch.set(f.control.doc("authority"),body(f.state));
+  await batch.commit();
+  await assert.rejects(f.api.create(request));
+  await f.head.set(old);
+  await assert.rejects(bindFirestoreRegistry(ports).create(request));
+  await assert.rejects(retainCoverage(ports,f.uid,f.initial));
+  assert.equal((await f.target.get()).exists,false);
+  assert.equal((await f.op.collection("reservations").get()).size,0);
+});
+
+test("a later checkpoint invalidates stale reads and expiry during signing blocks release",async()=>{
+  const f=await prepared("expired-proof");
+  const deadline=Date.now()+30000;
+  const newer=await f.issue([],f.initial.checkpoint,{expiresAt:deadline});
+  await assert.rejects(f.api.inspectOperation(f.request({operationId})));
+  await retainCoverage(ports,f.uid,newer);
+  const result=await f.api.create(f.request(f.action()));
+  assert.equal(result.result,"created");
+  let time=deadline-1;
+  const slow=bindFirestoreRegistry({...ports,now:()=>time,signMessage:bytes=>{
+    time=deadline;
+    return ports.signMessage(bytes);
+  }});
+  const receipt=f.request({...f.source,attemptId});
+  await assert.rejects(slow.receipt(receipt));
+  assert.equal(time,deadline);
+  assert.equal((await f.op.collection("receipts").get()).size,0);
+  await assert.rejects(slow.create(f.request(f.action())));
+  await assert.rejects(slow.inspectOperation(f.request({operationId})));
+  assert.deepEqual((await f.target.get()).data(),node);
+  assert.equal((await f.api.receipt(receipt)).claim.kind,"creation-confirmed");
 });

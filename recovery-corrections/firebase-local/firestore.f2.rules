@@ -21,6 +21,9 @@ service cloud.firestore {
     match /recoveryOwners/{uid}/{path=**} {
       allow read, write: if false;
     }
+    match /recoveryAttestations/{uid}/{path=**} {
+      allow read, write: if false;
+    }
     match /{path=**} {
       allow read, write: if false;
     }

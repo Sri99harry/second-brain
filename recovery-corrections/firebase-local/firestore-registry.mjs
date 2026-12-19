@@ -1,69 +1,27 @@
-import {KeyObject,randomUUID} from "node:crypto";
+import {randomUUID} from "node:crypto";
 import {canonicalJSON,createBackup,emptyPending} from "../../backup-corrections/backup-format.mjs";
 import {inspectSecrets} from "../../backup-corrections/destination-capture.mjs";
 import {backendFields,parseRecoveryRequest,verifyGrantFields} from "../backend-contracts.mjs";
-import {historyStatement,verifyMarkerLedger,verifyMigrationHistory} from "../deletion-history.mjs";
+import {historyStatement,verifyMigrationHistory} from "../deletion-history.mjs";
 import {verifyRetirementRecord} from "../writer-migration.mjs";
 import {recoveryDocumentIssue} from "../recovery-document.mjs";
 import {bindSourceProvenance} from "../recovery-source.mjs";
 import {bindAttemptProvenance} from "../recovery-attempt.mjs";
 import {digest,registration,verifyArchive,verifySignature,approvedNode} from "../registry-evidence.mjs";
 import {projectId,requireEmulators} from "./local-ports.mjs";
+import {encode,read,optional,image} from "./firestore-records.mjs";
+import {requireCoverage,requireSeparateKeys} from "./firestore-coverage.mjs";
 
-const {bounded,exact,recordId,segment,count,detach}=backendFields;
+const {bounded,segment,count,detach}=backendFields;
 const settled={atomic:true,fromCache:false,hasPendingWrites:false};
 const same=(a,b)=>canonicalJSON(a)===canonicalJSON(b);
 function check(ok) {
   if (!ok) throw Error("Firestore recovery evidence required");
 }
 
-// Only protected records use the canonical envelope. User records stay at
-// their original paths, in their original Firestore shape.
-function encode(value) {
-  bounded(value);
-  return {body:canonicalJSON(value)};
-}
-function decode(doc) {
-  check(doc.exists);
-  const data=doc.data();
-  exact(data,["body"]);
-  const value=JSON.parse(data.body);
-  check(encode(value).body===data.body);
-  return value;
-}
-const read=async(tx,ref)=>decode(await tx.get(ref));
-const optional=async(tx,ref)=>{
-  const doc=await tx.get(ref);
-  return doc.exists ? decode(doc) : null;
-};
-function image(doc) {
-  const value=doc.data();
-  check(recordId(doc.id) && value.id===doc.id);
-  bounded(value);
-  return value;
-}
 function validNode(node) {
   check(!recoveryDocumentIssue(node));
   return node;
-}
-
-// The origin is sequence zero. Never construct missing history from a current
-// marker. All reads, including pending work, participate in the transaction.
-async function account(tx,db,uid) {
-  const root=db.collection("recoveryOwners").doc(uid), user=db.collection("users").doc(uid);
-  const [owner,state,rows,markers,outbox]=await Promise.all([
-    read(tx,root),read(tx,root.collection("control").doc("authority")),
-    tx.get(root.collection("history")),tx.get(user.collection("deletions")),tx.get(root.collection("outbox"))
-  ]);
-  check(owner.uid===uid && state.owner===uid && segment(state.origin) && count(state.writerGeneration) &&
-    state.writerGeneration===owner.writerGeneration && state.policyVersion===owner.policyVersion &&
-    outbox.docs.every(doc=>/^[a-f0-9]{64}$/.test(decode(doc).committed)));
-  const ordered=rows.docs.sort((a,b)=>Number(a.id)-Number(b.id));
-  check(ordered.length && ordered.every((doc,i)=>doc.id===String(i)) && decode(ordered[0])===state.origin);
-  const events=ordered.slice(1).map(decode), current=markers.docs.map(image);
-  check(digest(events)===state.eventsDigest);
-  const latest=verifyMarkerLedger(events,current);
-  return {uid,root,user,owner,state,events,current,latest};
 }
 
 async function snapshotData(tx,{user,latest}) {
@@ -82,19 +40,20 @@ async function snapshotData(tx,{user,latest}) {
     pending:{...emptyPending(),pendingUpsertIds:[]}};
 }
 
-export function bindFirestoreRegistry({db,issuer,publicKey,historyKey,retirementKey,
+export function bindFirestoreRegistry({db,issuer,publicKey,historyKey,retirementKey,coverageKey,
   signMessage,readAttestation,now}) {
   requireEmulators();
   check(db.projectId===projectId && segment(issuer));
-  const pins=[publicKey,historyKey,retirementKey].map(key=>{
-    check(key.type==="public" && key.algorithm.name==="ECDSA" && key.algorithm.namedCurve==="P-256");
-    return KeyObject.from(key).export({type:"spki",format:"der"}).toString("hex");
-  });
-  check(new Set(pins).size===3);
+  requireSeparateKeys([publicKey,historyKey,retirementKey,coverageKey]);
 
   function run(uid,fn) {
     requireEmulators();
-    return db.runTransaction(async tx=>fn(tx,await account(tx,db,uid)));
+    return db.runTransaction(async tx=>{
+      const a=await requireCoverage(tx,db,uid,{coverageKey,retirementKey},now);
+      const result=await fn(tx,a);
+      a.assertCurrent();
+      return result;
+    });
   }
   async function load(tx,a,sourceDigest) {
     const archive=await read(tx,a.root.collection("exports").doc(sourceDigest));
@@ -125,11 +84,12 @@ export function bindFirestoreRegistry({db,issuer,publicKey,historyKey,retirement
   function authorized(input,fn) {
     return run(input.uid,async(tx,a)=>{
       const {root,uid,owner,state,events,current}=a;
-      const [grant,{fence,evidence}]=await Promise.all(["approval","retirement"].map(
-        name=>read(tx,root.collection("control").doc(name))));
+      const grant=await read(tx,root.collection("control").doc("approval"));
+      const {fence,evidence}=a.retirement;
       const operationId=input.operationId ?? grant.operationId;
       await verifyGrantFields(owner,grant,uid,operationId,now());
       function currentAuthority() {
+        a.assertCurrent();
         const time=now();
         check(grant.issuedAt<=time && time<grant.expiresAt &&
           verifyRetirementRecord(retirementKey,grant,time,state,fence,evidence)===state.origin);

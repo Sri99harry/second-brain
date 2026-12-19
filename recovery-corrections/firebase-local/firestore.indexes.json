@@ -2,6 +2,8 @@
   "indexes": [],
   "fieldOverrides": [
     { "collectionGroup": "recoveryOwners", "fieldPath": "body", "indexes": [] },
+    { "collectionGroup": "recoveryAttestations", "fieldPath": "body", "indexes": [] },
+    { "collectionGroup": "checkpoints", "fieldPath": "body", "indexes": [] },
     { "collectionGroup": "control", "fieldPath": "body", "indexes": [] },
     { "collectionGroup": "history", "fieldPath": "body", "indexes": [] },
     { "collectionGroup": "outbox", "fieldPath": "body", "indexes": [] },

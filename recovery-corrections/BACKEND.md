@@ -1,8 +1,16 @@
-# Recovery backend contracts · Through Firebase F2
+# Recovery backend contracts · Through Firebase F3
 
 Only [firebase-local](firebase-local/) registers callable adapters and initializes Firebase SDKs for local verification. No production keys or app imports of the backend. See [the existing handoff](INTEGRATION.md) for the independent client gates.
 
-## F2 local verification
+## F3 coverage and retirement
+
+[Evidence intake](firebase-local/firestore-coverage.mjs) is a trusted host operation only. The synthetic issuer commits the latest owner, version and claim digest under `recoveryAttestations/{uid}`, then signs the claim with that document's Firestore update time. Only the test issuer holds the independent coverage and retirement private keys. The callable workers receive public pins for those issuers, separate from their online challenge and claim keys.
+
+The signed claim binds the account origin, full ordered marker count and digest, previous checkpoint digest, writer and policy versions, retirement evidence and validity window. Even an empty history requires explicit inception evidence. Intake verifies the full prefix, legal M01 transitions, current marker view and signed retirement guarantees before appending original images and a create-only checkpoint under the protected owner. A populated F2 baseline requires an exact match. Intake leaves user documents and pending operations untouched.
+
+Every F2 transaction checks the checkpoint chain, current authority head, separate retirement evidence and expiry. Missing evidence, interrupted intake, conflicting histories and rewriting a previously valid head block recovery authority. Replaying a prior head changes its Firestore update time. This relies on the independent issuer, protected head and Firestore version semantics. It cannot prove completeness for a real account or detect a privileged restore of the entire trust boundary that also preserves versions.
+
+## Local verification
 
 From `recovery-corrections/firebase-local` use Node 24, Java 21+ and Firebase CLI 16.0.1 on PATH. Run `npm ci --ignore-scripts` then `npm test`. The runner starts loopback Auth, Functions and Firestore emulators for `demo-second-brain-f2` with fresh synthetic signing keys. The adapter requires a matching non-anonymous UID and rechecks token and account status. All eight HTTP handlers share Firestore. SQLite remains isolated to the separate local backend.
 
