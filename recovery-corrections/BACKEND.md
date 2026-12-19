@@ -1,4 +1,4 @@
-# Recovery backend contracts · Through Firebase F3
+# Recovery backend contracts · Through Firebase F4
 
 Only [firebase-local](firebase-local/) registers callable adapters and initializes Firebase SDKs for local verification. No production keys or app imports of the backend. See [the existing handoff](INTEGRATION.md) for the independent client gates.
 
@@ -89,11 +89,24 @@ Never reuse operation or attempt paths. A future Firestore implementation must p
 
 Store each logical document as one unindexed canonical JSON string, capped locally at 900 KiB UTF-8 including both attempt images where applicable. [Firestore limits](https://firebase.google.com/docs/firestore/quotas) include 1 MiB per document, 1 MiB minus 89 bytes per field value, 1,500 bytes per ID and 6 KiB per document name. Check encoded document, index and aggregate transaction limits before any future writes. Reject oversized exports and outcomes before dispatch. Never truncate, split a transaction or rename IDs to fit. Larger exports need separate design review.
 
-## Signing and IAM
+## F4 signing and IAM requirements
 
-The injected signer receives canonical UTF-8 v1 claim bytes. Return raw P-256 ECDSA/SHA-256 bytes, verified against the pinned public key before returning `{claim,signature}`. Use lowercase hex for source authorization or journal proof. The future KMS adapter must hash once and convert DER to 64-byte r || s. Keep issuer and key version pins outside requests and files. Preserve old verification keys for replay. The existing signed format does not attest generations directly. The immutable operation binding and live grant check remain mandatory.
+[bindKmsSigning](kms-signing.mjs) returns the existing `{issuer,publicKey,signMessage}` ports. Only a trusted host may inject a Node Cloud KMS client, the exact numeric CryptoKeyVersion resource name, issuer, P-256 verification key and synchronous protected `readSigningApproval` lookup. Keep all pins outside requests, files and journals. No production client is initialized here. The emulator entry uses [isolated test ports](firebase-local/test-ports.mjs) only with the demo project, loopback emulators and test environment.
 
-Use a dedicated read-only evidence identity with [Firestore IAM](https://firebase.google.com/docs/firestore/security/iam) for required document gets and transaction reads. Limit [KMS signer](https://cloud.google.com/kms/docs/reference/permissions-and-roles) to the selected key. Separate key administration, policy administration and future mutation identities. No broad Editor role or exported private keys. Admin SDK access bypasses rules. Enforce owner paths and create-only preconditions in trusted code. IAM alone cannot guarantee per-document immutability.
+The independent approval must contain exactly `approved: true`, `issuer`, `keyVersion`, `algorithm: EC_SIGN_P256_SHA256`, `publicKeySha256` (lowercase SHA-256 hex over DER SubjectPublicKeyInfo), `protectionLevel` (HSM or SOFTWARE), `issuedAt` and `expiresAt` (UTC milliseconds, exclusive expiry). Fail closed if configuration is absent, unavailable, expired, revoked or changed. Rebind on rotation and retain separately pinned historical verification keys for replay. The v1 format carries no key version or generation. Keep the operation binding, current grant checks and independent F3 evidence gates.
+
+Only server-derived v1 source and receipt claims enter this port. It sends the [asymmetricSign](https://cloud.google.com/kms/docs/reference/rest/v1/projects.locations.keyRings.cryptoKeys.cryptoKeyVersions/asymmetricSign) digest of the canonical UTF-8 bytes, checks CRC32C in both directions, checks the returned version and protection level, converts DER to 64-byte P-256 `r || s` and verifies locally before release. The registry retains lowercase hex. Never expose a general signing callable, fall back to a local private key, or retry against another version.
+
+### Required identity separation
+
+| Identity | Maximum required access for this scope |
+| --- | --- |
+| Recovery claim signer | Custom role with only `cloudkms.cryptoKeyVersions.useToSign` on the dedicated CryptoKey. No key lookup, administration, policy writes, Firestore mutation or project-wide grant. [KMS IAM](https://cloud.google.com/kms/docs/reference/permissions-and-roles) grants signing at CryptoKey scope. The adapter enforces the approved version. |
+| Evidence reader | On the designated database only, `datastore.databases.get` for transactions and `datastore.entities.get` and `datastore.entities.list` for required reads and queries. No KMS or mutation privileges. |
+| Registry writer and evidence intake | Distinct identities. Limit each to its required transaction reads, `datastore.entities.create` for create-only records and `datastore.entities.update` where mutable control or candidate records require it. No delete, IAM administration or signing. Enforce paths, preconditions and owner isolation in trusted code. [Firestore IAM](https://firebase.google.com/docs/firestore/security/iam) cannot enforce per-document immutability and Admin SDK calls bypass client rules. |
+| Approval, coverage, retirement and key administrators | Separate from runtime identities and each other. Keep the independent authority keys distinct. No runtime permission to edit approvals, impersonate these principals or change key access. |
+
+Use workload identity without exported service account keys. Restrict invocation to the authorized backend. The combined emulator worker does not implement these identity boundaries. No IAM bindings or deployment are included. Run `node --test recovery-corrections/kms-signing.test.mjs` offline for fixed mock responses using the [RFC 7515 Appendix A.3 example](https://www.rfc-editor.org/rfc/rfc7515#appendix-A.3).
 
 ## Local ordinary V3 writes
 

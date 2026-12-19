@@ -1030,3 +1030,10 @@ The candidate provides no production transport or server restoration. Client-wri
 - F2 transactions now verify the current authority head, retained sequence, marker view and signed retirement guarantees, then recheck freshness before returning. Missing history or retirement blocks access even for empty accounts. Existing F2 evidence requires an exact signed match. No callable can supply or install authority.
 - Targeted Auth, Functions and Firestore emulator tests passed 13/13. Covered concurrent intake, preserved F2 document versions, active and superseded markers, incomplete and forged proofs, all four retirement guarantees, rollback including a previously signed head, expiry during signing, protected rules and pending work.
 - Synthetic evidence only. Trust still depends on independent issuers and Firestore version preservation. See recovery-corrections/BACKEND.md. No live data, pending operations, M01 or sync changes. No production access, billing changes, provisioning, activation, push or deployment.
+
+### Firebase F4 · Cloud KMS signing adapter and IAM requirements from daf72ef
+
+- Added a host-injected Cloud KMS signing port for canonical v1 source and receipt claims. Requires current independent approval, exact key version, algorithm, protection level and pinned SPKI digest. Checks CRC32C, converts DER to raw P-256, verifies with the existing pinned verifier and rechecks approval before release. No fallback signer.
+- Restricted synthetic Firebase signing to the isolated emulator test module. Documented minimum IAM permissions, separate identities and rotation requirements in recovery-corrections/BACKEND.md. Production wiring remains disabled.
+- Offline mocked KMS tests passed 7/7 for compatibility, invalid inputs, approval changes, provider errors and signature rejection. Two isolated signing guard checks and syntax checks passed. Used fixed mock signatures from the published RFC 7515 example. No key generation or emulator launch.
+- No real cloud API calls, IAM or billing changes, provisioning, production access, activation, push or deployment. Mock verification cannot establish actual KMS or IAM behavior.
