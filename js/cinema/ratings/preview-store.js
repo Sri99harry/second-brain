@@ -52,19 +52,30 @@ export function setPreviewUpcomingState(next) {
   return upcomingState;
 }
 
-// Personal Characters: explicit user-created profiles live in the same
-// volatile overlay. Favorite flags are part of the profile, never stored on
-// cast records.
-let characterProfiles = null;
-
-export function getPreviewCharacterProfiles() {
-  if (!Array.isArray(characterProfiles)) characterProfiles = [];
+// Compatibility for the standalone cinema-entrance-preview.html fixture.
+// Integrated pages use the owner-bound notebook and never read this sample data.
+let characterProfiles = [];
+let artistInfoOverlay = {};
+let artistAssessments = [];
+export function getPreviewCharacterProfiles() { return characterProfiles; }
+export function setPreviewCharacterProfiles(next) {
+  if (Array.isArray(next)) characterProfiles = next;
   return characterProfiles;
 }
-
-export function setPreviewCharacterProfiles(next) {
-  characterProfiles = Array.isArray(next) ? next : getPreviewCharacterProfiles();
-  return characterProfiles;
+export function getPreviewArtistInfo() { return artistInfoOverlay; }
+export function setPreviewArtistInfo(next) {
+  if (next && typeof next === "object" && !Array.isArray(next)) artistInfoOverlay = next;
+  return artistInfoOverlay;
+}
+export function togglePreviewArtistFavorite(key) {
+  const current = artistInfoOverlay[key] || {notes:"",favorite:false};
+  artistInfoOverlay[key] = {...current,favorite:!current.favorite};
+  return artistInfoOverlay[key];
+}
+export function getPreviewArtistAssessments() { return artistAssessments; }
+export function setPreviewArtistAssessments(next) {
+  if (Array.isArray(next)) artistAssessments = next;
+  return artistAssessments;
 }
 
 // Cross-module relationships: typed relationship edits over Cinema titles and
@@ -77,43 +88,9 @@ export function getPreviewRelationships() {
   return relationshipOverlay;
 }
 
-export function togglePreviewArtistFavorite(personKey) {
-  const info = getPreviewArtistInfo();
-  const current = info[personKey] || { favorite: false, notes: "" };
-  info[personKey] = { ...current, favorite: !current.favorite };
-  setPreviewArtistInfo({ ...info });
-  return info[personKey];
-}
-
 export function setPreviewRelationships(next) {
   relationshipOverlay = Array.isArray(next) ? next : getPreviewRelationships();
   return relationshipOverlay;
-}
-
-// Artist contribution overlay: personal artist info (favorite, notes) keyed by
-// person key and individual contribution assessments. Both stay in memory for
-// this preview session only; title records are never written.
-let artistInfoOverlay = null;
-let artistAssessments = null;
-
-export function getPreviewArtistInfo() {
-  if (!artistInfoOverlay || typeof artistInfoOverlay !== "object") artistInfoOverlay = {};
-  return artistInfoOverlay;
-}
-
-export function setPreviewArtistInfo(next) {
-  artistInfoOverlay = next && typeof next === "object" && !Array.isArray(next) ? next : getPreviewArtistInfo();
-  return artistInfoOverlay;
-}
-
-export function getPreviewArtistAssessments() {
-  if (!Array.isArray(artistAssessments)) artistAssessments = [];
-  return artistAssessments;
-}
-
-export function setPreviewArtistAssessments(next) {
-  artistAssessments = Array.isArray(next) ? next : getPreviewArtistAssessments();
-  return artistAssessments;
 }
 
 export function getLocalTitleRelationships(titleId) {

@@ -17,12 +17,20 @@ export function seedNodes() {
     const date=new Date(Date.UTC(2025,n%12,1+i)).toISOString();
     const genre=group>=4?"Documentary":group===2?"Comedy":["Drama","Adventure","Mystery"][i%3];
     const actor=names[n%4];
+    const person=i=>({tmdbId:101+(i%4),name:names[i%4]});
+    const writer=person(n+2);
     const art=["formats","genres","world-cinema","languages","adaptations","analytics"][i%6];
     return {id:"demo-"+n,type,title,content:"",tags:[],links:[],createdAt:date,updatedAt:date,
       meta:{...(n===5 ? {} : {formatId}),genres:n===2 ? [genre,"Adventure"] : [genre],originalLanguage:language,languages:[language,"English"],
         productionCountries:[country],industries:[industry],year:2015+n%10,runtime:80+n,
-        directors:[names[(n+1)%4]],writers:[names[(n+2)%4]],actors:[actor],
-        cast:[{name:actor,character:["Ash","Dara","Jun","River"][n%4]}],
+        directors:[names[(n+1)%4]],actors:[actor],
+        writers:{story:[writer],screenplay:[writer],dialogue:n===0?[person(0)]:[]},
+        crew:{directors:[person(n+1)],editors:[{tmdbId:201,name:"Ash Rae"}],
+          composers:[{tmdbId:202,name:"Jay Snow"}],cinematographers:[{tmdbId:203,name:"Dev Lake"}],
+          producers:[{tmdbId:204,name:"Sam North"}]},
+        ...(n===8?{seasonCredits:{1:[{...person(0),role:"actor",verified:true}]}}:{}),
+        cast:[{...person(n),character:["Ash","Dara","Jun","River"][n%4]},
+          ...(n===3?[{...person(1),character:"Ash"}]:[])],
         platforms:["Screen "+(1+n%3)],poster:"assets/cinema-v3-2/"+art+".png",
         overview:"A fictional "+genre.toLowerCase()+" title from the local preview collection.",
         status:["Completed","Watching","Yet to Watch"][i%3],favorite:i===0,

@@ -1855,11 +1855,16 @@ export function openCinemaNotebook() {
   const key = "sb:v1:cinema-notebook:" + encodeURIComponent(uid);
   let raw = localStorage.getItem(key);
   let data = raw === null ? {version:1, entries:[], references:[], techniques:[]} : JSON.parse(raw);
+  data = {people:[], assessments:[], characters:[], ...data};
   const titles = new Map(all().filter(n => ["movie","series"].includes(n.type)).map(n => [n.id,n]));
   function validate(value) {
     const validList = rows => Array.isArray(rows) && rows.every(r => typeof r?.id === "string" && r.id)
       && new Set(rows.map(r => r.id)).size === rows.length;
     if (value?.version !== 1 || !validList(value.entries) || !validList(value.references) ||
+        !validList(value.people) || !validList(value.assessments) || !validList(value.characters) ||
+        value.assessments.some(a=>a.id!==a.key || !a.titleId || a.episodeNumber!=null) ||
+        value.characters.some(c=>!Array.isArray(c.portrayals) || !c.portrayals.length ||
+          c.portrayals.some(p=>!p?.titleId || !p.key)) ||
         !validList(value.techniques) || value.entries.some(e => !e.titleId) ||
         value.references.some(r => !Array.isArray(r.techniqueIds) || !Array.isArray(r.screenshots)) ||
         value.techniques.some(t => typeof t.name !== "string")) {
@@ -1879,7 +1884,10 @@ export function openCinemaNotebook() {
     titles.get(row.titleId).createdAt === row.titleCreatedAt);
   function snapshot() {
     return structuredClone({entries:data.entries.filter(visible),
-      references:data.references.filter(visible), techniques:data.techniques});
+      references:data.references.filter(visible), techniques:data.techniques,
+      people:Object.fromEntries(data.people.map(p=>[p.id,p])),
+      assessments:data.assessments.filter(visible),
+      characters:data.characters.map(c=>({...c,portrayals:c.portrayals.map(p=>({...p,missing:!visible(p)}))}))});
   }
   function change(list, id, item) {
     requireOpen();
@@ -1889,10 +1897,18 @@ export function openCinemaNotebook() {
     const rows = data[list];
     const old = rows.find(r => r.id === id);
     if (old && !visible(old)) throw Error("Record unavailable.");
-    for (const titleId of [old?.titleId, item?.titleId]) {
+    const linked = list==="characters" && item ? item.portrayals.map(p=>p.titleId) : [];
+    for (const titleId of [old?.titleId, item?.titleId, ...linked]) {
       if (titleId && (!titles.has(titleId) || get(titleId) !== titles.get(titleId) || isPendingDelete(titleId))) {
         throw Error("Title changed. Reopen this page before saving.");
       }
+    }
+    if (list==="characters" && item) {
+      const keys = new Set(item.portrayals.map(p=>p.key));
+      if (rows.some(c=>c.id!==id && c.portrayals.some(p=>visible(p) && keys.has(p.key)))) {
+        throw Error("A selected portrayal already has a profile. Edit that profile to add more portrayals.");
+      }
+      item = {...item,portrayals:item.portrayals.map(p=>({...p,titleCreatedAt:titles.get(p.titleId).createdAt}))};
     }
     const next = {...data, [list]:rows.filter(r => r.id !== id)};
     if (item) next[list].push({...item, titleCreatedAt:titles.get(item.titleId)?.createdAt});
@@ -1907,6 +1923,10 @@ export function openCinemaNotebook() {
   }
   return {
     ...snapshot(),
+    savePerson: (id,info) => change("people",id,{id,favorite:!!info.favorite,notes:String(info.notes??"").trim()}),
+    saveAssessment: a => change("assessments",a.key,{...a,id:a.key}),
+    saveCharacter: profile => change("characters",profile.id,profile),
+    deleteCharacter: id => change("characters",id,null),
     saveEntry: entry => change("entries",entry.id,entry),
     deleteEntry: id => change("entries",id,null),
     saveReference: ref => change("references",ref.id,ref),

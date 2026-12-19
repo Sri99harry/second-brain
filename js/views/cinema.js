@@ -94,8 +94,8 @@ function renderCategoryPage(view, route) {
     ${
       kind === "characters-world"
         ? `<section class="cat-section" id="personal-characters" data-category-section="personal">
-            <div class="section-head"><h3>Personal characters</h3><span class="count">Preview session</span></div>
-            <p class="cat-note">Profiles you create explicitly from existing cast portrayals; favorites, notes, arcs and links stay in memory for this session only.</p>
+            <div class="section-head"><h3>Personal characters</h3><span class="count">Account-local</span></div>
+            <p class="cat-note">Group portrayals across titles into one character profile. Favorites, notes, arcs and links save on this device for this account.</p>
             <div id="personal-characters-host"></div>
           </section>`
         : ""

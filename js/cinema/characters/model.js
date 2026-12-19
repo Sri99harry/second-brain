@@ -1,14 +1,19 @@
+import {personKey,providerPersonId} from "../people.js";
 const clean=v=>String(v??"").trim();
 // A cast person ID identifies the actor, never the fictional character.
 export function castChoices(titles){
+  const seen = new Set();
   return titles.flatMap(t=>(Array.isArray(t.meta?.cast)?t.meta.cast:[]).flatMap((p,index)=>{
     const character=clean(p?.character);
     if(!character)return [];
     const actor=clean(p.name)||"Unknown actor";
-    const creditId=p.creditId??null;
-    const key=creditId!=null ? JSON.stringify([String(t.id),"credit",creditId]) :
-      JSON.stringify([String(t.id),p.tmdbId??null,character,index]);
-    return [{key,titleId:t.id,actorId:p.tmdbId??null,creditId,actor,character,castIndex:index}];
+    const creditId=p.creditId || null;
+    const actorId=providerPersonId(p.tmdbId);
+    const performer=actorId || clean(p.name) ? personKey(t,p,"actor") : null;
+    const key=JSON.stringify([String(t.id),t.createdAt || "",performer,character.normalize("NFKC").toLowerCase()]);
+    if(seen.has(key))return [];
+    seen.add(key);
+    return [{key,titleId:t.id,actorId,personKey:performer,creditId,actor,character,castIndex:index}];
   }));
 }
 export function prepareProfile(draft,{titles=[],journals=[],references=[]}={}){

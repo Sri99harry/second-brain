@@ -60,7 +60,7 @@ export function mountCinemaDetail(container, { node, extended, ratingSummary, on
     : fact("Writers", t.writers);
   const cast = t.cast.map(p => `<article class="cd-cast-card">
     <div class="cd-portrait">${image(p?.portrait || p?.profileUrl, "cd-face", "") || `<span aria-hidden="true">${esc(name(p).slice(0, 1) || "?")}</span>`}</div>
-    <div>${entity(p, "person")}${p?.character ? `<small>as ${esc(p.character)}</small>` : ""}</div></article>`).join("");
+    <div>${entity(p, "person")}${p?.character ? `<small>as ${p.profileId ? entity({name:p.character,profileId:p.profileId},"character") : esc(p.character)}</small>` : ""}</div></article>`).join("");
   const seasons = t.seasons.map((s, i) => `<details class="cd-item"><summary>${esc(s.name || `Season ${s.seasonNumber ?? i + 1}`)} ${s.episodeCount != null ? `· ${esc(s.episodeCount)} episodes` : ""}</summary>
     ${list(s.episodes).map(e => `<div class="cd-episode"><span>${esc(e.episodeNumber)} · ${esc(e.name)}</span><button type="button" class="cd-button" data-rate="episode" data-season="${esc(s.seasonNumber)}" data-episode="${esc(e.episodeNumber)}">Rate episode</button></div>`).join("")}
     <button type="button" class="cd-button" data-rate="season" data-season="${esc(s.seasonNumber)}">Rate season</button></details>`).join("");

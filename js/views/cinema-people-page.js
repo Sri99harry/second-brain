@@ -1,11 +1,9 @@
 import { cinemaRecords as all } from "../cinema/metadata.js";
-// Glue between the existing node store and the supplied people-world component
-// (js/cinema/people.js). The index is derived on the fly from stored title
-// records; nothing about a title or a person is written here. Favorites, notes
-// and achievements are personal-data writes and are left for later stages.
+import {openCinemaNotebook} from "../store.js";
+import {summarizeViewingHistory} from "../cinema/ratings/viewing-engine.js";
 import { esc, go } from "../util.js";
 import { mountPeopleWorld } from "../cinema/people.js";
-import { getPreviewArtistInfo, togglePreviewArtistFavorite } from "../cinema/ratings/preview-store.js";
+import { withPreviewOverlay } from "../cinema/ratings/preview-store.js";
 
 const WORLD_FOR_HEAD = { people: undefined, actors: "actor", directors: "director", writers: "writer" };
 const HEAD_LABEL = {
@@ -18,22 +16,25 @@ const HEAD_LABEL = {
 const titleCount = (count) => (count === 1 ? "1 title indexed" : `${count} titles indexed`);
 
 // Read-only viewing recognition over the store's own status vocabulary.
-function viewingOf(node) {
+function viewingOf(node,summary) {
+  if (summary.hasWatched) return "watched";
   const status = node.meta?.status;
   if (!status) return "unknown";
-  if (["Done", "Completed", "Finished", "Rewatch"].includes(status)) return "watched";
+  if (["Done", "Watched", "Completed", "Finished", "Rewatch", "Rewatched"].includes(status)) return "watched";
   if (["Yet to Watch", "To Watch", "Not started", "Not Found"].includes(status)) return "unwatched";
   return "unknown";
 }
 
 // Same legacy rating read as the title page: label first, then numeric /10.
-function ratingSummaryOf(node) {
+function ratingSummaryOf(node,summary) {
+  const rating=summary.ratingSummary;
+  if(rating.scoreScale.scale==="75-point" && Number.isFinite(rating.score)) return rating.displayScore+" / 75";
   const meta = node.meta || {};
   if (typeof meta.ratingLabel === "string" && meta.ratingLabel.trim()) {
     return { displayScore: meta.ratingLabel.trim() };
   }
-  if (meta.rating != null && Number.isFinite(Number(meta.rating))) {
-    return { score: Number(meta.rating), maxScore: 10 };
+  if (meta.rating != null && meta.rating !== "" && Number.isFinite(Number(meta.rating))) {
+    return Number(meta.rating)+" / 10";
   }
   return null;
 }
@@ -66,27 +67,34 @@ export function renderCinemaPeoplePage(view, route) {
   const banner = document.createElement("div");
   banner.className = "cinema-readonly";
   banner.setAttribute("role", "note");
-  banner.textContent =
-    "Preview session: people and titles are derived from stored title records. Favorite toggles, personal notes and contribution assessments stay in this preview session and are not saved to records yet.";
+  banner.textContent = "Favorites, notes and contribution assessments save on this device for this account.";
+  view.insertBefore(banner,host);
+  const book=openCinemaNotebook();
+  let info=book.people;
+  const summaries=new Map(titles.map(t=>[t.id,summarizeViewingHistory(withPreviewOverlay(t))]));
 
   const achievementsHref = (key) => `#/cinema/achievements?person=${encodeURIComponent(key)}`;
   const world = mountPeopleWorld(host, {
     titles,
     initialWorld: WORLD_FOR_HEAD[head],
-    options: { getViewing: viewingOf, getRating: ratingSummaryOf },
-    // Favorites and notes live in the volatile preview overlay only.
-    getPersonInfo: (key) => getPreviewArtistInfo()[key] || { favorite: false, notes: "" },
+    options: {getViewing:t=>viewingOf(t,summaries.get(t.id)),getRating:t=>ratingSummaryOf(t,summaries.get(t.id))},
+    getPersonInfo: key => info[key],
+    characters:book.characters,
+    onOpenCharacter:id=>go("#/cinema/characters-world?profile="+encodeURIComponent(id)),
+    onBrowse:()=>history.replaceState(history.state,"","#/cinema/"+(head==="people"?"people":head)),
     onOpenTitle: (id) => go(`#/cinema/title/${encodeURIComponent(id)}`),
     onNote: (key) => go(achievementsHref(key)),
     onFavorite: (key) => {
-      togglePreviewArtistFavorite(key);
-      world.openPerson(key);
+      try {
+        info=book.savePerson(key,{...info[key],favorite:!info[key]?.favorite}).people;
+        world.openPerson(key);
+      } catch (error) { notice(view,error.message); }
     },
-    onAchievements: (key) => go(achievementsHref(key)),
+    onAchievements: ({person}) => go(achievementsHref(person.key)),
     onOpenPerson: (key) => {
       // Keep the URL on the open profile without re-rendering; browser back
       // still leaves the people world the way it came in.
-      history.replaceState(null, "", `#/cinema/people/person/${encodeURIComponent(key)}`);
+      history.replaceState(history.state, "", `#/cinema/people/person/${encodeURIComponent(key)}`);
     },
   });
 

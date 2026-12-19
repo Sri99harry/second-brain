@@ -1,23 +1,26 @@
 import {buildArtistContributions,ROLES} from "./model.js";
 const esc=v=>String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[c]);
 export function mountArtistContributions(root,config={}){
-  let data={people:[],...config}, key=config.personKey||"", role="actor", editing=null, message="", busy=false;
+  let data={people:[],...config}, key=config.personKey||"", role="", editing=null, message="", busy=false;
   const button=(label,act,id="")=>`<button type="button" data-act="${act}" data-id="${esc(id)}">${esc(label)}</button>`;
   function render(){
     const all=buildArtistContributions(data);
-    if(!key)key=all.find(p=>p.person.roles?.includes(role))?.person.key||"";
+    if(!key)key=all.find(p=>p.person.roles?.includes("actor"))?.person.key||all[0]?.person.key||"";
     const p=all.find(x=>x.person.key===key);
+    const available=ROLES.filter(r=>p?.person.roles.includes(r));
+    if (!available.includes(role)) role=available[0] || "";
     const r=p?.roles[role];
     const info=data.getPersonInfo?.(key)||{};
     const options=all.map(x=>`<option value="${esc(x.person.key)}" ${x.person.key===key?"selected":""}>${esc(x.person.name)} · ${esc(x.person.key)}</option>`).join("");
     root.innerHTML=`<main class="artist-contributions"><h1>Artist Contributions</h1>
       <label>Person <select data-person><option value="">Choose person</option>${options}</select></label>
-      <label>Role <select data-role>${ROLES.map(v=>`<option ${v===role?"selected":""}>${v}</option>`).join("")}</select></label>
+      ${available.length?`<label>Role <select data-role>${available.map(v=>`<option ${v===role?"selected":""}>${v}</option>`).join("")}</select></label>`:""}
       <p role="status">${esc(message)}</p>
-      ${p?`<h2>${esc(p.person.name)}</h2><p>${esc(r.evaluatedCount)} evaluated works in this role</p>
+      ${p?`<h2>${esc(p.person.name)}</h2>${r?`<p data-evaluated>${esc(r.evaluatedCount)} evaluated works in this role</p>
+      <p>${r.minimumMet?"Five-work minimum met":r.evaluatedCount?"Yet to Be Judged":"No rated works yet"}</p>`:"<p>Factual credits only. No achievement scoring for this role.</p>"}
       <form data-person-form><label><input type="checkbox" name="favorite" ${info.favorite?"checked":""}> Favorite artist</label>
       <label>Personal notes <textarea name="notes">${esc(info.notes)}</textarea></label><button>Save personal information</button></form>
-      <section><h3>Rating distribution</h3>${Object.entries(r.distribution).map(([k,n])=>{
+      ${r?`<section><h3>Rating distribution</h3>${Object.entries(r.distribution).map(([k,n])=>{
         const [scale,score]=JSON.parse(k);return `<p>${esc(scale)} · ${esc(score)} · ${n} works</p>`;
       }).join("")||"<p>No evaluated works.</p>"}</section>
       <section><h3>Work contributions</h3>${r.works.map(w=>`<article>
@@ -31,8 +34,8 @@ export function mountArtistContributions(root,config={}){
         <label>Assessment <input name="value" value="${esc(editing.value)}"></label>
         <label>Evidence / notes <textarea name="note">${esc(editing.note)}</textarea></label>
         <button>Save assessment</button> ${button("Cancel","cancel")}</form>`:""}
-      ${r.scoring!=null?`<p>Host evaluation · ${esc(typeof r.scoring==="object"?r.scoring.label||"Available":r.scoring)}</p>`:"<p>Achievement scoring awaits an approved policy.</p>"}
-      `:"<p>No person selected.</p>"}</main>`;
+      ${r.scoring!=null?`<p>Evidence · ${esc(typeof r.scoring==="object"?r.scoring.label||"Available":r.scoring)}</p>`:"<p>Achievement scoring awaits an approved policy.</p>"}
+      `:""}`:"<p>No person selected.</p>"}</main>`;
   }
   async function run(fn,value,done){
     if(!fn){message="Host callback not connected.";render();return;}
@@ -40,7 +43,7 @@ export function mountArtistContributions(root,config={}){
     finally{busy=false;render();}
   }
   function change(e){
-    if(e.target.hasAttribute("data-person"))key=e.target.value;
+    if(e.target.hasAttribute("data-person")){key=e.target.value;role="";}
     else if(e.target.hasAttribute("data-role"))role=e.target.value;
     else return;
     editing=null;message="";render();

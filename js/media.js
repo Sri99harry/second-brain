@@ -326,8 +326,9 @@ const CREW_ROLE_JOBS = {
 function personEntry(person) {
   const name = String(person?.name ?? "").trim();
   if (!name) return null;
-  const id = Number(person?.id);
-  return { tmdbId: Number.isFinite(id) && person?.id != null ? id : null, name };
+  return {tmdbId:positiveId(person?.id),name,
+    ...(person.profile_path ? {portrait:tmdbImage(person.profile_path,"w185")} : {}),
+    ...(typeof person.biography==="string" && person.biography.trim() ? {biography:person.biography.trim()} : {})};
 }
 
 function uniquePeople(list) {
@@ -344,17 +345,19 @@ function uniquePeople(list) {
 }
 
 function castFromTmdb(credits) {
-  return uniquePeople(
-    rows(credits?.cast).slice(0, 12).map((person) => {
-      const entry = personEntry(person);
-      if (!entry) return null;
-      const roles = Array.isArray(person.roles)
-        ? person.roles.map((role) => String(role?.character ?? "").trim()).filter(Boolean)
-        : [];
-      const character = String(person.character ?? "").trim() || unique(roles).join(", ");
-      return { ...entry, character };
-    }),
-  );
+  const cast = new Map();
+  for (const person of rows(credits?.cast).slice(0,12)) {
+    const entry = personEntry(person);
+    if (!entry) continue;
+    const roles = rows(person.roles);
+    for (const role of roles.length ? roles : [person]) {
+      const character = String(role.character || person.character || "").trim();
+      const creditId = role.credit_id || (!roles.length && person.credit_id) || null;
+      const key = JSON.stringify([entry.tmdbId ?? entry.name.toLowerCase(),character]);
+      if (!cast.has(key)) cast.set(key,{...entry,character,...(creditId ? {creditId} : {})});
+    }
+  }
+  return [...cast.values()];
 }
 
 function writersFromTmdb(crew) {

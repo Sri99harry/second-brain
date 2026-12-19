@@ -1,22 +1,11 @@
 import { cinemaRecords as all } from "../cinema/metadata.js";
-// Host glue for Luna's artist contributions component
-// (js/cinema/achievements). People come from the existing buildPeople index,
-// ratings from Antigravity's rating engine over the preview overlay. Favorites,
-// personal notes and contribution assessments stay in the volatile preview
-// store; no title or person record is written and no final achievement score,
-// bonus weight or tier is calculated (Q60 awaits further approval).
-import { esc, go } from "../util.js";
+import {openCinemaNotebook} from "../store.js";
+import { go } from "../util.js";
 import { mountArtistContributions } from "../cinema/achievements/view.js";
-import { ROLES, assessmentKey } from "../cinema/achievements/model.js";
-import { buildPeople } from "../cinema/people.js";
+import { ROLES, WRITING, assessmentKey } from "../cinema/achievements/model.js";
+import { buildPeople, providerPersonId } from "../cinema/people.js";
 import { summarizeTitleRating } from "../cinema/ratings/rating-engine.js";
-import {
-  getPreviewArtistAssessments,
-  getPreviewArtistInfo,
-  setPreviewArtistAssessments,
-  setPreviewArtistInfo,
-  withPreviewOverlay,
-} from "../cinema/ratings/preview-store.js";
+import {withPreviewOverlay} from "../cinema/ratings/preview-store.js";
 
 export const ACHIEVEMENT_POLICY = {
   id: "evidence-only",
@@ -39,7 +28,7 @@ export function seasonCreditsFor(title, seasonNumber) {
   const raw = title?.meta?.seasonCredits;
   const list = raw && Array.isArray(raw[String(seasonNumber)]) ? raw[String(seasonNumber)] : [];
   return list
-    .filter((c) => c && c.tmdbId != null && ROLES.includes(c.role))
+    .filter((c) => c && c.verified!==false && c.episodeNumber==null && providerPersonId(c.tmdbId) && ROLES.includes(c.role))
     .map((c) => ({
       personKey: `tmdb:${Number(c.tmdbId)}`,
       role: c.role,
@@ -47,8 +36,12 @@ export function seasonCreditsFor(title, seasonNumber) {
     }));
 }
 
-function releaseYear(titleId, titlesById) {
+function releaseYear(titleId, titlesById, seasonNumber) {
   const meta = titlesById.get(String(titleId))?.meta || {};
+  if (seasonNumber!=null) {
+    const season=meta.seasonDetails?.find?.(s=>s.seasonNumber===seasonNumber);
+    return /^\d{4}-/.test(season?.airDate) ? Number(season.airDate.slice(0,4)) : null;
+  }
   const year = Number(meta.year);
   if (Number.isFinite(year) && year > 1800) return year;
   const date = meta.releaseDate ? new Date(meta.releaseDate) : null;
@@ -74,14 +67,14 @@ export function evaluateContributionEvidence(evidence, policy = ACHIEVEMENT_POLI
   const outstanding = scored10.filter((w) => w.rating.score >= policy.outstandingThreshold);
   const outstandingPercent = scored10.length ? Math.round((outstanding.length / scored10.length) * 100) : 0;
   const dated = evaluated
-    .map((w) => ({ year: releaseYear(w.titleId, titlesById), score: w.rating.score, scale: w.rating.scale }))
+    .map((w) => ({ year: releaseYear(w.titleId, titlesById, w.seasonNumber), score: w.rating.score, scale: w.rating.scale }))
     .filter((w) => w.year != null)
     .sort((a, b) => a.year - b.year);
   let progression = "needs two dated rated works";
   if (dated.length >= 2) {
     const first = dated[0];
     const last = dated[dated.length - 1];
-    progression = `${first.year}: ${first.score} → ${last.year}: ${last.score}`;
+    progression = `${first.year}: ${first.score}/${first.scale.split("-")[0]} → ${last.year}: ${last.score}/${last.scale.split("-")[0]}`;
   }
   const parts = [];
   parts.push(
@@ -107,16 +100,13 @@ export function evaluateContributionEvidence(evidence, policy = ACHIEVEMENT_POLI
   };
 }
 
-export function saveArtistPerson(payload) {
+export function saveArtistPerson(payload,book=openCinemaNotebook()) {
   const key = String(payload?.personKey || "");
   if (!key) throw new Error("No person selected.");
-  const info = getPreviewArtistInfo();
-  info[key] = { favorite: Boolean(payload?.favorite), notes: String(payload?.notes ?? "").trim() };
-  setPreviewArtistInfo({ ...info });
-  return info[key];
+  return book.savePerson(key,payload).people[key];
 }
 
-export function saveArtistAssessment(payload) {
+export function saveArtistAssessment(payload,book=openCinemaNotebook()) {
   const personKey = String(payload?.personKey || "");
   const titleId = payload?.titleId;
   const role = payload?.role;
@@ -126,7 +116,9 @@ export function saveArtistAssessment(payload) {
   if (!ROLES.includes(role)) throw new Error("Unknown role for this assessment.");
   if (!value) throw new Error("Enter an assessment value.");
   const key = assessmentKey(personKey, titleId, payload?.seasonNumber ?? null, role, contribution);
-  const list = getPreviewArtistAssessments();
+  if (payload.episodeNumber!=null || (role==="writer" && !WRITING.includes(contribution))) {
+    throw Error("Select a valid work or season contribution.");
+  }
   const record = {
     key,
     personKey,
@@ -137,24 +129,15 @@ export function saveArtistAssessment(payload) {
     value,
     note: String(payload?.note ?? "").trim(),
   };
-  const index = list.findIndex((a) => a.key === key && a.episodeNumber == null);
-  if (index >= 0) list[index] = record;
-  else list.push(record);
-  setPreviewArtistAssessments(list);
+  book.saveAssessment(record);
   return record;
-}
-
-export function toggleArtistFavorite(personKey) {
-  const info = getPreviewArtistInfo();
-  const current = info[personKey] || { favorite: false, notes: "" };
-  info[personKey] = { ...current, favorite: !current.favorite };
-  setPreviewArtistInfo({ ...info });
-  return info[personKey];
 }
 
 export function renderCinemaAchievementsPage(view, route = { segments: [] }) {
   const titles = cinemaTitleNodes();
   const people = buildPeople(titles);
+  const book = openCinemaNotebook();
+  let info = book.people;
   const query = route.query?.get ? route.query : null;
   const requestedPerson = query?.get?.("person") || "";
 
@@ -166,13 +149,7 @@ export function renderCinemaAchievementsPage(view, route = { segments: [] }) {
         <span class="count">${people.length} people indexed</span>
       </div>
     </header>
-    <div class="cinema-readonly" role="note">Preview session: favorites, personal notes and contribution assessments stay in memory for this session and are not saved to person or title records yet. ${esc(
-      ACHIEVEMENT_POLICY.label
-    )}. ${
-      ACHIEVEMENT_POLICY.id === "evidence-only"
-        ? "The host evaluation shows factual evidence only (career average, outstanding contributions, release chronology); scores, bonus weights and tiers await approval."
-        : ""
-    }</div>
+    <div class="cinema-readonly" role="note">Favorites, notes and assessments save on this device. Work averages are shown separately by scale. Final scores and tiers await approval.</div>
     <div id="achievements-host"></div>`;
   const host = view.querySelector("#achievements-host");
   const config = {
@@ -180,13 +157,21 @@ export function renderCinemaAchievementsPage(view, route = { segments: [] }) {
     titles,
     getRating: achievementsRatingSummary,
     getSeasonCredits: seasonCreditsFor,
-    assessments: getPreviewArtistAssessments(),
-    getPersonInfo: (key) => getPreviewArtistInfo()[key] || { favorite: false, notes: "" },
-    onSavePerson: saveArtistPerson,
-    onSaveAssessment: saveArtistAssessment,
+    assessments: book.assessments,
+    getPersonInfo: (key) => info[key] || { favorite: false, notes: "" },
+    onSavePerson: payload => {
+      const saved=saveArtistPerson(payload,book);
+      info={...info,[payload.personKey]:saved};
+    },
+    onSaveAssessment: payload => {
+      const saved=saveArtistAssessment(payload,book);
+      config.assessments=[...config.assessments.filter(a=>a.key!==saved.key),saved];
+      component.setData({assessments:config.assessments});
+    },
     onOpenTitle: (id) => go(`#/cinema/title/${encodeURIComponent(id)}`),
     scoreContribution: (evidence) => evaluateContributionEvidence(evidence, ACHIEVEMENT_POLICY, titles),
   };
   if (people.some((p) => p.key === String(requestedPerson))) config.personKey = String(requestedPerson);
-  return mountArtistContributions(host, config);
+  const component=mountArtistContributions(host, config);
+  return component;
 }

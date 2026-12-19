@@ -1,6 +1,6 @@
 import { mountMetadata } from "./cinema-metadata.js";
 import { cinemaRecords as all } from "../cinema/metadata.js";
-import { backlinksOf, getSettings, openCinemaDetails } from "../store.js";
+import { openCinemaNotebook, backlinksOf, getSettings, openCinemaDetails } from "../store.js";
 import { esc, go } from "../util.js";
 import { categoryHref, categorySlug } from "../cinema-categories.js";
 import { normalizeFormatState, formatsForNode } from "../cinema-library-adapter.js";
@@ -10,7 +10,8 @@ import { getPreviewArtState, getPreviewJournalEntries, previewOverlay, withPrevi
 import { summarizeTitleRating } from "../cinema/ratings/rating-engine.js";
 import { summarizeViewingHistory } from "../cinema/ratings/viewing-engine.js";
 import { ratingEditorConfigFor } from "./cinema-rating-page.js";
-import { buildPeople } from "../cinema/people.js";
+import { castChoices } from "../cinema/characters/model.js";
+import { buildPeople, providerPersonId, creditList } from "../cinema/people.js";
 import { mountRelationshipHost, relationshipsSectionHtml } from "./cinema-relationships-page.js";
 
 const FORMAT_SETTING = "cinemaFormats";
@@ -102,11 +103,9 @@ function extendedFor(node) {
   const languages = uniqueNames([...spoken, meta.originalLanguage]);
   if (languages.length) extended.languages = languages;
   // Stable TMDB ids for crews when the extended record stored them.
-  if (Array.isArray(meta.crew?.directors) && meta.crew.directors.length) extended.directors = meta.crew.directors;
-  if (Array.isArray(meta.crew?.creators) && meta.crew.creators.length) extended.creators = meta.crew.creators;
-  if (Array.isArray(meta.crew?.composers) && meta.crew.composers.length) extended.composers = meta.crew.composers;
-  if (Array.isArray(meta.crew?.cinematographers) && meta.crew.cinematographers.length) extended.cinematographers = meta.crew.cinematographers;
-  if (Array.isArray(meta.crew?.editors) && meta.crew.editors.length) extended.editors = meta.crew.editors;
+  for (const field of ["directors","creators","composers","cinematographers","editors","producers"]) {
+    extended[field]=creditList(meta.crew?.[field],meta[field]);
+  }
   // Legacy viewing date (watchedOn) is shown read-only as history; no writes.
   if (!Array.isArray(meta.watchHistory) && meta.watchedOn) {
     extended.watchHistory = [{ label: "Watched", date: String(meta.watchedOn) }];
@@ -134,8 +133,15 @@ function extendedFor(node) {
     };
   }
   // Cast fallback: legacy name-only `actors` when no TMDB cast is stored.
+  const profiles=openCinemaNotebook().characters;
+  const choices=castChoices([node]);
   const storedCast = Array.isArray(meta.cast) ? meta.cast : [];
-  if (!storedCast.length && Array.isArray(meta.actors) && meta.actors.length) extended.cast = meta.actors;
+  extended.cast=storedCast.map((actor,index)=>{
+    const choice=choices.find(c=>c.castIndex===index);
+    const profile=choice && profiles.find(p=>p.portrayals.some(c=>!c.missing && c.key===choice.key));
+    return profile ? {...actor,profileId:profile.id} : actor;
+  });
+  extended.cast=creditList(extended.cast,meta.actors);
 
   // Viewing history: the viewing engine's sessions are the source; legacy
   // flags/dates only serve as a read-only fallback when no sessions exist.
@@ -211,7 +217,6 @@ function extendedFor(node) {
   if (meta.movieSeries) extended.movieSeries = Array.isArray(meta.movieSeries) ? meta.movieSeries : [meta.movieSeries];
   if (meta.sourceType) extended.sourceType = meta.sourceType;
   if (meta.link) extended.link = meta.link;
-  if (Array.isArray(meta.producers) && meta.producers.length) extended.producers = meta.producers;
   if (meta.notionId) extended.notionId = meta.notionId;
   if (!meta.overview && meta.description) extended.synopsis = meta.description;
   const backlinks = (backlinksOf(node) || []).map((other) => ({ id: other.id, title: other.title || "Untitled" }));
@@ -242,16 +247,15 @@ function personHrefFor(value, titleId) {
   if (!name) return null;
   const people = buildPeople(cinemaTitles());
   const keys = new Set(people.map((p) => p.key));
-  const id = value?.tmdbId ?? value?.id;
+  const id = providerPersonId(value?.tmdbId);
   if (id != null && Number.isFinite(Number(id))) {
     const key = `tmdb:${Number(id)}`;
     if (keys.has(key)) return `#/cinema/people/person/${encodeURIComponent(key)}`;
   }
   const lower = name.toLowerCase();
   const inTitle = people.filter((p) => p.works.some((w) => w.title.id === titleId));
-  const match =
-    inTitle.find((p) => p.name.toLowerCase() === lower) ||
-    people.find((p) => p.name.toLowerCase() === lower);
+  const matching = inTitle.filter(p=>p.name.toLowerCase()===lower);
+  const match = matching.length===1 ? matching[0] : null;
   return match ? `#/cinema/people/person/${encodeURIComponent(match.key)}` : null;
 }
 
@@ -379,6 +383,7 @@ export function renderCinemaTitlePage(view, titleId) {
         if (kind === "genre" && label) return void go(categoryHref("genres", null, categorySlug(label)).replace(/^#/, ""));
         if (kind === "language" && label) return void go(categoryHref("languages", null, categorySlug(label)).replace(/^#/, ""));
         if (kind === "country" && label) return void go(categoryHref("world-cinema", "countries", categorySlug(label)).replace(/^#/, ""));
+        if (kind === "character") return void go("/cinema/characters-world?profile="+encodeURIComponent(value.profileId));
         if (kind === "person") {
           const href = personHrefFor(value, id);
           if (href) return void go(href.replace(/^#/, ""));

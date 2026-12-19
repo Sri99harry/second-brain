@@ -35,8 +35,8 @@ export function mountCharacterWorld(root,config={}){
       <p>${p.favorite?"★ Favorite":"Personal profile"}</p><p role="status">${esc(message)}</p>
       ${button("Edit","edit",p.id)} ${button("Delete","delete",p.id)}
       <section><h2>Portrayals</h2>${(p.portrayals||[]).map(c=>`<article>
-        ${button(titleName(c.titleId),"title",c.titleId)} · ${esc(c.character)} ·
-        ${c.actorId!=null?button(c.actor,"actor",c.actorId):esc(c.actor)}</article>`).join("")}</section>
+        ${c.missing ? "Missing title" : button(titleName(c.titleId),"title",c.titleId)} · ${esc(c.character)} ·
+        ${!c.missing && c.personKey?button(c.actor,"actor",c.personKey):esc(c.actor)}</article>`).join("")}</section>
       ${[["Personal notes",p.notes],["Personality",p.personality],["Story arc",p.arc],["Favorite quotes",p.quotes],["Favorite scenes",p.scenes]].map(([k,v])=>v?.length?`<section><h2>${k}</h2>${(Array.isArray(v)?v:[v]).map(x=>`<p>${esc(x)}</p>`).join("")}</section>`:"").join("")}
       <section><h2>Journal entries</h2>${(p.journalIds||[]).map(id=>button(data.journals.find(j=>String(j.id)===String(id))?.title||"Journal "+id,"journal",id)).join(" ")}</section>
       <section><h2>Art references</h2>${(p.referenceIds||[]).map(id=>button(data.references.find(r=>String(r.id)===String(id))?.title||"Reference "+id,"reference",id)).join(" ")}</section></main>`;
@@ -66,7 +66,7 @@ export function mountCharacterWorld(root,config={}){
       case "cancel":draft=null;message="";render();break;
       case "delete":if(p&&window.confirm("Delete this personal profile?"))run(config.onDelete,p.id,()=>{current=null;});break;
       case "title":config.onOpenTitle?.(resolve(data.titles));break;
-      case "actor":config.onOpenActor?.((data.profiles.find(x=>String(x.id)===String(current))?.portrayals||[]).find(c=>String(c.actorId)===id)?.actorId ?? id);break;
+      case "actor":config.onOpenActor?.(id);break;
       case "journal":config.onOpenJournal?.(resolve(data.journals));break;
       case "reference":config.onOpenReference?.(resolve(data.references));break;
     }
@@ -86,6 +86,8 @@ export function mountCharacterWorld(root,config={}){
       quotes:String(f.get("quotes")).split(/\r?\n/),scenes:String(f.get("scenes")).split(/\r?\n/),
       portrayalKeys:f.getAll("portrayal"),journalIds:f.getAll("journal"),referenceIds:f.getAll("reference"),favorite:f.has("favorite")};
     try{
+      if (draft.portrayals?.some(p=>!castChoices(data.titles).some(c=>c.key===p.key)) &&
+          !window.confirm("Some saved portrayals are no longer available. Save without those links?")) return;
       const p=prepareProfile(draft,data);if(!p.id)p.id=crypto.randomUUID();
       run(config.onSave,p,()=>{draft=null;current=p.id;});
     }catch(err){root.querySelector('[role="status"]').textContent=err.message;}
