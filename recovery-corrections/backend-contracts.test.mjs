@@ -9,6 +9,9 @@ import {bindOrdinaryV3} from "./ordinary-v3.mjs";
 import {bindWriterMigration} from "./writer-migration.mjs";
 import {nextDeletionMarker,nextRestorationMarker,deletionContext,activeDeletionRevision} from "../js/sync-core.js";
 import {bindExportRegistry} from "./export-registry.mjs";
+import {bindLocalRecoveryHost} from "./local-recovery-host.mjs";
+import {captureTrustedDestination} from "../backup-corrections/destination-capture.mjs";
+import {createRestorePreview,approveRestorePreview} from "../backup-corrections/restore-preview.mjs";
 import {canonicalJSON, createBackup, emptyPending, sha256} from "../backup-corrections/backup-format.mjs";
 import {bindLocalEvidenceEndpoints, parseRecoveryRequest, protectedPaths,
   validateOperationGrant} from "./backend-contracts.mjs";
@@ -151,6 +154,211 @@ async function publicationFixture(t,{database,missing=true,authorize=true}={}) {
   const outcomes=()=>f.db.prepare("SELECT count(*) AS n FROM registered_attempts").get().n;
   return {...f,file,action,receipt,target,outcomes};
 }
+
+function localSession(f,db=f.db) {
+  const pending={...emptyPending(),pendingUpsertIds:[]};
+  const local={markerCoverage:"verified",storageError:false,updateRequired:false,nodes:[],
+    deletionMarkers:[],stagedIds:[],drafts:[],failures:[],quarantined:[],restorationReceipts:{},pending};
+  const state={current:true,generation:4,other:[],active:0,evidence:false,settles:0,stable:true};
+  const host={uid,current:()=>state.current,readOwnerRaw:()=>canonicalJSON({uid,state:"owned",version:1}),
+    captureSnapshot:()=>({matches:()=>state.stable,inspect:()=>local}),
+    captureSettlement:()=>({suspensions:()=>state.other,active:()=>state.active,hasEvidence:()=>state.evidence}),
+    settle:async scope=>{state.settles++;return {...scope,settled:true};},
+    canRelease:()=>true,releaseWriter:()=>{},waitForRelease:async()=>{},
+    coordination:{generation:()=>state.generation,withExclusiveStorageAccess:async(verify,task)=>{
+      assert.equal(await verify(),true);
+      return task({generation:state.generation});
+    }}};
+  const locks={request:async(name,options,fn)=>fn({name})};
+  const supportedTypes=["movie"];
+  const prepareApproval=async({backupInput,contracts,suspension})=>{
+    const {ownership,coordination,settlement}=contracts;
+    const nodes=db.prepare("SELECT body FROM v3_records WHERE owner=? AND body IS NOT NULL")
+      .all(uid).map(r=>JSON.parse(r.body));
+    const cap=await captureTrustedDestination({captureId:"destination",capturedAt:at,accountScope:uid,
+      ownership,coordination,settlement:{suspensions:settlement.suspensions,previewSuspensionId:suspension.id,
+        settled:true,unresolvedFlights:0},localStore:{...local,revSeq:3},
+      remoteCloud:{accountScope:uid,authoritativeNodes:true,authoritativeMarkers:true,markerCoverage:"complete",
+        nodes,deletionMarkers:[],revisionHighWater:3}});
+    const preview=await createRestorePreview(backupInput,cap,{supportedTypes});
+    const approval=await approveRestorePreview(preview,{accountScope:uid,ownershipGrantRaw:cap.ownershipGrantRaw,
+      ownsAccount:ownership.hasLocalOwner,storageGeneration:coordination.generation(),
+      writerLeaseCurrent:coordination.exclusiveWriter.current(),settled:true,suspended:false,
+      suspensions:[suspension.id],previewSuspensionId:suspension.id,unresolvedFlights:0,
+      syncState:"settled",destinationCapture:cap});
+    return {preview,approval};
+  };
+  const ports={...f.ports,db};
+  const run=()=>bindLocalRecoveryHost({ports,host,locks,supportedTypes,prepareApproval}).run(operationId);
+  const row=()=>db.prepare("SELECT * FROM local_recovery WHERE owner=? AND operation=?").get(uid,operationId);
+  return {state,local,host,ports,run,row};
+}
+
+test("local coordinator verifies signed creation, completes journal and releases only its own hold",async t=>{
+  const f=await publicationFixture(t,{authorize:false});
+  const session=localSession(f);
+  const done=await session.run();
+  assert.equal(done.status,"complete");
+  assert.equal(done.items[0].state,"confirmed");
+  assert.equal(session.row().released,done.journalDigest);
+  assert.equal(session.state.settles,2);
+  assert.deepEqual(await session.run(),done);
+  assert.equal(f.outcomes(),1);
+});
+
+test("local coordinator reopens disk after a lost commit response and never republishes",async t=>{
+  const dir=mkdtempSync(join(tmpdir(),"host-recovery-")),path=join(dir,"local.sqlite");
+  const f=await publicationFixture(t,{database:new DatabaseSync(path)});
+  const before=localSession(f);
+  before.ports.signMessage=async()=>{throw Error("receipt signing interrupted");};
+  await assert.rejects(before.run(),/signing interrupted/);
+  const held=before.row();
+  assert.equal(held.released,null);
+  assert.equal(JSON.parse(held.journal).status,"in-flight");
+  assert.equal(f.outcomes(),1);
+  f.db.close();
+  const db=new DatabaseSync(path);
+  try {
+    const resumed=localSession(f,db);
+    const done=await resumed.run();
+    assert.equal(done.items[0].state,"confirmed");
+    assert.equal(done.items[0].attempts,1);
+    assert.equal(resumed.row().binding,held.binding);
+    assert.equal(resumed.row().released,done.journalDigest);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM registered_attempts").get().n,1);
+  } finally {db.close();unlinkSync(path);rmdirSync(dir);}
+});
+
+test("local coordinator closes an interrupted reservation before a fresh attempt",async t=>{
+  const f=await publicationFixture(t);
+  const s=localSession(f);
+  s.ports.readAttestation=async statement=>{
+    if (s.row()?.journal && JSON.parse(s.row().journal).status==="in-flight") throw Error("network lost");
+    return f.ports.readAttestation(statement);
+  };
+  await assert.rejects(s.run(),/network lost/);
+  assert.equal(f.target(),undefined);
+  assert.equal(s.row().released,null);
+  const journal=await localSession(f).run();
+  assert.equal(journal.items[0].attempts,2);
+  assert.equal(new Set(journal.usedAttemptIds).size,2);
+  assert.deepEqual(f.db.prepare("SELECT body FROM registered_attempts ORDER BY rowid").all()
+    .map(r=>JSON.parse(r.body).attempt.result),["cancelled","created"]);
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM registered_receipts").get().n,2);
+});
+
+test("local coordinator leaves matching suspension intact on wrong settlement, pending work or stale owner",async t=>{
+  const f=await publicationFixture(t);
+  const s=localSession(f), settle=s.host.settle;
+  s.host.settle=async scope=>{
+    const value=await settle(scope);
+    return s.state.settles===2 ? {...value,operationId:"another"} : value;
+  };
+  await assert.rejects(s.run());
+  const held=s.row();
+  assert.equal(held.released,null);
+  assert.equal(JSON.parse(held.journal).status,"complete");
+  for (const change of [{active:1},{evidence:true},{generation:5},{current:false},{other:["independent"]},
+    {stable:false}]) {
+    const blocked=localSession(f);
+    Object.assign(blocked.state,change);
+    await assert.rejects(blocked.run());
+    assert.deepEqual(blocked.row(),held);
+  }
+  const pending=localSession(f);
+  pending.local.pending.pendingUpsertIds.push("local-draft");
+  await assert.rejects(pending.run());
+  assert.deepEqual(pending.local.pending.pendingUpsertIds,["local-draft"]);
+  const wrong=localSession(f);
+  wrong.host.settle=async scope=>({...scope,settled:true,suspension:{...scope.suspension,token:"wrong"}});
+  await assert.rejects(wrong.run());
+  assert.deepEqual(wrong.row(),held);
+  const done=await localSession(f).run();
+  assert.equal(s.row().released,done.journalDigest);
+  assert.equal(f.outcomes(),1);
+});
+
+test("local coordinator refuses a forged journal even with a recomputed digest",async t=>{
+  const f=await publicationFixture(t);
+  const s=localSession(f);
+  s.host.settle=async scope=>({...scope,settled:++s.state.settles===1});
+  await assert.rejects(s.run());
+  const {journalDigest,...body}=JSON.parse(s.row().journal);
+  body.items[0].evidence.proof="00".repeat(64);
+  f.db.prepare("UPDATE local_recovery SET journal=?").run(canonicalJSON({...body,journalDigest:await sha256(body)}));
+  await assert.rejects(localSession(f).run(),/verifier/i);
+  assert.equal(s.row().released,null);
+});
+
+test("local coordinator keeps an interrupted handoff suspended and verifies a racing skip",async t=>{
+  const f=await publicationFixture(t);
+  const s=localSession(f);
+  s.host.waitForRelease=async()=>{throw Error("reload");};
+  await assert.rejects(s.run(),/reload/);
+  assert.equal(s.row().journal,null);
+  assert.equal(s.row().released,null);
+  const resumed=localSession(f);
+  resumed.ports.readAttestation=async statement=>{
+    if (resumed.row()?.journal && !f.target())
+      f.commit({kind:"upsert",id,node:{...f.node,title:"Ordinary concurrent edit"}});
+    return f.ports.readAttestation(statement);
+  };
+  const done=await resumed.run();
+  assert.equal(done.items[0].state,"skipped");
+  assert.equal(JSON.parse(f.target()).title,"Ordinary concurrent edit");
+  assert.equal(resumed.row().released,done.journalDigest);
+});
+
+test("local coordinator resumes a partial batch after journal persistence fails on the second outcome",async t=>{
+  const f=await registryFixture(t);
+  const file=await f.registry.registerExport(f.request({}));
+  await f.registry.requestGrant(await f.approve(file,[id,"other"]));
+  f.db.prepare("DELETE FROM v3_records WHERE owner=?").run(uid);
+  const s=localSession(f);
+  const settle=s.host.settle;
+  s.host.settle=async scope=>{
+    if (!s.state.settles) f.db.exec(`CREATE TRIGGER journal_fault BEFORE UPDATE ON local_recovery
+      WHEN json_extract(NEW.journal,'$.items[1].state')='confirmed'
+      BEGIN SELECT RAISE(ABORT,'interrupted'); END`);
+    return settle(scope);
+  };
+  await assert.rejects(s.run(),/persistence failed/);
+  assert.equal(s.row().released,null);
+  const partial=JSON.parse(s.row().journal);
+  assert.deepEqual(partial.items.map(i=>i.state),["confirmed","in-flight"]);
+  f.db.exec("DROP TRIGGER journal_fault");
+  const done=await localSession(f).run();
+  assert.deepEqual(done.usedAttemptIds,partial.usedAttemptIds);
+  assert.deepEqual(done.items.map(i=>i.state),["confirmed","confirmed"]);
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM registered_attempts").get().n,2);
+  assert.equal(s.row().released,done.journalDigest);
+});
+
+test("local coordinator requires fresh settlement after an interrupted release",async t=>{
+  const f=await publicationFixture(t);
+  const s=localSession(f), settle=s.host.settle;
+  s.host.settle=async scope=>{
+    const result=await settle(scope);
+    if (s.state.settles===2) f.db.exec(`CREATE TRIGGER release_fault BEFORE UPDATE ON local_recovery
+      WHEN NEW.released IS NOT NULL BEGIN SELECT RAISE(ABORT,'release fault'); END`);
+    return result;
+  };
+  await assert.rejects(s.run(),/release fault/);
+  f.db.exec("DROP TRIGGER release_fault");
+  assert.equal(s.row().released,null);
+  assert.equal(JSON.parse(s.row().journal).status,"complete");
+  const retry=localSession(f);
+  const inspect=retry.host.settle;
+  retry.host.settle=async scope=>{
+    const result=await inspect(scope);
+    if (retry.state.settles===2) f.control.queue({uid},"late-edit",{id,writerGeneration:7});
+    return result;
+  };
+  await assert.rejects(retry.run());
+  assert.equal(s.row().released,null);
+  assert.equal(f.control.inspect({uid}).find(x=>x.operation==="late-edit").status,"queued");
+  assert.equal(f.outcomes(),1);
+});
 
 test("create once, survive restart before signing and retrieve the original signed observation",async t=>{
   const dir=mkdtempSync(join(tmpdir(),"synthetic-publication-")),path=join(dir,"local.sqlite");

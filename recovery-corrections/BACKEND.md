@@ -1,4 +1,4 @@
-# Recovery backend contracts · Through Batch 5
+# Recovery backend contracts · Through Batch 6
 
 Local ES modules only. No callable registration, SDK initialization, production keys or app imports of the backend. See [the existing handoff](INTEGRATION.md) for the independent client gates.
 
@@ -12,6 +12,7 @@ Only a trusted Firebase callable host may supply verified `request.auth.uid`. Th
 | getExport | sourceDigest | Retrieve an immutable owner-scoped file after verifying the registration |
 | requestGrant | sourceDigest, candidateIds, storageGeneration | Check the exact independently approved subset and register its operation once |
 | source | operationId, backupInput | Derive verified-source from settled account v2 evidence |
+| inspectOperation | operationId | Check current protected scope and optionally compare a verified journal against stored outcomes inside the local host |
 | receipt | operationId, attemptId, backupInput | Verify the closed transaction and return its signed v1 claim |
 | create, cancel | operationId, attemptId, id, contentDigest | Reserve and close one local attempt. No target payload or outcome accepted |
 
@@ -36,6 +37,14 @@ After fresh history verification, one SQLite writer transaction rechecks authori
 The create and cancel responses are summaries. Obtain proof through the separate receipt interface. It rechecks the immutable reservation and outcome against the original source and the attested transaction boundary. Signing runs after commit. An interrupted signing call can be retried without repeating publication. Verified signatures are retained and rechecked before reuse. Expired or revoked authority blocks release.
 
 Only the synthetic fixtures model a missing destination by removing a test row after export. There is no corresponding deletion shortcut in the adapter. Live host integration and recovery activation remain disabled.
+
+## Isolated recovery host
+
+[local-recovery-host.mjs](local-recovery-host.mjs) binds the existing controlled handoff, authority lease, verified coordinator and local registry. The trusted host supplies the authenticated session, lock manager, snapshot, preview approval and independent sync inspection. The local SQLite suspension pins owner, operation, source, grant, storage generation and a unique suspension ID and token. One active hold per owner survives interruption.
+
+The coordinator persists and reads back the journal before dispatch. On restart it reacquires exclusive authority for the same hold and verifies the stored manifest and receipts. An interrupted attempt is closed through the backend cancellation interface. An existing create or skip is reconciled from its signed receipt. Only verified non-commit permits a fresh attempt. Local queues and unrelated suspensions remain untouched.
+
+Completion alone cannot release the hold. The host checks matching sync settlement, verifies the durable journal again, then compares every attempt with the independent reservations, immutable results and stored proofs. It checks current grant, retirement, ordinary outbox and local authority under the same SQLite writer lock as the conditional release. Failure leaves the hold for another reviewed entry. This transaction relies on local co-location and does not implement a distributed Firebase handoff.
 
 ## Historical coverage and migration eligibility
 

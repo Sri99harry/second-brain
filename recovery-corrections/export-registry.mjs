@@ -318,7 +318,49 @@ export function bindExportRegistry({db,issuer,publicKey,historyKey,retirementKey
       return result;
     });
   }
-  return Object.freeze({registerExport,getExport,requestGrant,
+  // Synchronous local host inspection. At release, share the caller's SQLite
+  // writer lock so no reservation, outbox write or revocation can interleave.
+  function inspectOperation(request,journal=null) {
+    const {uid,operationId}=parseRecoveryRequest("inspectOperation",request);
+    function inspect() {
+      const view=capture(uid,operationId,true);
+      const {grant,owner}=view;
+      check(owner.uid===uid && owner.grantDigest===digest(grant) && grant.active===true &&
+        owner.writerGeneration===grant.writerGeneration && owner.policyVersion===grant.policyVersion &&
+        owner.retirementId===grant.retirementId);
+      checkCurrent(view,true);
+      if (journal) {
+        check(journal.status==="complete" && journal.operationId===operationId &&
+          journal.accountScope===uid && journal.storageGeneration===grant.storageGeneration &&
+          journal.manifest.source.sourceDigest===grant.sourceDigest &&
+          journal.manifest.source.authorizationSignature===readSource(uid,operationId)?.signature &&
+          digest(journal.items.map(i=>i.id).sort())===digest([...grant.candidateIds].sort()));
+        const rows=db.prepare(`SELECT id FROM registered_reservations WHERE owner=?
+          AND json_extract(body,'$.input.operationId')=?`).all(uid,operationId);
+        const remaining=new Set(journal.usedAttemptIds), final=new Set();
+        check(rows.length===remaining.size);
+        for (const row of rows) {
+          const attempt=readClosed(uid,row.id)?.attempt;
+          check(attempt && remaining.delete(attempt.attemptId) &&
+            attempt.grantDigest===owner.grantDigest && attempt.closed && attempt.lateCommitFenced);
+          const item=journal.items.find(i=>i.id===attempt.id);
+          const proof=db.prepare("SELECT body FROM registered_receipts WHERE owner=? AND id=?").get(uid,row.id);
+          check(item && proof && item.contentDigest===attempt.contentDigest);
+          if (attempt.result==="cancelled") continue;
+          check(!final.has(item.id) && item.evidence.attemptId===attempt.attemptId &&
+            item.evidence.proof===proof.body &&
+            ((attempt.result==="created" && item.state==="confirmed") ||
+             (attempt.result==="skipped" && item.state==="skipped")));
+          final.add(item.id);
+        }
+        check(!remaining.size && final.size===journal.items.length);
+      }
+      return detach({uid,operationId,sourceDigest:grant.sourceDigest,
+        storageGeneration:grant.storageGeneration,grantDigest:owner.grantDigest});
+    }
+    return db.isTransaction ? inspect() : transaction(db,inspect);
+  }
+  return Object.freeze({registerExport,getExport,requestGrant,inspectOperation,
     source:req=>signedEvidence("source",req),receipt:req=>signedEvidence("receipt",req),
     create:req=>settle("create",req),cancel:req=>settle("cancel",req)});
 }

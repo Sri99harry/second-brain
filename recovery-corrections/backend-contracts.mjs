@@ -48,6 +48,7 @@ const requests = new Map([
   ["getExport", {sourceDigest:digest}],
   ["requestGrant", {sourceDigest:digest,candidateIds:candidates,storageGeneration:count}],
   ["source", {operationId:segment,backupInput:text}],
+  ["inspectOperation", {operationId:segment}],
   ["receipt", {operationId:segment,attemptId:segment,backupInput:text}],
   ...["create","cancel"].map(name => [name, {operationId:segment,attemptId:segment,
     id:recordId,contentDigest:digest}])

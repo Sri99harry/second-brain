@@ -996,3 +996,9 @@ The candidate provides no production transport or server restoration. Client-wri
 - Added local durable attempt reservations, verified source pins, atomic create/skip/cancel outcomes and idempotent signed receipt retrieval. Rechecked grant, generation, retirement and authoritative marker history around the SQLite transaction. Only an absent unmarked target can receive the exact exported node.
 - Focused backend-contracts, recovery-source, ordinary-v3 and writer-migration tests passed 44/44. Covered disk restart, interrupted signing, delayed creates, concurrent retries, conflicting attempts, marker races, rollback, immutable evidence and generation revocation.
 - Synthetic data and signing only. No live publication, host integration, import or recovery activation, billing, provisioning, production access, push or deployment. Batch 6 has not started.
+
+### Isolated recovery host and matching release · Batch 6 from 0122948
+
+- Connected the existing controlled handoff, verified coordinator, SQLite journal and suspension, registered source, create/cancel and signed receipt interfaces. Restart reuses the exact owner, grant, generation and suspension. Release requires independent sync settlement and a complete match against backend reservations, outcomes and signed evidence.
+- Focused backend-contracts and recovery-integration tests passed 60/60. Covered disk restart after commit, interrupted reservation, partial multi-record persistence, racing skips, forged journals, wrong settlement, changed authority, failed release and late queued work.
+- Synthetic local infrastructure only. No personal data, pending operations, live routes, rules or activation gates changed. No billing changes, provisioning, production access, activation, push or deployment.

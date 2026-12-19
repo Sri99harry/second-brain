@@ -1,6 +1,6 @@
 import {withRecoveryAuthority} from "./recovery-authority.mjs";
 
-function assertRecoveryReady(snapshot) {
+export function assertRecoveryReady(snapshot) {
   const s = snapshot.inspect(), p = s?.pending;
   const emptyList = v => Array.isArray(v) && v.length === 0;
   const emptyMap = v => !!v && typeof v === "object" && !Array.isArray(v) && Object.keys(v).length === 0;
