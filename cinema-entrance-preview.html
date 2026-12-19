@@ -1,0 +1,408 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Cinema preview (synthetic fixture)</title>
+<link rel="stylesheet" href="css/tokens.css" />
+<link rel="stylesheet" href="css/app.css" />
+<link rel="stylesheet" href="css/media.css" />
+<link rel="stylesheet" href="cinema-library-demo/library.css" />
+<link rel="stylesheet" href="css/cinema/cinema-detail.css" />
+<link rel="stylesheet" href="css/cinema/people.css" />
+<link rel="stylesheet" href="css/cinema/integration.css" />
+<link rel="stylesheet" href="css/cinema/rating-editor.css" />
+<link rel="stylesheet" href="css/cinema/viewing-history.css" />
+<link rel="stylesheet" href="css/cinema/best-of-cinema.css" />
+<link rel="stylesheet" href="css/cinema/stage2.css" />
+<link rel="stylesheet" href="css/cinema/art.css" />
+<link rel="stylesheet" href="css/cinema/analytics.css" />
+<link rel="stylesheet" href="css/cinema/journal.css" />
+<link rel="stylesheet" href="css/cinema/upcoming.css" />
+<link rel="stylesheet" href="css/cinema/characters.css" />
+<link rel="stylesheet" href="css/cinema/relationships.css" />
+<link rel="stylesheet" href="css/cinema/achievements.css" />
+<style>
+  body { margin: 0; background: var(--bg); }
+</style>
+</head><body>
+<main class="view" id="view" tabindex="-1"></main>
+<script type="module">
+// Isolated preview fixture: mounts the real integrated Cinema modules (entrance,
+// Formats page, per-format title libraries) over SYNTHETIC title records.
+// No Firebase, no auth, no sync, no network. Nothing here reimplements the UI
+// or filtering logic; the application's own modules draw every screen.
+const FIXTURE_NODES = [
+  {
+    id: "fixture-movie-1", type: "movie", title: "The Lantern Coast", createdAt: "2026-01-04T10:00:00.000Z", updatedAt: "2026-01-04T10:00:00.000Z",
+    meta: { types: ["Movie"], status: "Done", year: 2023, runTime: "2h 8m", genres: ["Drama", "Mystery"], languages: ["English"], originalLanguage: "English", originalLanguageCode: "en", productionCountries: ["United Kingdom", "Ireland"], industries: ["British cinema", "Hollywood"], region: "Europe", sourceType: "novel", adaptedFrom: "The Lantern Coast (novel)", backdrop: "assets/cinema-v3-2/world-cinema.png", tmdbRating: 7.6, tmdbVoteCount: 1840, directors: ["Mara Ellison"], creators: [], writers: { story: [{ tmdbId: 101, name: "Mara Ellison" }], screenplay: [{ tmdbId: 102, name: "Theo Grant" }], dialogue: [], other: [] }, cast: [{ tmdbId: 201, name: "Iris Vale", character: "Nell" }, { tmdbId: 202, name: "Tomas Reed", character: "Captain Roe" }], actors: ["Iris Vale", "Tomas Reed"], whereToWatch: ["Netflix"], rating: 8.5, ratingLabel: "8.5/10", favorite: true, watchedOn: "2026-01-02", review: "A quiet coastal mystery that pays off its slow first act.", notes: "Rewatch the pier scene for the lantern lighting.", awards: ["Synthetic Film Festival — Best Cinematography"], movieSeries: ["The Coast Trilogy (synthetic)"], producers: [{ name: "Harbour Films (synthetic)" }],
+      viewingHistory: { version: 1, sessions: [
+        { id: "fixture-vh-lc-1", scope: "movie", completed: true, watchedOn: "2026-01-02", durationMinutes: 128, note: "Cinema screening" }
+      ] },
+      cinemaRating: { version: 1, unfinished: null, viewings: [
+        { id: "fixture-rate-lc-1", viewingId: "fixture-vh-lc-1", watchedOn: "2026-01-02", ratedAt: "2026-01-03T09:00:00.000Z",
+          criteria: { story: 9.5, screenplay: 9, direction: 9.5, dialogues: 8.5, acting: 9.5, music: 4.5, cinematography: 5, editing: 4.5, visualWorld: 5, overallExperience: 4.5 } }
+      ], seasons: {}, episodes: [] } }
+  },
+  {
+    id: "fixture-movie-2", type: "movie", title: "Signal Fires", createdAt: "2026-01-08T10:00:00.000Z", updatedAt: "2026-01-08T10:00:00.000Z",
+    meta: { types: ["Movie"], status: "Yet to Watch", year: 2021, runTime: "1h 52m", genres: ["Thriller", "Action"], languages: ["Korean", "English"], originalLanguage: "Korean", originalLanguageCode: "ko", productionCountries: ["South Korea"], industries: ["Korean cinema"], region: "East Asia", directors: ["Jae-won Park"], creators: [], writers: { story: [{ tmdbId: 111, name: "Jae-won Park" }], screenplay: [{ tmdbId: 112, name: "Min Seo" }], dialogue: [], other: [] }, cast: [{ tmdbId: 211, name: "Sora Lim", character: "Ha-eun" }, { tmdbId: 212, name: "Daniel Cho", character: "Min-jun" }], actors: ["Sora Lim", "Daniel Cho"], whereToWatch: ["Prime Video"], ratingLabel: "7/10" }
+  },
+  {
+    id: "fixture-movie-3", type: "movie", title: "Paper Moons Over Kandy", createdAt: "2026-01-11T10:00:00.000Z", updatedAt: "2026-01-11T10:00:00.000Z",
+    meta: { types: ["Movie"], status: "Watching", year: 2019, runTime: "2h 21m", genres: ["Drama", "Romance"], languages: ["Sinhala", "Tamil"], originalLanguage: "Sinhala", originalLanguageCode: "si", productionCountries: ["Sri Lanka"], industries: ["Sri Lankan cinema"], region: "South Asia", directors: ["Nuwan Perera"], actors: ["Anjali Silva", "Kasun Fernando"], whereToWatch: ["YouTube"], rating: 7.8 }
+  },
+  {
+    id: "fixture-movie-4", type: "movie", title: "Static in the Attic", createdAt: "2026-01-15T10:00:00.000Z", updatedAt: "2026-01-15T10:00:00.000Z",
+    meta: { types: ["Movie"], status: "Dropped", year: 2018, runTime: "1h 44m", genres: ["Horror"], languages: ["English"], directors: ["Peter Halo"], actors: ["Lena Moss"], whereToWatch: ["Netflix"], rating: 4.2, favorite: false }
+  },
+  {
+    id: "fixture-movie-5", type: "movie", title: "The Long Commute", createdAt: "2026-01-19T10:00:00.000Z", updatedAt: "2026-01-19T10:00:00.000Z",
+    meta: { types: ["Movie"], status: "Done", year: 2024, runTime: "1h 36m", genres: ["Comedy", "Drama"], languages: ["Hindi", "English"], originalLanguage: "Hindi", originalLanguageCode: "hi", productionCountries: ["India"], industries: ["Bollywood", "Tollywood"], region: "South Asia", sourceType: "true events", adaptedFrom: "1984 harbour strike accounts", directors: ["Rhea Kapadia"], creators: [], writers: { story: [], screenplay: [{ tmdbId: 121, name: "Rhea Kapadia" }], dialogue: [{ tmdbId: 122, name: "Anil Verma" }], other: [] }, cast: [{ tmdbId: 221, name: "Vikram Nayar", character: "Dev" }], actors: ["Vikram Nayar", "Sana Mirza"], whereToWatch: ["JioCinema"], rating: 8.1, favorite: true, watchedOn: "2026-01-18", review: "Warm, funny, and shorter than it feels." }
+  },
+  {
+    id: "fixture-web-1", type: "series", title: "Harbourline", createdAt: "2026-01-05T10:00:00.000Z", updatedAt: "2026-01-05T10:00:00.000Z",
+    meta: { types: ["TV Series"], status: "Watching", year: 2022, runTime: "48m", genres: ["Crime", "Drama"], languages: ["English"], directors: ["Claire Dunn"], actors: ["Owen Marsh", "Priya Shah"], whereToWatch: ["HBO Max"], rating: 9.0, favorite: true,
+      seasons: 2,
+      seasonDetails: [
+        { seasonNumber: 1, name: "Season 1", episodeCount: 3, episodes: [
+          { episodeNumber: 1, name: "Low Tide", runtime: "46m" },
+          { episodeNumber: 2, name: "The Breakwater", runtime: "48m" },
+          { episodeNumber: 3, name: "Night Ferry", runtime: "52m" }
+        ] },
+        { seasonNumber: 2, name: "Season 2", episodeCount: 2, episodes: [
+          { episodeNumber: 1, name: "Salvage", runtime: "49m" },
+          { episodeNumber: 2, name: "Last Light", runtime: "55m" }
+        ] }
+      ],
+      viewingHistory: { version: 1, sessions: [
+        { id: "fixture-vh-hl-1", scope: "episode", completed: true, watchedOn: "2026-01-06", durationMinutes: 46, seasonNumber: 1, episodeNumber: 1, note: "Pilot rewatch" },
+        { id: "fixture-vh-hl-2", scope: "episode", completed: true, watchedOn: "2026-01-08", durationMinutes: 48, seasonNumber: 1, episodeNumber: 2 },
+        { id: "fixture-vh-hl-3", scope: "season", completed: true, watchedOn: "2026-01-12", durationMinutes: 146, seasonNumber: 1, episodeNumbers: [1, 2, 3] }
+      ] },
+      cinemaRating: { version: 1, unfinished: null, viewings: [], seasons: {
+        "1": { seasonNumber: 1, name: "Season 1", viewings: [{ id: "fixture-rate-hl-s1", seasonNumber: 1, ratedAt: "2026-01-12T10:00:00.000Z", criteria: { story: 8.5, screenplay: 8.5, direction: 8, dialogues: 8, acting: 9, music: 4, cinematography: 4.5, editing: 4, visualWorld: 4.5, overallExperience: 4.5 } }] }
+      }, episodes: [] } }
+  },
+  {
+    id: "fixture-web-2", type: "series", title: "Northbound", createdAt: "2026-01-09T10:00:00.000Z", updatedAt: "2026-01-09T10:00:00.000Z",
+    meta: { types: ["TV Series"], status: "Done", year: 2020, runTime: "55m", genres: ["Sci-Fi", "Thriller"], languages: ["Japanese"], originalLanguage: "Japanese", originalLanguageCode: "ja", productionCountries: ["Japan"], industries: ["Japanese cinema"], region: "East Asia", directors: [], creators: ["Ren Takahashi"], seasons: 2, seasonDetails: [{ seasonNumber: 1, name: "Season 1", episodeCount: 10, airDate: "2020-04-03", poster: "", overview: "" }], actors: ["Aoi Mori", "Ken Sato"], whereToWatch: ["Netflix"], rating: 8.7, watchedOn: "2026-01-07" }
+  },
+  {
+    id: "fixture-web-3", type: "series", title: "Second Draft", createdAt: "2026-01-13T10:00:00.000Z", updatedAt: "2026-01-13T10:00:00.000Z",
+    meta: { types: ["TV Series"], status: "Yet to Watch", year: 2025, runTime: "42m", genres: ["Drama"], languages: ["English"], directors: ["Nora Fields"], actors: ["Eli Hart"], whereToWatch: ["Apple TV+"] }
+  },
+  {
+    id: "fixture-sitcom-1", type: "series", title: "Three Floors Up", createdAt: "2026-01-06T10:00:00.000Z", updatedAt: "2026-01-06T10:00:00.000Z",
+    meta: { types: ["Sitcom"], status: "Rewatch", year: 2017, runTime: "24m", genres: ["Comedy"], languages: ["English"], directors: ["Sam Okafor"], actors: ["Mia Grant", "Leo Park"], whereToWatch: ["Netflix"], rating: 8.9, favorite: true }
+  },
+  {
+    id: "fixture-sitcom-2", type: "series", title: "Chai & Chaos", createdAt: "2026-01-12T10:00:00.000Z", updatedAt: "2026-01-12T10:00:00.000Z",
+    meta: { types: ["Sitcom"], status: "On Hold", year: 2021, runTime: "22m", genres: ["Comedy", "Family"], languages: ["Hindi"], directors: ["Meera Joshi"], actors: ["Arjun Bhatt", "Neha Rao"], whereToWatch: ["Amazon MX Player"] }
+  },
+  {
+    id: "fixture-mini-1", type: "series", title: "The Salt Road", createdAt: "2026-01-07T10:00:00.000Z", updatedAt: "2026-01-07T10:00:00.000Z",
+    meta: { types: ["Miniseries"], status: "Done", year: 2022, runTime: "60m", genres: ["Historical", "Drama"], languages: ["Italian"], directors: ["Lucia Romano"], actors: ["Marco Bellini"], whereToWatch: ["Prime Video"], rating: 8.4, watchedOn: "2026-01-06", review: "Tight across all six episodes." }
+  },
+  {
+    id: "fixture-mini-2", type: "series", title: "Verdict at Dawn", createdAt: "2026-01-16T10:00:00.000Z", updatedAt: "2026-01-16T10:00:00.000Z",
+    meta: { types: ["Miniseries"], status: "Not Gonna Watch It Anymore", year: 2023, runTime: "52m", genres: ["Crime"], languages: ["English"], directors: ["Hannah Cole"], actors: ["Ruth Adler"], whereToWatch: ["Hulu"] }
+  },
+  {
+    id: "fixture-doc-1", type: "movie", title: "Deep Field", createdAt: "2026-01-10T10:00:00.000Z", updatedAt: "2026-01-10T10:00:00.000Z",
+    meta: { types: ["Documentary"], status: "Done", year: 2023, runTime: "1h 28m", genres: ["Documentary", "Science"], languages: ["English"], directors: ["Tessa Morgan"], whereToWatch: ["Netflix"], rating: 8.3, favorite: true, watchedOn: "2026-01-09" }
+  },
+  {
+    id: "fixture-doc-2", type: "movie", title: "The Last Lighthouse Keeper", createdAt: "2026-01-17T10:00:00.000Z", updatedAt: "2026-01-17T10:00:00.000Z",
+    meta: { types: ["Documentary"], status: "Yet to Watch", year: 2020, runTime: "1h 14m", genres: ["Documentary", "Biography"], languages: ["French"], directors: ["Amelie Roux"], whereToWatch: ["Curiosity Stream"] }
+  },
+  {
+    id: "fixture-docseries-1", type: "series", title: "Cities Under Ice", createdAt: "2026-01-14T10:00:00.000Z", updatedAt: "2026-01-14T10:00:00.000Z",
+    meta: { types: ["Docuseries"], status: "Watching", year: 2024, runTime: "44m", genres: ["Documentary", "History"], languages: ["English"], directors: ["Martin Voss"], whereToWatch: ["Disney+"], rating: 8.0 }
+  },
+  {
+    id: "fixture-book-1", type: "book", title: "The Lantern Coast (novel)",
+    content: "Source novel for [[The Lantern Coast]]. A lighthouse keeper\u2019s daughter keeps the light burning through one long winter.",
+    tags: ["fixture", "literature"], createdAt: "2026-01-03T10:00:00.000Z", updatedAt: "2026-01-03T10:00:00.000Z",
+    meta: { author: "Mira Solano", status: "Read" }
+  },
+  {
+    id: "fixture-music-1", type: "playlist", title: "Lantern Coast \u2014 Original Soundtrack",
+    content: "Score cues and needle drops for the film.",
+    tags: ["fixture", "music"], createdAt: "2026-01-04T10:00:00.000Z", updatedAt: "2026-01-04T10:00:00.000Z",
+    meta: { composer: "Elias Vane" }
+  },
+  {
+    id: "fixture-note-1", type: "note", title: "Composer interview notes",
+    content: "Elias Vane on writing the main theme before shooting began; linked to [[The Lantern Coast]].",
+    tags: ["fixture", "notes"], createdAt: "2026-01-05T10:00:00.000Z", updatedAt: "2026-01-05T10:00:00.000Z"
+  },
+  {
+    id: "fixture-project-1", type: "project", title: "Coastal short film",
+    content: "Personal short film inspired by the imagery of The Lantern Coast.",
+    tags: ["fixture", "projects"], createdAt: "2026-01-06T10:00:00.000Z", updatedAt: "2026-01-06T10:00:00.000Z"
+  }
+];
+
+// Fixture storage namespace. The preview shares an origin with the real app,
+// so every store key is redirected into a preview-only prefix. The real app's
+// cached records and settings are never read or changed, while formats,
+// preferences and saved filters persist across fixture reloads.
+const PREVIEW_PREFIX = "sb-preview:";
+const backing = window.localStorage;
+const previewStorage = {
+  get length() {
+    return backing.length;
+  },
+  key: (index) => backing.key(index),
+  getItem: (key) => backing.getItem(PREVIEW_PREFIX + key),
+  setItem: (key, value) => backing.setItem(PREVIEW_PREFIX + key, String(value)),
+  removeItem: (key) => backing.removeItem(PREVIEW_PREFIX + key),
+  clear: () => {
+    for (let i = backing.length - 1; i >= 0; i -= 1) {
+      const key = backing.key(i);
+      if (key && key.startsWith(PREVIEW_PREFIX)) backing.removeItem(key);
+    }
+  },
+};
+let isolated = false;
+try {
+  Object.defineProperty(window, "localStorage", { configurable: true, value: previewStorage });
+  isolated = window.localStorage === previewStorage;
+} catch {}
+
+const { boot } = await import("./js/store.js");
+if (isolated) {
+  const FIXTURE_VERSION = "stage6-v1";
+  if (!localStorage.getItem("sb:v1:nodes") || localStorage.getItem("sb:v1:fixtureVersion") !== FIXTURE_VERSION) {
+    localStorage.setItem("sb:v1:nodes", JSON.stringify(FIXTURE_NODES));
+    localStorage.setItem("sb:v1:seeded", "1");
+    localStorage.setItem("sb:v1:fixtureVersion", FIXTURE_VERSION);
+  }
+  boot();
+} else {
+  const STORE_KEYS = ["sb:v1:nodes", "sb:v1:settings", "sb:v1:seeded", "sb:v1:deleted"];
+  const snapshot = new Map(STORE_KEYS.map((key) => [key, localStorage.getItem(key)]));
+  try {
+    for (const key of STORE_KEYS) localStorage.removeItem(key);
+    localStorage.setItem("sb:v1:nodes", JSON.stringify(FIXTURE_NODES));
+    localStorage.setItem("sb:v1:seeded", "1");
+    boot();
+  } finally {
+    for (const [key, value] of snapshot) {
+      try {
+        if (value === null) localStorage.removeItem(key);
+        else localStorage.setItem(key, value);
+      } catch {}
+    }
+  }
+}
+
+const { parseRoute } = await import("./js/router.js");
+const { cinemaIsLive, leaveCinema, renderCinema, resetCinemaEntrance } = await import("./js/views/cinema.js");
+
+const view = document.getElementById("view");
+
+// Stage 2 tour: one-click deep links into the synthetic rating/viewing flow.
+const stage2Tour = document.createElement("nav");
+stage2Tour.className = "cinema-readonly stage2-tour";
+stage2Tour.setAttribute("aria-label", "Stage 2 preview routes");
+stage2Tour.innerHTML =
+  "<span>Preview routes:</span> " +
+  '<a href="#/cinema">Entrance</a> · ' +
+  '<a href="#/cinema/best-of-cinema">Best of Cinema</a> · ' +
+  '<a href="#/cinema/title/fixture-movie-1">Rated movie</a> · ' +
+  '<a href="#/cinema/title/fixture-movie-1/rate">Rating editor</a> · ' +
+  '<a href="#/cinema/title/fixture-web-1">Series + viewing history</a> · ' +
+  '<a href="#/cinema/title/fixture-web-1/rate/season/1">Season editor</a> · ' +
+  '<a href="#/cinema/title/fixture-web-1/rate/episode/1/2">Episode editor</a> · ' +
+  '<a href="#/cinema/art">The Art of Cinema</a> · ' +
+  '<a href="#/cinema/art?title=fixture-movie-1&add=1">Add scene for movie</a> · ' +
+  '<a href="#/cinema/analytics">Cinema Analytics</a> · ' +
+  '<a href="#/cinema/journal">Personal Journal</a> · ' +
+  '<a href="#/cinema/journal?title=fixture-movie-1&add=1">Add journal entry for movie</a> · ' +
+  '<a href="#/cinema/upcoming">Upcoming Releases</a> · ' +
+  '<a href="#/cinema/characters-world">Characters\' World</a> · ' +
+  '<a href="#/cinema/characters-world?profile=fixture-character-1">Character profile</a> · ' +
+  '<a href="#/cinema/achievements">Artist achievements</a> · ' +
+  '<a href="#/cinema/achievements?person=tmdb%3A201">Iris Vale contributions</a> · ' +
+  '<a href="#/cinema/people">People worlds</a> · ' +
+  '<a href="#/cinema/title/fixture-movie-1">Title relationships</a> · ' +
+  '<a href="#/cinema/record/fixture-book-1">Literature record</a> · ' +
+  '<a href="#/cinema/record/fixture-music-1">Music record</a>';
+view.parentNode.insertBefore(stage2Tour, view);
+
+const { getPreviewArtState, setPreviewArtState } = await import("./js/cinema/ratings/preview-store.js");
+const { DEFAULT_TECHNIQUES } = await import("./js/cinema/art/model.js");
+getPreviewArtState();
+setPreviewArtState({
+  techniques: DEFAULT_TECHNIQUES,
+  references: [
+    {
+      id: "fixture-art-1", title: "Lantern on the pier", titleId: "fixture-movie-1",
+      techniqueIds: ["tech-4", "tech-1"], timestamp: "00:42:10", timestampSeconds: 2530,
+      screenshots: [], notes: "", observations: "Practical lantern light against cold dusk; holds the frame for the whole monologue.",
+      createdAt: "2026-01-05T10:00:00.000Z", updatedAt: "2026-01-05T10:00:00.000Z",
+    },
+  ],
+});
+
+const { all } = await import("./js/store.js");
+const { getPreviewJournalEntries, setPreviewJournalEntries, withPreviewOverlay } = await import("./js/cinema/ratings/preview-store.js");
+const { summarizeViewingHistory } = await import("./js/cinema/ratings/viewing-engine.js");
+const fixtureNodes = all().filter((n) => n.type === "movie" || n.type === "series");
+const movieNode = fixtureNodes.find((n) => n.id === "fixture-movie-1");
+let movieSession = null;
+try {
+  movieSession = summarizeViewingHistory(withPreviewOverlay(movieNode))?.sessions?.[0] || null;
+} catch {
+  movieSession = null;
+}
+getPreviewJournalEntries();
+setPreviewJournalEntries([
+  {
+    id: "fixture-journal-1", titleId: "fixture-movie-1", kind: "review",
+    sessionId: movieSession ? movieSession.id : null, referenceId: "fixture-art-1",
+    favorite: true, writtenOn: "2026-01-06",
+    quote: "The lantern goes out and the pier keeps its shape in the fog.",
+    text: "A synthetic structured review: quiet blocking, one long take, a score that stays out of the way until the last reel.",
+    timestamp: "00:42:10", emotion: "Held breath, then relief", context: "Alone, late showing, 35mm print",
+    prompts: {
+      story: "Grief handled without speeches.",
+      cinematography: "Lantern light against cold dusk.",
+      editing: "The long take is never cut for comfort.",
+      sound: "Sea noise drops out under the final monologue.",
+    },
+    createdAt: "2026-01-06T21:30:00.000Z", updatedAt: "2026-01-06T21:30:00.000Z",
+  },
+  {
+    id: "fixture-journal-2", titleId: "fixture-web-1", kind: "pre-watch",
+    sessionId: null, referenceId: null, favorite: false, writtenOn: "2026-01-04",
+    quote: "", text: "Before starting season two: track how often the harbour appears without dialogue.",
+    timestamp: "", emotion: "Curious", context: "Planning note", prompts: {},
+    createdAt: "2026-01-04T18:00:00.000Z", updatedAt: "2026-01-04T18:00:00.000Z",
+  },
+]);
+
+// Stage 5 seeds: volatile preview state for Upcoming Releases and Personal
+// Characters (session-only; nothing is persisted or delivered).
+const localDay = (offset) => {
+  const d = new Date();
+  d.setDate(d.getDate() + offset);
+  return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0")].join("-");
+};
+const {
+  setPreviewUpcomingState,
+  setPreviewCharacterProfiles,
+  setPreviewRelationships,
+  setPreviewArtistInfo,
+  setPreviewArtistAssessments,
+} = await import("./js/cinema/ratings/preview-store.js");
+setPreviewUpcomingState({
+  followedSeriesIds: ["fixture-web-1"],
+  releaseDatesByTitle: {
+    "fixture-movie-2": localDay(9),
+    "fixture-web-3": localDay(21),
+    "fixture-doc-2": localDay(35),
+  },
+  seasonDetailsByTitle: {
+    "fixture-web-1": [
+      {
+        seasonNumber: 2, name: "Season 2", airDate: localDay(14),
+        episodes: [
+          { episodeNumber: 1, name: "Salvage", airDate: localDay(14) },
+          { episodeNumber: 2, name: "Last Light", airDate: localDay(21) },
+        ],
+      },
+      { seasonNumber: 3, name: "Season 3", airDate: localDay(75), episodes: [] },
+    ],
+  },
+  snapshots: [
+    { id: "fixture-snap-1", titleId: "fixture-movie-2", region: "IN", observedAt: localDay(-12) + "T10:00:00.000Z", watchProviders: { region: "IN", listed: true, flatrate: [], rent: [], buy: [] } },
+    { id: "fixture-snap-2", titleId: "fixture-movie-2", region: "IN", observedAt: localDay(-1) + "T10:00:00.000Z", watchProviders: { region: "IN", listed: true, flatrate: [{ providerId: 8, name: "JioCinema" }], rent: [], buy: [] } },
+    { id: "fixture-snap-3", titleId: "fixture-web-3", region: "US", observedAt: localDay(-2) + "T10:00:00.000Z", watchProviders: { region: "US", listed: true, flatrate: [{ providerId: 1899, name: "Max" }], rent: [], buy: [] } },
+  ],
+  deliveredKeys: [],
+});
+const { prepareProfile } = await import("./js/cinema/characters/model.js");
+const profileDeps = {
+  titles: fixtureNodes,
+  journals: [{ id: "fixture-journal-1", titleId: "fixture-movie-1", title: "Synthetic structured review" }],
+  references: [{ id: "fixture-art-1", titleId: "fixture-movie-1", title: "Lantern on the pier" }],
+};
+setPreviewCharacterProfiles([
+  prepareProfile(
+    {
+      id: "fixture-character-1", name: "Nell", favorite: true,
+      portrayalKeys: [JSON.stringify(["fixture-movie-1", 201, "Nell", 0])],
+      notes: "Synthetic note: keeps the lighthouse key on a string around her neck.",
+      personality: "Watchful, dry-humoured, slow to trust.",
+      arc: "From guarding the pier's secret to giving the lantern away.",
+      quotes: ["The lantern goes out and the pier keeps its shape in the fog."],
+      scenes: ["00:42:10 · Lantern on the pier — practical lantern light against cold dusk."],
+      journalIds: ["fixture-journal-1"], referenceIds: ["fixture-art-1"],
+    },
+    profileDeps,
+  ),
+  prepareProfile(
+    {
+      id: "fixture-character-2", name: "Captain Roe", favorite: false,
+      portrayalKeys: [JSON.stringify(["fixture-movie-1", 202, "Captain Roe", 1])],
+      notes: "", personality: "", arc: "", quotes: [], scenes: [], journalIds: [], referenceIds: [],
+    },
+    profileDeps,
+  ),
+]);
+
+// Stage 6: volatile typed relationships over synthetic records. Node links
+// (record content with [[Title]]) are read from the store; these typed edges
+// live only in memory for this preview session.
+setPreviewRelationships([
+  { id: "fixture-rel-1", sourceId: "fixture-movie-1", targetId: "fixture-book-1", type: "adapted-from", targetLabel: "The Lantern Coast (novel)" },
+  { id: "fixture-rel-2", sourceId: "fixture-music-1", targetId: "fixture-movie-1", type: "soundtrack-for", targetLabel: "The Lantern Coast" },
+  { id: "fixture-rel-3", sourceId: "fixture-movie-1", targetId: "fixture-project-1", type: "project", targetLabel: "Coastal short film" },
+]);
+
+// Stage 7: volatile artist info and one contribution assessment over synthetic
+// credits. The rating engine reads ratings through the preview overlay; no
+// achievement score, bonus weight or tier is computed yet (Q60 pending).
+setPreviewArtistInfo({
+  "tmdb:201": { favorite: true, notes: "Iris Vale is the reason I rewatch this every winter." },
+  "tmdb:202": { favorite: false, notes: "" },
+});
+setPreviewArtistAssessments([
+  { key: '["tmdb:201","fixture-movie-1",null,"actor",""]', personKey: "tmdb:201", titleId: "fixture-movie-1", seasonNumber: null, role: "actor", contribution: "", value: "Standout", note: "Carries the final act" },
+]);
+
+function drawFixtureNotice(message) {
+  view.innerHTML =
+    '<div class="error-banner" role="status"><span aria-hidden="true">i</span><span>' +
+    message +
+    ' <a href="#/cinema/formats">Back to Formats</a></span></div>';
+}
+
+function draw() {
+  const route = parseRoute();
+  const onCinema = route.name === "cinema";
+  document.body.classList.toggle("on-cinema", onCinema);
+  view.classList.toggle("view-wide", onCinema);
+  if (!onCinema) {
+    if (cinemaIsLive()) leaveCinema();
+    resetCinemaEntrance();
+    view.classList.remove("cinema-entrance");
+    drawFixtureNotice("This preview fixture covers Cinema only; this route needs the full app.");
+    return;
+  }
+  try {
+    renderCinema(view, route);
+  } catch (error) {
+    console.error(error);
+    view.innerHTML =
+      '<div class="error-banner" role="alert"><span aria-hidden="true">!</span><span>This view could not be drawn in the fixture. <a href="#/cinema/formats">Back to Formats</a></span></div>';
+  }
+}
+if (!location.hash || parseRoute().name !== "cinema") {
+  history.replaceState(null, "", "#/cinema");
+}
+window.addEventListener("hashchange", draw);
+draw();
+</script>
+</body></html>

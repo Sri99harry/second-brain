@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Title Library · Absolute Cinema</title>
+<link rel="stylesheet" href="library.css">
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark}
+body{margin:0;background:#0a0f16;color:#edf3fb;font:15px/1.5 system-ui,sans-serif}
+main{max-width:1520px;margin:0 auto;padding:20px clamp(14px,3vw,36px) 48px}
+.crumbs{display:flex;flex-wrap:wrap;gap:8px;align-items:center;color:#a1b0c2;font-size:14px;margin:0 0 10px}
+.crumbs a{color:#a1b0c2;text-decoration:none;border-bottom:1px solid #3b4d61;padding:2px 0}
+.crumbs a:hover{color:#edf3fb;border-bottom-color:#edf3fb}
+.crumbs a:focus-visible{outline:2px solid #7fb0e6;outline-offset:2px;border-radius:2px}
+.crumbs .sep{color:#5f7086}
+.crumbs [aria-current]{color:#edf3fb}
+h1{font-size:clamp(26px,3.5vw,40px);line-height:1.15;letter-spacing:-.02em;margin:0 0 4px}
+h1:focus{outline:none}
+.sub{color:#a1b0c2;margin:0 0 18px;font-size:14px}
+.format-cards{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px}
+.format-cards a{display:flex;flex-direction:column;gap:4px;padding:16px;background:#0f1721;border:1px solid #283341;border-radius:10px;color:#edf3fb;text-decoration:none}
+.format-cards a:hover{border-color:#3b4d61;background:#111a24}
+.format-cards a:focus-visible{outline:2px solid #7fb0e6;outline-offset:2px}
+.format-cards strong{font-size:16px}
+.format-cards span{color:#a1b0c2;font-size:13px;font-variant-numeric:tabular-nums}
+.note{color:#5f7086;font-size:13px;margin-top:22px}
+@media (max-width:640px){main{padding:16px 14px 40px}}
+</style>
+</head>
+<body>
+<main>
+ <nav class="crumbs" aria-label="Breadcrumb">
+  <a href="../cinema-formats-prototype.html#category/formats">Formats</a>
+  <span class="sep" aria-hidden="true">/</span>
+  <span id="crumbCurrent" aria-current="page">Title Library</span>
+ </nav>
+ <h1 id="pageTitle" tabindex="-1">Title Library</h1>
+ <p class="sub" id="pageSub">Choose a format to open its library.</p>
+ <div id="libraryHost"></div>
+ <p class="note">Prototype · Sample titles · Changes saved in this browser. Reuses cinema-formats-demo/catalog.js for formats and central title records; detail pages, Add Title lookup and rating calculations are later stages.</p>
+</main>
+<script src="../cinema-formats-demo/catalog.js"></script>
+<script src="library-lib.js"></script>
+<script src="library.js"></script>
+<script>
+'use strict';
+(function () {
+  const L = globalThis.CinemaLibrary
+  const KEY = 'absolute-cinema.formats-demo.v1'
+  const host = document.querySelector('#libraryHost')
+  const escape = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
+  let catalog
+  try {
+    const raw = localStorage.getItem(KEY)
+    catalog = new FormatCatalog(raw ? JSON.parse(raw) : L.sampleData())
+  } catch { catalog = new FormatCatalog(L.sampleData()) }
+  catalog.data = L.normalizeData(catalog.data)
+
+  let currentId = null
+  const library = createTitleLibrary({
+    catalog, escape,
+    repaint: () => {
+      const y = window.scrollY
+      render()
+      window.scrollTo(0, y)
+      library.afterRender(host)
+    }
+  })
+
+  function render() {
+    const f = catalog.find(currentId)
+    const title = document.querySelector('#pageTitle')
+    const crumb = document.querySelector('#crumbCurrent')
+    const sub = document.querySelector('#pageSub')
+    if (!f) {
+      document.title = 'Title Library · Absolute Cinema'
+      title.textContent = 'Title Library'
+      crumb.textContent = 'Title Library'
+      sub.textContent = 'Choose a format to open its library. Format management lives on the Formats page.'
+      host.innerHTML = `<ul class="format-cards">${catalog.data.formats.map(x => {
+        const n = catalog.library(x.id).length
+        return `<li><a href="#format/${escape(x.id)}"><strong>${escape(x.name)}</strong><span>${n} ${n === 1 ? 'title' : 'titles'}</span></a></li>`
+      }).join('')}</ul>`
+      return
+    }
+    const count = catalog.library(f.id).length
+    document.title = f.name + ' · Absolute Cinema'
+    title.textContent = f.name
+    crumb.textContent = f.name
+    sub.textContent = `${count} ${count === 1 ? 'title' : 'titles'} · ${f.episodic ? 'Episodic format' : 'Standalone format'} · prototype data`
+    host.innerHTML = library.html(f)
+    library.bind(host)
+    library.afterRender(host)
+  }
+
+  function show(id) {
+    currentId = id && catalog.find(id) ? id : null
+    if (currentId) library.openFormat(catalog.find(currentId))
+    render()
+    document.querySelector('#pageTitle').focus({ preventScroll: true })
+  }
+
+  window.addEventListener('hashchange', () => show((location.hash.match(/^#format\/(.+)$/) || [])[1]))
+  show((location.hash.match(/^#format\/(.+)$/) || [])[1])
+})()
+</script>
+</body>
+</html>
