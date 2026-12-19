@@ -419,6 +419,10 @@ export function editorCinemaSection(node) {
           <input class="input" id="ed-c-series" type="text" value="${esc(meta.movieSeries ?? "")}" />
         </div>
         <div class="field">
+          <label class="label" for="ed-c-collections">Personal collections</label>
+          <input class="input" id="ed-c-collections" type="text" value="${esc(listValue("collections"))}" placeholder="Comma-separated collection names" />
+        </div>
+        <div class="field">
           <label class="label" for="ed-c-seasons">Seasons</label>
           <input class="input" id="ed-c-seasons" type="text" maxlength="20" inputmode="numeric" value="${esc(
             meta.seasons ?? "",
@@ -475,6 +479,7 @@ export function readCinemaMeta(view, node = null) {
     languages: splitList(value("ed-c-lang")),
     whereToWatch: splitList(value("ed-c-where")),
     movieSeries: value("ed-c-series"),
+    collections: splitList(value("ed-c-collections")),
     seasons: value("ed-c-seasons"),
     runTime: value("ed-c-runtime"),
     rewatch: value("ed-c-rewatch"),
@@ -484,7 +489,8 @@ export function readCinemaMeta(view, node = null) {
     adaptedFrom: value("ed-c-adapted").replace(/^\[\[|\]\]$/g, "").trim(),
     link: value("ed-c-link"),
   };
-  return Object.fromEntries(Object.entries(fields).filter(([, item]) => item !== "" && item.length !== 0));
+  // An empty collection list is an explicit removal in the existing node editor.
+  return Object.fromEntries(Object.entries(fields).filter(([key, item]) => key === "collections" || (item !== "" && item.length !== 0)));
 }
 
 // The editor renders the section only for films and series; switching the type

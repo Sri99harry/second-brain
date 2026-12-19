@@ -276,11 +276,6 @@ function markStage2(view, host) {
   banner.textContent =
     "Ratings, viewing history, journal entries and art references save on this device for this account.";
   view.prepend(banner);
-  host.querySelectorAll('[data-action="edit"]').forEach((button) => {
-    button.disabled = true;
-    button.setAttribute("aria-disabled", "true");
-    button.title = "Available in a later integration stage";
-  });
 }
 
 export function renderCinemaTitlePage(view, titleId) {
@@ -332,6 +327,7 @@ export function renderCinemaTitlePage(view, titleId) {
     node,
     onRateTitle: ({ titleId: id, seasonId, episodeId } = {}) => go(rateHref(id || node.id, { seasonId, episodeId })),
     onAction: ({ action, kind, value, titleId: id, item }) => {
+      if (action === "edit") return void go(`/node/${encodeURIComponent(node.id)}?edit=1`);
       if (action === "rewatch-intent") {
         openCinemaDetails(node.id).save({wantToRewatch: value === "true"});
         return refreshDetail();

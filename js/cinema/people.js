@@ -27,6 +27,9 @@ export function buildPeople(titles, { getViewing = defaultViewing, getRating = (
     add(m.cast?.length ? m.cast : m.actors, "actor");
     add(m.crew?.directors?.length ? m.crew.directors : m.directors, "director");
     add(m.crew?.creators?.length ? m.crew.creators : m.creators, "creator");
+    for (const [role, field] of [["editor","editors"],["cinematographer","cinematographers"],["composer","composers"],["producer","producers"]]) {
+      add(m.crew?.[field]?.length ? m.crew[field] : m[field], role);
+    }
     if (m.writers && !Array.isArray(m.writers) && typeof m.writers === "object" && !m.writers.name) {
       for (const group of ["story","screenplay","dialogue","other"]) add(m.writers[group], "writer", group);
     } else add(m.writers, "writer", "other");
@@ -44,7 +47,7 @@ function defaultViewing(title) {
 
 export function mountPeopleWorld(container, {titles = [], options = {}, initialWorld, onOpenPerson, onOpenTitle, onNote, onFavorite, getPersonInfo = () => ({}), onAchievements} = {}) {
   const people = buildPeople(titles, options);
-  const labels = {actor:"Actors’ World",director:"Directors’ World",writer:"Writers’ World",creator:"TV creators"};
+  const labels = {actor:"Actors’ World",director:"Directors’ World",writer:"Writers’ World",creator:"TV creators",editor:"Editors",cinematographer:"Cinematographers",composer:"Composers",producer:"Producers"};
   // Integration hook: an entry card (Actors'/Directors'/Writers' World) can land
   // the world directly on its own index; the default stays the actors world.
   let world = labels[initialWorld] ? initialWorld : "actor", query = "", current = null;

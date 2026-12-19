@@ -312,6 +312,7 @@ const CREW_ROLE_JOBS = {
   cinematographers: new Set(["Director of Photography", "Cinematography"]),
   editors: new Set(["Editor"]),
   composers: new Set(["Original Music Composer", "Composer"]),
+  producers: new Set(["Producer", "Executive Producer", "Co-Producer"]),
 };
 
 function personEntry(person) {
@@ -367,7 +368,7 @@ function writersFromTmdb(crew) {
 // Creators come only from `created_by` (TV). Directors come only from the
 // Director crew job, so a TV creator is never stored as a director.
 function crewFromTmdb(crew, createdBy, kind) {
-  const groups = { directors: [], creators: [], cinematographers: [], editors: [], composers: [] };
+  const groups = { directors: [], creators: [], cinematographers: [], editors: [], composers: [], producers: [] };
   if (kind === "tv") groups.creators = uniquePeople((createdBy ?? []).map(personEntry));
   for (const person of crew ?? []) {
     for (const [key, jobs] of Object.entries(CREW_ROLE_JOBS)) {
@@ -504,7 +505,19 @@ export async function tmdbDetail(pick, signal, { region = DEFAULT_WATCH_REGION }
 export async function tmdbDetailFull(pick, signal, { region = DEFAULT_WATCH_REGION } = {}) {
   const kind = pick.mediaType === "tv" ? "tv" : "movie";
   const data = await tmdbGet(`/${kind}/${pick.tmdbId}`, { append_to_response: TMDB_FULL_APPEND }, signal);
-  return detailFromTmdb(data, { ...pick, mediaType: kind }, { region });
+  const details = detailFromTmdb(data, { ...pick, mediaType: kind }, { region });
+  if (kind !== "tv" || !details.seasonDetails.length) return details;
+  const seasonDetails = [];
+  for (const summary of details.seasonDetails) {
+    try {
+      const season = await tmdbSeasonDetail(pick.tmdbId, summary.seasonNumber, signal);
+      seasonDetails.push({ ...summary, ...season, episodeCount: summary.episodeCount ?? season.episodes.length });
+    } catch (error) {
+      if (error?.name === "AbortError") throw error;
+      seasonDetails.push(summary);
+    }
+  }
+  return { ...details, seasonDetails };
 }
 
 // The same mapping without the request, so the harness can feed it a payload.
@@ -545,6 +558,7 @@ export function detailFromTmdb(data, pick = {}, { region = DEFAULT_WATCH_REGION 
     cinematographers: crewRoles.cinematographers.map((person) => person.name),
     editors: crewRoles.editors.map((person) => person.name),
     composers: crewRoles.composers.map((person) => person.name),
+    producers: crewRoles.producers.map((person) => person.name),
     writers,
     cast,
     crew: crewRoles,
@@ -590,6 +604,7 @@ export function movieMeta(pick, rating = null, notes = "") {
     "cinematographers",
     "editors",
     "composers",
+    "producers",
     "actors",
     "languages",
     "runTime",

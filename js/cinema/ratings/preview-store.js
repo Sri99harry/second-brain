@@ -3,8 +3,8 @@ import {DEFAULT_TECHNIQUES} from "../art/model.js";
 import {openCinemaDetails, openCinemaNotebook} from "../../store.js";
 
 export function previewOverlay(titleId) {
-  const {ratingData, viewingData, wantToRewatch} = openCinemaDetails(titleId);
-  return {ratingData, viewingData, wantToRewatch};
+  const {ratingData, viewingData, wantToRewatch, relationships} = openCinemaDetails(titleId);
+  return {ratingData, viewingData, wantToRewatch, relationships};
 }
 
 export function withPreviewOverlay(node) {
@@ -114,4 +114,11 @@ export function getPreviewArtistAssessments() {
 export function setPreviewArtistAssessments(next) {
   artistAssessments = Array.isArray(next) ? next : getPreviewArtistAssessments();
   return artistAssessments;
+}
+
+export function getLocalTitleRelationships(titleId) {
+  return openCinemaDetails(titleId).relationships;
+}
+export function saveLocalTitleRelationships(titleId, relationships) {
+  openCinemaDetails(titleId).save({ relationships });
 }

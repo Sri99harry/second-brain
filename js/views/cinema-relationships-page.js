@@ -1,13 +1,13 @@
 // Host glue for Luna's cross-module relationships component
 // (js/cinema/relationships/view.js). Existing node links are projected read-only
 // through relationshipsFromLinks; note bodies and node.links are never
-// rewritten. New typed relationships live in the volatile preview overlay
-// (preview-store.js) until a persistence architecture is approved.
+// rewritten. Typed Cinema edges live in account-scoped device storage through
+// openCinemaDetails; cross-module target records remain references by node id.
 import { all } from "../store.js";
 import { esc, go } from "../util.js";
 import { mountRelationships } from "../cinema/relationships/view.js";
 import { DEFAULT_TYPES, prepareRelationship, relationKey, relationshipsFromLinks } from "../cinema/relationships/model.js";
-import { getPreviewRelationships, setPreviewRelationships } from "../cinema/ratings/preview-store.js";
+import { getLocalTitleRelationships, saveLocalTitleRelationships } from "../cinema/ratings/preview-store.js";
 
 const CINEMA_TYPES = new Set(["movie", "series"]);
 export const RECORD_TYPE_LABELS = { book: "Literature", playlist: "Music", note: "Notes", thought: "Notes", research: "Notes", project: "Projects" };
@@ -34,18 +34,16 @@ export function mergedRelationships(nodes = relationshipNodes()) {
     seen.add(key);
     out.push(r);
   }
-  for (const r of getPreviewRelationships()) {
-    const key = relationKey(r, DEFAULT_TYPES);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const copy = { ...r };
-    const hasId = (id) => id != null && nodes.some((n) => String(n.id) === String(id));
-    if (!hasId(copy.targetId)) {
-      copy.targetLabel = copy.targetLabel || copy.sourceLabel || `Deleted record (${copy.targetId ?? "unknown"})`;
-    } else if (!hasId(copy.sourceId)) {
-      copy.targetLabel = copy.sourceLabel || copy.targetLabel || `Deleted record (${copy.sourceId})`;
+  for (const owner of nodes.filter((node) => CINEMA_TYPES.has(node.type))) {
+    for (const r of getLocalTitleRelationships(owner.id)) {
+      const key = relationKey(r, DEFAULT_TYPES);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const copy = { ...r };
+      const hasId = (id) => id != null && nodes.some((n) => String(n.id) === String(id));
+      if (!hasId(copy.targetId)) copy.targetLabel = copy.targetLabel || `Missing record (${copy.targetId})`;
+      out.push(copy);
     }
-    out.push(copy);
   }
   return out;
 }
@@ -68,17 +66,21 @@ export function savePreviewRelationship(descriptor, nodes = relationshipNodes())
     sourceLabel: prepared.sourceLabel || source?.title || "",
     targetLabel: target?.title || prepared.targetLabel || "",
   };
-  const list = getPreviewRelationships();
-  const index = list.findIndex((r) => String(r.id) === String(prepared.id));
-  if (index >= 0) list[index] = stored;
-  else list.push(stored);
-  setPreviewRelationships(list);
+  const local = getLocalTitleRelationships(source.id);
+  const index = local.findIndex((edge) => String(edge.id) === String(stored.id));
+  if (index >= 0) local[index] = stored;
+  else local.push(stored);
+  saveLocalTitleRelationships(source.id, local);
   return stored;
 }
 
 export function removePreviewRelationship(descriptor) {
   if (isNodeLink(descriptor?.id)) throw new Error(LINK_READONLY);
-  setPreviewRelationships(getPreviewRelationships().filter((r) => String(r.id) !== String(descriptor?.id)));
+  const owner = relationshipNodes().find((node) => CINEMA_TYPES.has(node.type) &&
+    getLocalTitleRelationships(node.id).some((edge) => String(edge.id) === String(descriptor?.id)));
+  if (!owner) throw new Error("Relationship is unavailable.");
+  saveLocalTitleRelationships(owner.id, getLocalTitleRelationships(owner.id)
+    .filter((edge) => String(edge.id) !== String(descriptor?.id)));
 }
 
 export function mountRelationshipHost(container, anchorId) {
@@ -113,9 +115,9 @@ export function relationshipsSectionHtml() {
   return `<section class="panel stage6-relationships" id="title-relationships" aria-labelledby="relationships-heading">
       <div class="panel-head">
         <h2 id="relationships-heading">Relationships</h2>
-        <span class="chip">Preview session</span>
+        <span class="chip">Account-local</span>
       </div>
-      <p class="hint">Connect this title with Literature, Music, Notes and Projects records: adaptations, original source material, soundtracks, composers and related projects. Existing [[links]] are read from the notes and preserved as they are; new typed relationships stay in this preview session and are not saved to records yet.</p>
+      <p class="hint">Connect this title with Literature, Music, Notes and Projects records: adaptations, original source material, soundtracks, composers and related projects. Existing [[links]] are read from the notes and preserved as they are; typed Cinema relationships save on this device for this account.</p>
       <div id="relationships-host"></div>
     </section>`;
 }

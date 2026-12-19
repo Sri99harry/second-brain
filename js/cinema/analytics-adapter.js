@@ -161,7 +161,9 @@ export function adaptAnalyticsSessions(node, summary) {
     }
     return { keys, ids };
   };
-  for (const s of asc) {
+  // Attach individual episodes to the narrower season event first.
+  const bulkSessions = [...asc.filter(s => s.scope === "season"), ...asc.filter(s => s.scope === "series")];
+  for (const s of bulkSessions) {
     if (!s.completed || !bulkPass.has(s.id)) continue;
     const pass = bulkPass.get(s.id);
     const coverage = bulkCoverage(s, meta);
@@ -178,10 +180,20 @@ export function adaptAnalyticsSessions(node, summary) {
     }
   }
 
+  // Season and series logs for the same pass can cover the same episodes.
+  // Keep explicit season counts and nest them under the corresponding series event.
+  const seriesByPass = new Map(asc.filter(s => s.scope === "series" && bulkPass.has(s.id))
+    .map(s => [bulkPass.get(s.id), s]));
+  for (const s of asc) {
+    if (s.scope !== "season" || !bulkPass.has(s.id)) continue;
+    const series = seriesByPass.get(bulkPass.get(s.id));
+    if (series) childOf.set(s.id, { parentId: series.id, seasonNumber: Number(s.seasonNumber) });
+  }
+
   return sessions.map((s) => {
     const specialEpisode = s.scope === "episode" && Number(s.seasonNumber) === 0;
     const specialSeason = s.scope === "season" && Number(s.seasonNumber) === 0;
-    const mappedScope = s.scope === "movie" || s.scope === "series" ? "title" : specialSeason || specialEpisode ? "title" : s.scope;
+    const mappedScope = s.scope === "movie" || s.scope === "series" ? "title" : specialSeason || specialEpisode ? "special" : s.scope;
     const out = {
       id: s.id,
       titleId: node.id,
@@ -207,17 +219,35 @@ export function adaptAnalyticsSessions(node, summary) {
   });
 }
 
-export function buildAnalyticsData(nodes, formatState) {
+export function buildAnalyticsData(nodes, formatState, personal = {}) {
   const catalog = arr(nodes)
     .filter((node) => node.type === "movie" || node.type === "series")
-    .map(withPreviewOverlay);
-  const titles = catalog.map((node) => adaptAnalyticsTitle(node, formatState));
+    .map((node) => {
+      const local = personal.byTitle?.[node.id];
+      if (!local) return withPreviewOverlay(node);
+      return { ...node, meta: {
+        ...node.meta,
+        ...(local.ratingData ? { cinemaRating: local.ratingData } : {}),
+        ...(local.viewingData ? { viewingHistory: local.viewingData } : {}),
+      } };
+    });
+  const titles = catalog.map((node) => {
+    const local = personal.byTitle?.[node.id] || {};
+    const title = adaptAnalyticsTitle(node, formatState);
+    title.meta.wantToRewatch = local.wantToRewatch === true;
+    return title;
+  });
   const sessions = [];
   const ratings = [];
   for (const node of catalog) {
     sessions.push(...adaptAnalyticsSessions(node, summarizeViewingHistory(node)));
-    const rating = adaptAnalyticsRating(node, summarizeTitleRating(node));
+    const summary = summarizeTitleRating(node);
+    const rating = adaptAnalyticsRating(node, summary);
     if (rating) ratings.push(rating);
+    for (const season of summary?.series?.seasons || []) if (typeof season.score === "number" && Number.isFinite(season.score))
+      ratings.push({ titleId:node.id, system:"75", scope:"season", seasonNumber:season.seasonNumber, score:season.score, verdict:season.verdict || "" });
+    for (const episode of summary?.series?.episodes || []) if (typeof episode.score === "number" && Number.isFinite(episode.score))
+      ratings.push({ titleId:node.id, system:"75", scope:"episode", seasonNumber:episode.seasonNumber, episodeNumber:episode.episodeNumber, score:episode.score, verdict:episode.verdict || "" });
   }
-  return { titles, sessions, ratings };
+  return { titles, sessions, ratings, journalEntries:personal.journalEntries || [], artReferences:personal.artReferences || [] };
 }

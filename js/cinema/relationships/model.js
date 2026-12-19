@@ -1,5 +1,10 @@
 export const DEFAULT_TYPES=[
   {id:"related",label:"Related to",symmetric:true},
+  {id:"sequel-to",label:"Sequel to",inverseId:"prequel-to"},
+  {id:"prequel-to",label:"Prequel to",inverseId:"sequel-to"},
+  {id:"remake-of",label:"Remake of",inverseId:"remade-as"},
+  {id:"remade-as",label:"Remade as",inverseId:"remake-of"},
+  {id:"franchise",label:"Same franchise",symmetric:true},
   {id:"adapted-from",label:"Adapted from",inverseId:"adapted-into"},
   {id:"adapted-into",label:"Adapted into",inverseId:"adapted-from"},
   {id:"soundtrack",label:"Soundtrack",inverseId:"soundtrack-for"},

@@ -83,6 +83,7 @@ export function collectionGroups(nodes) {
   for (const node of shelf) {
     for (const tag of listOf(node.tags)) add(tag, [node]);
     for (const series of listOf(node.meta?.movieSeries)) add(series, [node]);
+    for (const collection of listOf(node.meta?.collections)) add(collection, [node]);
     for (const bucket of cinemaBucketKeys(node)) {
       const label = { rewatch: "Rewatch favourites", completed: "Top Rated" }[bucket];
       if (label) add(label, [node]);
@@ -127,7 +128,7 @@ const valuesOf = {
   genre: (node) => listOf(node.meta?.genres),
   actor: (node) => peopleOf(node, "actor"),
   director: (node) => listOf(node.meta?.directors),
-  collection: (node) => listOf(node.meta?.movieSeries),
+  collection: (node) => [...new Set([...listOf(node.meta?.movieSeries), ...listOf(node.meta?.collections), ...listOf(node.tags)])],
 };
 
 // People of one craft, as stored. `meta.directors` may arrive under either

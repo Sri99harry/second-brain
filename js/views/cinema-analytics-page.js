@@ -2,7 +2,7 @@
 // All calculations stay inside the component's calculateAnalytics; this page
 // only feeds it the existing node store through js/cinema/analytics-adapter.js
 // (which reuses the viewing and rating engines) and renders the view.
-import { all, getSettings } from "../store.js";
+import { all, getSettings, openCinemaDetails, openCinemaNotebook } from "../store.js";
 import { normalizeFormatState } from "../cinema-library-adapter.js";
 import { buildAnalyticsData } from "../cinema/analytics-adapter.js";
 import { mountCinemaAnalytics } from "../cinema/analytics/view.js";
@@ -21,7 +21,10 @@ export function renderCinemaAnalyticsPage(view) {
   view.append(note, host);
 
   const formatState = normalizeFormatState(getSettings()[FORMAT_SETTING]);
-  const data = buildAnalyticsData(all(), formatState);
+  const titles=all().filter(node=>node.type==="movie"||node.type==="series");
+  const byTitle=Object.fromEntries(titles.map(node=>[node.id,openCinemaDetails(node.id)]));
+  const notebook=openCinemaNotebook();
+  const data = buildAnalyticsData(titles, formatState, {byTitle,journalEntries:notebook.entries,artReferences:notebook.references});
   const mount = mountCinemaAnalytics(host, data);
 
   const footer = document.createElement("p");

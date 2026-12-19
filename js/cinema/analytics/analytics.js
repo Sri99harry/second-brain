@@ -17,23 +17,26 @@ const uniqueNames=values=>[...new Set(values.map(text).map(s=>s.trim()).filter(B
 // Sessions with parentSessionId belong to the same viewing event. A parent total,
 // when supplied, takes precedence over child totals.
 function eventsFor(sessions){
-  const byId=new Map(sessions.map(s=>[s.id,s]));
+  const keyFor=(s,id=s.id)=>JSON.stringify([s.titleId,id]);
+  const byId=new Set(sessions.map(s=>keyFor(s)));
   const children=new Map();
   const roots=[];
   for(const s of sessions){
-    if(s.parentSessionId && byId.get(s.parentSessionId)?.titleId===s.titleId){
-      if(!children.has(s.parentSessionId)) children.set(s.parentSessionId,[]);
-      children.get(s.parentSessionId).push(s);
+    const parentKey=keyFor(s,s.parentSessionId);
+    if(s.parentSessionId && byId.has(parentKey)){
+      if(!children.has(parentKey)) children.set(parentKey,[]);
+      children.get(parentKey).push(s);
     }else roots.push(s);
   }
   const visit=(s,seen)=>{
     if(seen.has(s.id))return {minutes:null,episodes:[],seasons:[]};
     seen.add(s.id);
-    const sub=(children.get(s.id)||[]).map(c=>visit(c,seen));
+    const sub=(children.get(keyFor(s))||[]).map(c=>visit(c,seen));
     const own=minutes(s.actualMinutes);
     const known=sub.map(c=>c.minutes).filter(v=>v!==null);
-    const time=own ?? (known.length ? known.reduce((a,b)=>a+b,0) : null);
-    const incompleteTime=own===null && (!sub.length || sub.some(c=>c.incompleteTime));
+    const childTime=known.length ? known.reduce((a,b)=>a+b,0) : null;
+    const time=own===null ? childTime : Math.max(own,childTime ?? 0);
+    const incompleteTime=own===null;
     const episodes=sub.flatMap(c=>c.episodes), seasons=sub.flatMap(c=>c.seasons);
     if(s.completed){
       if(s.scope==="episode" && s.seasonNumber!=null && s.episodeNumber!=null)
@@ -46,14 +49,15 @@ function eventsFor(sessions){
   };
   return roots.map(s=>({...s,...visit(s,new Set())}));
 }
-export function calculateAnalytics({titles=[],sessions=[],ratings=[]}={}, filters={}){
+export function calculateAnalytics(data={}, filters={}){
+  const {titles=[],sessions=[],ratings=[]}=data;
   const dims=["format","genre","language","country","industry"];
   const seenTitles=new Set();
   const all=titles.filter(t=>t.id!=null && !seenTitles.has(t.id) && seenTitles.add(t.id));
   let selected=all.filter(t=>dims.every(d=>!filters[d] || uniqueNames(dimensions(t)[d]).includes(filters[d])));
   const ids=new Set(selected.map(t=>t.id));
   const seenSessions=new Set();
-  const valid=sessions.filter(s=>s.id!=null && ids.has(s.titleId) && !seenSessions.has(s.id) && seenSessions.add(s.id));
+  const valid=sessions.filter(s=>s.id!=null && ids.has(s.titleId) && !seenSessions.has(JSON.stringify([s.titleId,s.id])) && seenSessions.add(JSON.stringify([s.titleId,s.id])));
   let events=eventsFor(valid);
   const inRange=s=>{
     const y=yearOf(s);
@@ -82,14 +86,19 @@ export function calculateAnalytics({titles=[],sessions=[],ratings=[]}={}, filter
     for(const t of selected) for(const n of uniqueNames(dimensions(t)[d])) counts.set(n,(counts.get(n)||0)+1);
     distributions[d]=[...counts].map(([name,count])=>({name,count})).sort((a,b)=>b.count-a.count || a.name.localeCompare(b.name));
   }
-  const activity={monthly:{},yearly:{}};
+  const activity={monthly:{},yearly:{},monthlyMinutes:{},yearlyMinutes:{}};
+  let knownTimeEvents=0;
   let totalMinutes=0, unknownTime=0, unknownDate=0;
   for(const e of events){
     if(e.incompleteTime) unknownTime++;
-    if(e.minutes!==null) totalMinutes+=e.minutes;
+    if(e.minutes!==null) { totalMinutes+=e.minutes; knownTimeEvents++; }
     const y=yearOf(e), m=monthOf(e);
     if(y) activity.yearly[y]=(activity.yearly[y]||0)+1; else unknownDate++;
     if(m) activity.monthly[m]=(activity.monthly[m]||0)+1;
+    if(e.minutes!==null){
+      if(y) activity.yearlyMinutes[y]=(activity.yearlyMinutes[y]||0)+e.minutes;
+      if(m) activity.monthlyMinutes[m]=(activity.monthlyMinutes[m]||0)+e.minutes;
+    }
   }
   const titleEvents=new Map(), episodeCounts=new Map(), seasonCounts=new Map();
   for(const e of completed){
@@ -107,14 +116,20 @@ export function calculateAnalytics({titles=[],sessions=[],ratings=[]}={}, filter
       seasonCounts.set(key,(seasonCounts.get(key)||0)+1);
     }
   }
+  const watchedByFormat=new Map();
+  for(const t of selected.filter(t=>watched.has(t.id)))
+    for(const format of uniqueNames(dimensions(t).format))
+      watchedByFormat.set(format,(watchedByFormat.get(format)||0)+1);
   const people={};
-  for(const role of ["actors","directors","writers"]){
+  const roles=["actors","directors","writers","editors","cinematographers","composers","producers"];
+  for(const role of roles){
     const counts=new Map();
     for(const t of selected.filter(t=>watched.has(t.id))){
       const m=t.meta||{};
-      const credits=role==="actors" ? (m.cast || m.actors) : role==="directors" ? (m.crew?.directors || m.directors) :
-        m.writers && !Array.isArray(m.writers) && typeof m.writers==="object" ?
-          Object.values(m.writers).flat() : m.writers;
+      const roleKey=role==="actors" ? "cast" : role;
+      const credits=role==="actors" ? (arr(m.cast).length ? m.cast : m.actors) : role==="writers" ?
+        (m.writers && !Array.isArray(m.writers) && typeof m.writers==="object" ? Object.values(m.writers).flat() : m.writers) :
+        (arr(m.crew?.[roleKey]).length ? m.crew[roleKey] : m[role]);
       const titleKeys=new Set();
       for(const [i,p] of arr(credits).entries()){
         const name=text(p).trim(); if(!name)continue;
@@ -128,15 +143,29 @@ export function calculateAnalytics({titles=[],sessions=[],ratings=[]}={}, filter
     people[role]=[...counts.values()].sort((a,b)=>b.count-a.count || a.name.localeCompare(b.name));
   }
   const ratingsByScale={};
+  const topRated={titles:[],seasons:[],episodes:[]};
+  const ratedUnits=new Map();
+  const titleById=new Map(selected.map(t=>[t.id,t]));
   for(const r of ratings){
-    if(!selected.some(t=>t.id===r.titleId) || !["legacy","75"].includes(r.system))continue;
+    if(!titleById.has(r.titleId) || !["legacy","75"].includes(r.system))continue;
+    if(r.scope==="season" || r.scope==="episode") {
+      if(typeof r.score!=="number" || !Number.isFinite(r.score)) continue;
+      const title=titleById.get(r.titleId);
+      const label= r.scope==="season" ? `${title?.title || "Title"} · Season ${r.seasonNumber}` : `${title?.title || "Title"} · S${r.seasonNumber}E${r.episodeNumber}`;
+      const key=JSON.stringify([r.titleId,r.scope,r.seasonNumber,r.episodeNumber,r.system]);
+      const previous=ratedUnits.get(key);
+      if(!previous || r.score>previous.score) ratedUnits.set(key,{label,score:r.score,system:r.system,scope:r.scope});
+      continue;
+    }
     if(r.scope && r.scope!=="title")continue;
     if(!ratingsByScale[r.system])ratingsByScale[r.system]={scores:Object.create(null),verdicts:Object.create(null),criteria:Object.create(null),count:0};
     const bucket=ratingsByScale[r.system];
     if(typeof r.score==="number" && Number.isFinite(r.score)){
       const k=String(r.score);bucket.scores[k]=(bucket.scores[k]||0)+1;bucket.count++;
+      topRated.titles.push({label:titleById.get(r.titleId).title,score:r.score,system:r.system});
     }
     if(r.verdict)bucket.verdicts[r.verdict]=(bucket.verdicts[r.verdict]||0)+1;
+    if(typeof r.score!=="number" || !Number.isFinite(r.score))continue;
     for(const [k,v] of Object.entries(r.criteria||{})){
       if(typeof v!=="number" || !Number.isFinite(v))continue;
       const c=bucket.criteria[k] ||= {sum:0,count:0};
@@ -144,7 +173,13 @@ export function calculateAnalytics({titles=[],sessions=[],ratings=[]}={}, filter
     }
   }
   for(const b of Object.values(ratingsByScale)) for(const c of Object.values(b.criteria))c.average=c.sum/c.count;
-  return {totalTitles:selected.length,watchedTitles:watched.size,watchlistTitles:watchlist,
+  const wantToRewatch=selected.filter(t=>t.meta?.wantToRewatch===true).length;
+  for(const r of ratedUnits.values()) topRated[r.scope==="season"?"seasons":"episodes"].push(r);
+  for(const key of Object.keys(topRated)) topRated[key].sort((a,b)=>b.score-a.score||a.label.localeCompare(b.label));
+  return {totalTitles:selected.length,watchedTitles:watched.size,watchlistTitles:watchlist,wantToRewatch,
+    watchedByFormat:[...watchedByFormat],knownTimeEvents,ranged,completedMovieViewings:completed.filter(e=>e.scope==="title"&&titleById.get(e.titleId)?.type==="movie").length,
+    completedSeriesViewings:completed.filter(e=>e.scope==="title"&&titleById.get(e.titleId)?.type==="series").length,
+    journalEntries:(data.journalEntries||[]).filter(e=>titleById.has(e.titleId)).length,artReferences:(data.artReferences||[]).filter(e=>titleById.has(e.titleId) || (!e.titleId && !ranged && !dims.some(d=>filters[d]))).length,topRated,
     sessions:events.length,completedSessions:completed.length,totalMinutes,unknownTime,unknownDate,
     rewatches:[...titleEvents.values()].reduce((a,n)=>a+Math.max(0,n-1),0),
     uniqueSeasons:seasonCounts.size,seasonViewings:[...seasonCounts.values()].reduce((a,n)=>a+n,0),

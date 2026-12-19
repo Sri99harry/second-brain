@@ -1924,10 +1924,14 @@ export function openCinemaDetails(id) {
   const current = captureLocalOwner(uid);
   const key = "sb:v1:cinema-local:" + [uid, id, node.createdAt].map(encodeURIComponent).join(":");
   let raw = localStorage.getItem(key);
-  const data = raw === null ? {version:1, ratingData:null, viewingData:null, wantToRewatch:false} : JSON.parse(raw);
+  const data = raw === null ? {version:1, ratingData:null, viewingData:null, wantToRewatch:false, relationships:[]} : JSON.parse(raw);
   function validate(value) {
     const rating = value?.ratingData;
     const history = value?.viewingData;
+    if (value?.relationships !== undefined && (!Array.isArray(value.relationships) || value.relationships.some((edge) =>
+      !edge || typeof edge !== "object" || typeof edge.id !== "string" || !edge.type || edge.sourceId !== id || edge.targetId == null))) {
+      throw Error("Unrecognized local Cinema relationships. Saved records were preserved.");
+    }
     if (value?.wantToRewatch !== undefined && typeof value.wantToRewatch !== "boolean") {
       throw Error("Unrecognized local Cinema data. Saved records were preserved.");
     }
@@ -1944,7 +1948,8 @@ export function openCinemaDetails(id) {
     ratingData: data.ratingData,
     viewingData: data.viewingData,
     wantToRewatch: data.wantToRewatch === true,
-    save({ratingData, viewingData, wantToRewatch}) {
+    relationships: Array.isArray(data.relationships) ? data.relationships : [],
+    save({ratingData, viewingData, wantToRewatch, relationships}) {
       requireOpen();
       if (!current() || get(id) !== node || updateRequired() || isPendingDelete(id) ||
           localStorage.getItem(key) !== raw) {
@@ -1954,6 +1959,7 @@ export function openCinemaDetails(id) {
       if (ratingData !== undefined) next.ratingData = ratingData;
       if (viewingData !== undefined) next.viewingData = viewingData;
       if (wantToRewatch !== undefined) next.wantToRewatch = wantToRewatch;
+      if (relationships !== undefined) next.relationships = relationships;
       validate(next);
       const encoded = JSON.stringify(next);
       writeChecked(key, encoded);

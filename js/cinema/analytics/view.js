@@ -28,16 +28,25 @@ export function mountCinemaAnalytics(root, initial){
     const a=calculateAnalytics(data,filters);
     const metrics=[["Titles",a.totalTitles],["Watched titles",a.watchedTitles],["Watchlist",a.watchlistTitles],
       ["Viewing sessions",a.sessions],["Completed sessions",a.completedSessions],
-      ["Known viewing hours",Number((a.totalMinutes/60).toFixed(2))],["Rewatches",a.rewatches],
+      ["Known viewing hours",a.knownTimeEvents ? Number((a.totalMinutes/60).toFixed(2)) : a.sessions ? "Unknown" : 0],["Rewatches",a.rewatches],
       ["Seasons completed",a.uniqueSeasons],["Season viewings",a.seasonViewings],["Season rewatches",a.seasonRewatches],["Episodes completed",a.uniqueEpisodes],
-      ["Episode viewings",a.episodeViewings],["Episode rewatches",a.episodeRewatches]];
-    output.innerHTML=`<div class="ca-metrics">${metrics.map(([k,v])=>`<div><strong>${v}</strong><span>${k}</span></div>`).join("")}</div>
+      ["Episode viewings",a.episodeViewings],["Episode rewatches",a.episodeRewatches], ["Completed movie viewings",a.completedMovieViewings],
+      ["Completed series viewings",a.completedSeriesViewings], ["Want to Rewatch",a.wantToRewatch],
+      ["Journal entries",a.journalEntries], ["Art references",a.artReferences]];
+    output.innerHTML=`<h2>${a.ranged ? "Selected viewing period" : "Lifetime viewing"}</h2><div class="ca-metrics">${metrics.map(([k,v])=>`<div><strong>${v}</strong><span>${k}</span></div>`).join("")}</div>
       <p>${a.unknownTime} sessions with incomplete or unknown time · ${a.unknownDate} with unknown date</p>
       <div class="ca-grid">
       ${chart("Monthly sessions",Object.entries(a.activity.monthly).sort())}
       ${chart("Yearly sessions",Object.entries(a.activity.yearly).sort())}
+      ${chart("Monthly known viewing minutes",Object.entries(a.activity.monthlyMinutes).sort())}
+      ${chart("Yearly known viewing minutes",Object.entries(a.activity.yearlyMinutes).sort())}
+      ${chart("Unique watched titles by format",a.watchedByFormat)}
       ${dimensions.map(d=>chart(label(d)+" distribution",a.distributions[d].map(x=>[x.name,x.count]))).join("")}
       ${Object.entries(a.people).map(([k,v])=>chart("Most watched "+k,v.slice(0,10).map(x=>[x.name,x.count]))).join("")}
+      ${[["75","/75"],["legacy","/10 (legacy)"]].map(([system,scale])=>chart("Highest-rated titles "+scale,
+        a.topRated.titles.filter(x=>x.system===system).slice(0,10).map(x=>[x.label,x.score]))).join("")}
+      ${chart("Highest-rated seasons /75",a.topRated.seasons.slice(0,10).map(x=>[x.label,x.score]))}
+      ${chart("Highest-rated episodes /75",a.topRated.episodes.slice(0,10).map(x=>[x.label,x.score]))}
       ${Object.entries(a.ratingsByScale).map(([scale,b])=>chart(scale+" score distribution",Object.entries(b.scores).sort((x,y)=>Number(x[0])-Number(y[0]))))
         .join("")}
       ${Object.entries(a.ratingsByScale).map(([scale,b])=>chart(scale+" verdicts",Object.entries(b.verdicts))+

@@ -838,3 +838,9 @@ Manual verification
 ### Cinema viewing and rating owner acceptance (local)
 
 The owner inspected and accepted the corrected viewing terminology, episode rating, and episodic progress. Focused engine checks passed 5/5. The synthetic Chrome fixture advanced through episode logging and rating save, but its reload check remains incomplete because the preview returns to the sign-in gate; this automated limitation is separate from owner acceptance. No production access or deployment.
+
+### Cinema Analytics and existing-library preservation (local)
+
+All Cinema functionality must remain compatible with existing Second Brain library records. Preserve the original title IDs, metadata, and personal information, including ratings, viewing history, journal entries, and Art references. Owners must retain their movies without recreating or importing them again. Analytics reads the existing catalog and account-owned local records. Synthetic data belongs only to the isolated preview and fixtures. This checkpoint performs no production migration.
+
+Focused synthetic Chrome verification confirmed that stored viewing sessions, season and episode ratings, Want to Rewatch, journal entries, and Art references appear in Analytics after reload. The fixture verified period filtering, overlapping viewing scopes, unknown time, and exclusion of unrated criteria. It also verified that the stored library records remained identical and the sync queue stayed empty.
