@@ -2,10 +2,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
+import {Worker} from "node:worker_threads";
+import {once} from "node:events";
+import {installTestLocks} from "./storage-lock-fixture.mjs";
+import {fixturePolicy} from "./sync-policy.mjs";
 
 const prefix = "sb:v1:";
 const disk = new Map();
 Object.defineProperty(globalThis, "localStorage", { value: {
+  get length() { return disk.size; },
+  key: i => [...disk.keys()][i] ?? null,
   getItem: key => disk.get(key) ?? null,
   setItem: (key, value) => disk.set(key, value),
   removeItem: key => disk.delete(key),
@@ -70,11 +76,19 @@ function notify(type, id, pending = false) {
 }
 async function start(t) {
   sync.stopSync();
+  installTestLocks();
   disk.clear();
+  const user = {uid:"fixture"};
+  assert.ok((await store.authorizeLocalOwner(user)).ok);
+  t.after(async () => {
+    sync.stopSync();
+    store.closeStore();
+    await store.waitForWriterRelease();
+  });
   disk.set(prefix + "seeded", "1");
   disk.set(prefix + "sync-owner", "fixture");
-  for (const id of store.pendingDeletes()) store.dropTombstone(id);
   store.boot();
+  assert.deepEqual(store.pendingDeletes(), []);
   const gate = Promise.withResolvers();
   const writes = [];
   const deletes = [];
@@ -93,12 +107,12 @@ async function start(t) {
   };
   let flush;
   t.mock.method(globalThis, "setTimeout", fn => { flush = fn; return 1; });
-  t.after(() => { sync.stopSync(); gate.resolve(); });
-  await sync.startSync({ uid: "fixture" });
-  store.save(item("book"));
+  t.after(() => gate.resolve());
+  await sync.startSync(user,fixturePolicy(user.uid));
+  const book = store.save(item("book"));
   await flush();
   store.remove("book");
-  return { run: () => flush(), gate, writes, deletes, deleted: deleted.promise };
+  return { run: () => flush(), gate, writes, deletes, deleted: deleted.promise, book };
 }
 
 test("V01 overlapping flush and snapshots stay pending until delete and edits finish", async t => {
@@ -141,11 +155,48 @@ test("V01 an outstanding upload and a newer edit cannot report early success", a
   assert.equal(sync.syncStatus(), "synced");
 });
 
+// Boot a fresh store over a detached disk copy. The active sync writer keeps
+// its exclusive lease and cannot supply the result from its in-memory state.
+async function reloadBook() {
+  const reader = new Worker(new URL("./v02-reload.mjs",import.meta.url), {workerData:disk});
+  const [book] = await once(reader,"message");
+  return book;
+}
+
+function restoreBook(book, when) {
+  const marker = globalThis.__markers.get(book.id);
+  const opId = core.activeDeletionOpId(marker);
+  const revision = core.activeDeletionRevision(marker);
+  assert.ok(opId && revision);
+  assert.equal(store.isPendingDelete(book.id), when === "during delete");
+  if (when === "during delete") {
+    // Local undo while the original operation is awaiting acknowledgement.
+    assert.equal(store.deletionOperation(book.id).opId,opId);
+    assert.ok(store.save(book));
+    assert.equal(store.restorationAuthRecord(book.id).opState,"pending-op");
+  } else {
+    // Model a previously persisted explicit restoration, bound to this
+    // acknowledged deletion. The public import path remains disabled.
+    assert.equal(store.get(book.id),null);
+    assert.equal(core.activeDeletionRevision(store.knownMarker(book.id)),revision);
+    assert.equal(core.activeDeletionOpId(store.knownMarker(book.id)),opId);
+    const at = new Date().toISOString();
+    store.writeOwnedStorage(prefix+"restorations",JSON.stringify({book:at}));
+    store.writeOwnedStorage(prefix+"restoration-revisions",JSON.stringify({
+      book:{version:1,restoreId:"v02-explicit",opState:"bound-revision",opId,revision,legacy:false}
+    }));
+    store.writeOwnedStorage(prefix+"nodes",JSON.stringify([book]));
+    store.boot();
+    assert.equal(store.restorationRevision(book.id),revision);
+  }
+  assert.equal(store.restorationAuthRecord(book.id).opId,opId);
+}
+
 for (const when of ["during delete", "after acknowledgement"]) {
   test("V02 delayed removal after restore " + when + " and later legitimate deletion", async t => {
-    const { run, gate, writes, deleted } = await start(t);
+    const { run, gate, writes, deleted, book } = await start(t);
     const first = run();
-    const restore = () => store.importData([item("book")], { mode: "merge" });
+    const restore = () => restoreBook(book, when);
     // Let the transaction delete the node and set the marker, but hold its ack.
     await deleted;
     assert.equal(globalThis.__nodes.has("book"), false);
@@ -156,7 +207,7 @@ for (const when of ["during delete", "after acknowledgement"]) {
     if (when === "after acknowledgement") restore();
     notify("removed", "book");
     assert.ok(store.get("book"));
-    assert.ok((await reload()).get("book"));
+    assert.ok(await reloadBook());
     await run();
     assert.deepEqual(writes, ["book", "book"]);
     assert.deepEqual(globalThis.__nodes.get("book").meta, item("book").meta);
@@ -164,7 +215,7 @@ for (const when of ["during delete", "after acknowledgement"]) {
     notify("removed", "book");
     await run();
     assert.ok(store.get("book"));
-    assert.ok((await reload()).get("book"));
+    assert.ok(await reloadBook());
     assert.equal(sync.syncStatus(), "synced");
     assert.equal(globalThis.__nodes.delete("book"), true);
     notify("removed", "book");
@@ -174,7 +225,7 @@ for (const when of ["during delete", "after acknowledgement"]) {
     assert.deepEqual(writes, ["book", "book"]);
     assert.equal(sync.syncStatus(), "synced");
     assert.equal(store.get("book"), null);
-    assert.equal((await reload()).get("book"), null);
+    assert.equal(await reloadBook(), null);
   });
 }
 

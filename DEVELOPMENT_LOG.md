@@ -954,3 +954,9 @@ The candidate provides no production transport or server restoration. Client-wri
 - Sync startup, resume and transaction continuations require a current owner-bound policy grant. Missing, cached, pending, malformed or failed policy evidence cannot authorize sync. Local work stays intact. Recovery inspection checks the live policy and still refuses independent retirement verification.
 - Passed 23 targeted Node checks across policy, worker identity, offline linking, ownership, reconnect, recovery and resume. Syntax checks passed for changed scripts. Updated isolated sync fixtures to obtain synthetic watcher grants. No browser or emulator run.
 - See recovery-corrections/INTEGRATION.md for required server enforcement. Older bundles and already submitted writes require server-side fencing and independent retirement evidence. No rules, backend or production changes. Import and recovery remain disabled. No push or deployment.
+
+### V02 delayed-removal fixtures (local, from e85b412)
+
+- Reproduced both failures at pendingDeletes before owner authorization. After adding the existing synthetic Web Locks, owner grant and live policy fixture, both reached the intentionally paused importData entry point.
+- The pending case now uses V3 local undo. The acknowledged case boots a synthetic persisted restoration intent bound to the exact acknowledged deletion operation and revision. A fresh authorized worker checks each detached disk copy without sharing the active writer. Both cases still verify delayed removals, exact writes, marker supersession and the later legitimate deletion. They do not exercise import.
+- Ran only the two V02 delayed-removal cases in fixture-tests/stage1-corrections.test.mjs. Both passed. No implementation defect found. No runtime, policy, security or activation changes.
