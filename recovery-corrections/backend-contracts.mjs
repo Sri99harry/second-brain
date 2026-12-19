@@ -1,4 +1,4 @@
-// Local callable contracts only. No Firebase initialization, routes or writes.
+// Local callable contracts only. No Firebase initialization or live routes.
 import {canonicalJSON, sha256} from "../backup-corrections/backup-format.mjs";
 import {deepFreeze} from "../backup-corrections/destination-capture.mjs";
 import {RECOVERY_POLICY} from "./recovery-manifest.mjs";
@@ -29,6 +29,8 @@ function exact(obj, fields) {
 function bounded(record) {
   check(utf8.encode(canonicalJSON(record)).length <= 900 * 1024);
 }
+
+export const backendFields = Object.freeze({segment,recordId,count,detach,exact,bounded});
 
 export function protectedPaths(uid, operationId, sourceDigest, attemptId) {
   check(segment(uid) && segment(operationId) && digest(sourceDigest) &&

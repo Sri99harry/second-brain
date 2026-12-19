@@ -1,4 +1,4 @@
-# Recovery backend contracts · Batches 1–2
+# Recovery backend contracts · Through Batch 3A
 
 Local ES modules only. No callable registration, SDK initialization, production keys or app imports of the backend. See [the existing handoff](INTEGRATION.md) for the independent client gates.
 
@@ -46,6 +46,14 @@ Store each logical document as one unindexed canonical JSON string, capped local
 The injected signer receives canonical UTF-8 v1 claim bytes. Return raw P-256 ECDSA/SHA-256 bytes, verified against the pinned public key before returning `{claim,signature}`. Use lowercase hex for source authorization or journal proof. The future KMS adapter must hash once and convert DER to 64-byte r || s. Keep issuer and key version pins outside requests and files. Preserve old verification keys for replay. The existing signed format does not attest generations directly. The immutable operation binding and live grant check remain mandatory.
 
 Use a dedicated read-only evidence identity with [Firestore IAM](https://firebase.google.com/docs/firestore/security/iam) for required document gets and transaction reads. Limit [KMS signer](https://cloud.google.com/kms/docs/reference/permissions-and-roles) to the selected key. Separate key administration, policy administration and future mutation identities. No broad Editor role or exported private keys. Admin SDK access bypasses rules. Enforce owner paths and create-only preconditions in trusted code. IAM alone cannot guarantee per-document immutability.
+
+## Local ordinary V3 writes
+
+[ordinary-v3.mjs](ordinary-v3.mjs) binds a synchronous adapter to an isolated SQLite database and trusted millisecond clock. The host supplies verified `auth.uid` and `auth.writerGrant`. A separate protected owner row pins the ordinary grant's SHA-256 digest, current writer generation, policy version, ledger origin and event digest. No request can register itself or initialize a missing baseline. Fixtures seed synthetic state only.
+
+Requests carry `kind` (upsert, delete or restore), `id`, `writerGeneration`, `baseRev`, `baseMarker`, `node` and `intent`. Use explicit nulls for absence. A SQLite writer lock covers authorization, exact revision and marker comparisons, V3 merge or intent validation, staging and final read-back. Changed versions must advance the stored revision. Stale or repeated operations fail without acknowledging or modifying caller queues. The host would need to reconcile ambiguous results against current state.
+
+Deletion clears the local node body and retains its creation timestamp and revision for restoration. The transaction appends the original marker image and advances the protected digest together with the current marker. Explicit V3 restoration must match the active deletion, preserve identity and advance revision. Ordinary upsert cannot restore. The final checks replay the full ledger, compare marker and record images, and recheck the writer grant before commit. This local full replay is for correctness testing. It supplies no recovery coverage proof.
 
 ## Migration boundary
 

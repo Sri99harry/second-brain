@@ -54,8 +54,7 @@ function compareView(markers, expected) {
 
 // Sequence zero pins the account incarnation, even for an attested empty log.
 // A repeated read can only confirm the entire prefix and append new images.
-function retain(db, uid, origin, events) {
-  const rows = [origin,...events].map(canonicalJSON);
+export function initializeHistorySchema(db) {
   db.exec(`CREATE TABLE IF NOT EXISTS recovery_history (
     owner TEXT NOT NULL, seq INTEGER NOT NULL, image TEXT NOT NULL,
     PRIMARY KEY(owner,seq));
@@ -66,6 +65,11 @@ function retain(db, uid, origin, events) {
       BEGIN SELECT RAISE(ABORT,'immutable history'); END;
     CREATE TRIGGER IF NOT EXISTS history_no_delete BEFORE DELETE ON recovery_history
       BEGIN SELECT RAISE(ABORT,'immutable history'); END;`);
+}
+
+function retain(db, uid, origin, events) {
+  const rows = [origin,...events].map(canonicalJSON);
+  initializeHistorySchema(db);
   db.exec("BEGIN IMMEDIATE");
   try {
     const prior = db.prepare("SELECT seq,image FROM recovery_history WHERE owner=? ORDER BY seq").all(uid);
@@ -77,6 +81,18 @@ function retain(db, uid, origin, events) {
     db.exec("ROLLBACK");
     throw error;
   }
+}
+
+// Ordinary transactions validate the protected local ledger and marker view
+// without issuing or inferring any historical coverage attestation.
+export function verifyMarkerLedger(events,current) {
+  const latest = new Map(), operations = new Set();
+  for (const marker of events) {
+    transition(latest.get(marker.id),marker,operations);
+    latest.set(marker.id,marker);
+  }
+  compareView(current,latest);
+  return latest;
 }
 
 // The independent authority attests an exhaustive, ordered, account-inception

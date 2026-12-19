@@ -972,3 +972,9 @@ The candidate provides no production transport or server restoration. Client-wri
 - Added local append-only SQLite retention for original active and superseded marker images. The Batch 1 evidence endpoints now require independently signed inception coverage, exact export and attempt boundaries, and a matching current marker view. Unproven coverage and previously marked candidates block source approval.
 - Targeted backend, source and integration tests passed 40/40, including synthetic disk reopen, rollback, owner isolation, legacy supersession, replay and receipt checks. See recovery-corrections/BACKEND.md for the trust boundary. Only tests issue history proofs. No real account history was inspected or inferred.
 - No app, M01 rules, user data or sync changes. No activation, provisioning, billing changes, production access, push or deployment. Batch 3 has not started.
+
+### Ordinary V3 backend writes · Batch 3A from d923375
+
+- Added an isolated SQLite transaction adapter for generation-bound ordinary upsert, delete and explicit V3 restoration. It checks owner, grant lifetime, policy, revision, exact marker and retained history, then verifies staged images and authority before commit. Reused V3 merge and intent helpers, Batch 1 validation and Batch 2 retention.
+- Focused ordinary-v3 and backend-contracts tests passed 19/19. Covered stale dispatch, expiry, field merge, M01 restrictions, re-deletion, history conflicts, revision limits and atomic rollback. Partial field stamps required omitting generated undefined merge entries locally.
+- Synthetic local state only. Live routes, rules, queues, personal records and recovery gates remain untouched. No billing, provisioning, production access, activation, push or deployment. Legacy migration and retirement remain deferred to Batch 3B.
