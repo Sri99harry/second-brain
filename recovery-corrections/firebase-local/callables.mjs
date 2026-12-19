@@ -2,23 +2,18 @@ import {initializeApp} from "firebase-admin/app";
 import {getAuth} from "firebase-admin/auth";
 import {onCall,HttpsError} from "firebase-functions/v2/https";
 import {backendFields,parseRecoveryRequest} from "../backend-contracts.mjs";
-import {bindExportRegistry} from "../export-registry.mjs";
-
-const projectId="demo-second-brain-f1";
-export function requireLocalAuth() {
-  if (process.env.GCLOUD_PROJECT!==projectId ||
-      process.env.FIREBASE_AUTH_EMULATOR_HOST!=="127.0.0.1:19099")
-    throw new HttpsError("failed-precondition","Local emulators required.");
-}
+import {bindFirestoreRegistry} from "./firestore-registry.mjs";
+import {projectId,requireEmulators} from "./local-ports.mjs";
 
 let verifier;
 async function verifiedOwner(auth) {
-  requireLocalAuth();
+  try { requireEmulators(); }
+  catch { throw new HttpsError("failed-precondition","Local emulators required."); }
   if (backendFields.segment(auth?.uid) && auth.rawToken) {
     try {
       // The Functions emulator can populate auth from a decoded token alone.
       // Check project, subject and current user status with the Auth emulator.
-      verifier ??= getAuth(initializeApp({projectId},"second-brain-f1"));
+      verifier ??= getAuth(initializeApp({projectId},"second-brain-f2"));
       const token=await verifier.verifyIdToken(auth.rawToken,true);
       const provider=token.firebase?.sign_in_provider;
       if (token.uid===auth.uid && token.sub===auth.uid && !token.firebase?.tenant &&
@@ -43,7 +38,7 @@ export function bindLocalCallables(loadPorts) {
       }
       try {
         // No callable context, optional journal or client authority crosses this boundary.
-        registry ??= Promise.resolve(loadPorts()).then(bindExportRegistry);
+        registry ??= Promise.resolve(loadPorts()).then(bindFirestoreRegistry);
         return await (await registry)[name](request);
       } catch {
         throw new HttpsError("permission-denied","Operation unavailable.");

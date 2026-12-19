@@ -1,12 +1,16 @@
-# Recovery backend contracts · Through Firebase F1
+# Recovery backend contracts · Through Firebase F2
 
 Only [firebase-local](firebase-local/) registers callable adapters and initializes Firebase SDKs for local verification. No production keys or app imports of the backend. See [the existing handoff](INTEGRATION.md) for the independent client gates.
 
-## F1 local verification
+## F2 local verification
 
-From `recovery-corrections/firebase-local` use Node 24, `npm ci --ignore-scripts` and `npm test` with Firebase CLI 16.0.1 on PATH. The test targets only `demo-second-brain-f1` with loopback Auth and Functions emulators. The adapter checks the raw token against the Auth emulator, including account status, and requires a matching non-anonymous UID. Only the UID and parsed request data enter the registry. Approval, clock, signatures and storage stay server-side.
+From `recovery-corrections/firebase-local` use Node 24, Java 21+ and Firebase CLI 16.0.1 on PATH. Run `npm ci --ignore-scripts` then `npm test`. The runner starts loopback Auth, Functions and Firestore emulators for `demo-second-brain-f2` with fresh synthetic signing keys. The adapter requires a matching non-anonymous UID and rechecks token and account status. All eight HTTP handlers share Firestore. SQLite remains isolated to the separate local backend.
 
-The Functions emulator loads all eight handlers and exercises registerExport over HTTP. Each worker has independent synthetic memory. For the stateful flow the test serves the same eight onCall handlers over loopback HTTP with one SQLite fixture and Auth emulator accounts. The emulator accepts unsigned test tokens. This verifies local routing and authorization only. No shared Firebase persistence, production identity assurance or activation is provided.
+[The Firestore registry](firebase-local/firestore-registry.mjs) reads the protected owner, control records, outbox, ordered history and current markers transactionally. Under the protected owner, `control/authority` pins writer and ledger state, `control/retirement` holds the fence and evidence, and `control/approval` supplies the independently selected grant. History starts with the origin at sequence zero. Only test fixtures seed this state. Protected records use an unindexed canonical JSON `body`. Nodes and markers retain their original paths, fields and IDs.
+
+Each operation stores its immutable grant and source proof. A reservation pins the attempt before closure. A per-candidate pointer can move only after a closed cancellation. A second transaction revalidates authority, reads both target and marker, and creates the immutable outcome together with any absent-only insertion. Receipts are signed separately and stored create-only. Transaction callbacks may retry. Signing and history attestation are synthetic, and the Auth emulator accepts unsigned test tokens.
+
+[Candidate rules](firebase-local/firestore.f2.rules) fence all direct node and marker mutations, preserve authenticated owner reads and deny client access to protected records. The Admin SDK bypasses rules. The test uses client REST calls to check denial. This candidate would block current direct sync writes and must stay isolated. Full-account reads, synthetic attestations and run-scoped keys do not establish production capacity, trust, retirement or distributed host settlement.
 
 ## Callable boundary
 

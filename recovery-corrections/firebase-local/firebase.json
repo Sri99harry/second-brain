@@ -1,6 +1,8 @@
 {
   "functions": { "source": ".", "runtime": "nodejs24" },
+  "firestore": { "rules": "firestore.f2.rules", "indexes": "firestore.indexes.json" },
   "emulators": {
+    "firestore": { "host": "127.0.0.1", "port": 18080 },
     "auth": { "host": "127.0.0.1", "port": 19099 },
     "functions": { "host": "127.0.0.1", "port": 15001 },
     "ui": { "enabled": false }

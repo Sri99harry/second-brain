@@ -66,6 +66,14 @@ export function parseRecoveryRequest(name, {auth,data} = {}) {
 // The trusted reader must resolve the current policy and retirement evidence
 // independently and return one consistent view, including the active grant pin.
 export async function validateOperationGrant(owner, grant, uid, operationId, now, retirement) {
+  const verified=await verifyGrantFields(owner,grant,uid,operationId,now);
+  requireRetirement(retirement,verified,now);
+  return verified;
+}
+
+// Storage-independent portion only. Both stores must also verify retirement
+// and the outbox in the transaction that authorizes the operation.
+export async function verifyGrantFields(owner, grant, uid, operationId, now) {
   owner = detach(owner);
   grant = detach(grant);
   exact(owner,["uid","writerGeneration","policyVersion","retirementId","grantDigest"]);
@@ -82,7 +90,6 @@ export async function validateOperationGrant(owner, grant, uid, operationId, now
   bounded(owner);
   bounded(grant);
   check(owner.grantDigest === await sha256(grant));
-  requireRetirement(retirement,grant,now);
   return grant;
 }
 

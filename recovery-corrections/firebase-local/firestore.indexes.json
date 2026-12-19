@@ -1,0 +1,16 @@
+{
+  "indexes": [],
+  "fieldOverrides": [
+    { "collectionGroup": "recoveryOwners", "fieldPath": "body", "indexes": [] },
+    { "collectionGroup": "control", "fieldPath": "body", "indexes": [] },
+    { "collectionGroup": "history", "fieldPath": "body", "indexes": [] },
+    { "collectionGroup": "outbox", "fieldPath": "body", "indexes": [] },
+    { "collectionGroup": "exports", "fieldPath": "body", "indexes": [] },
+    { "collectionGroup": "operations", "fieldPath": "body", "indexes": [] },
+    { "collectionGroup": "proofs", "fieldPath": "body", "indexes": [] },
+    { "collectionGroup": "reservations", "fieldPath": "body", "indexes": [] },
+    { "collectionGroup": "candidates", "fieldPath": "body", "indexes": [] },
+    { "collectionGroup": "attempts", "fieldPath": "body", "indexes": [] },
+    { "collectionGroup": "receipts", "fieldPath": "body", "indexes": [] }
+  ]
+}

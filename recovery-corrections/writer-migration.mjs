@@ -64,15 +64,19 @@ export function requireRetirement({db,retirementKey,publicKey,historyKey},grant,
 function verifyCurrent(db,retirementKey,grant,time) {
   const row=state(db,grant.uid), migration=cutover(db,grant.uid);
   check(migration?.evidence && row?.writerDigest);
-  const fence=JSON.parse(migration.fence);
+  check(!db.prepare("SELECT 1 FROM v3_outbox WHERE owner=? AND committed IS NULL LIMIT 1").get(grant.uid));
+  return verifyRetirementRecord(retirementKey,grant,time,row,
+    JSON.parse(migration.fence),JSON.parse(migration.evidence));
+}
+
+export function verifyRetirementRecord(retirementKey,grant,time,row,fence,evidence) {
+  check(row?.owner===grant.uid && row.writerDigest);
   matchesFence(row,fence);
   check(grant.retirementId===fence.retirementId && grant.writerGeneration===fence.writerGeneration &&
     grant.policyVersion===fence.policyVersion && grant.issuedAt>=fence.fencedAt);
-  const evidence=JSON.parse(migration.evidence);
   check(count(evidence.activatedAt) && grant.issuedAt>=evidence.activatedAt &&
     evidence.activatedAt>=evidence.issuedAt && evidence.activatedAt<=time);
   verifyEvidence(retirementKey,fence,row.writerDigest,evidence,time);
-  check(!db.prepare("SELECT 1 FROM v3_outbox WHERE owner=? AND committed IS NULL LIMIT 1").get(grant.uid));
   return fence.origin;
 }
 

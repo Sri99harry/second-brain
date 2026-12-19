@@ -1,5 +1,5 @@
-// Local backend only. The caller supplies an isolated SQLite database and
-// an independently pinned verification key. There is no coverage issuer here.
+// Shared history verification with isolated SQLite retention for local tests.
+// The caller pins the independent key. There is no coverage issuer here.
 import {canonicalJSON,sha256} from "../backup-corrections/backup-format.mjs";
 import {deepFreeze} from "../backup-corrections/destination-capture.mjs";
 import {nextDeletionMarker,nextRestorationMarker} from "../js/sync-core.js";
@@ -105,7 +105,17 @@ export async function historyStatement({challenge,uid,origin,grant,attempt,event
 // log through this challenged read, including the export and attempt cuts.
 // The reader must also return the actual complete current marker collection.
 export async function assessMigration({db,historyKey,challenge,evidence}) {
-  const {uid,grant,snapshot,attempt,history} = JSON.parse(canonicalJSON(evidence));
+  const snapshot=JSON.parse(canonicalJSON(evidence));
+  const result=await verifySnapshot(historyKey,challenge,snapshot);
+  retain(db,result.uid,result.origin,snapshot.history.events);
+  return result;
+}
+
+// Firestore reads the retained prefix and marker view in its own transaction.
+export async function verifyMigrationHistory({historyKey,challenge,evidence}) {
+  return verifySnapshot(historyKey,challenge,JSON.parse(canonicalJSON(evidence)));
+}
+async function verifySnapshot(historyKey,challenge,{uid,grant,snapshot,attempt,history}) {
   requireHistory(history && historyKey?.type === "public" &&
     historyKey.algorithm.name === "ECDSA" && historyKey.algorithm.namedCurve === "P-256" &&
     typeof challenge === "string" && challenge.length > 0 && validId(uid) && grant.uid === uid &&
@@ -138,7 +148,6 @@ export async function assessMigration({db,historyKey,challenge,evidence}) {
     latest.set(marker.id,marker);
   }
   compareView(current,latest);
-  retain(db,uid,origin,events);
   const excludedIds = [...latest.keys()].sort();
   return deepFreeze({uid,origin,count:events.length,eventsDigest:proof.eventsDigest,excludedIds,
     eligible:grant.candidateIds.every(id=>!latest.has(id))});

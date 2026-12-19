@@ -1,5 +1,5 @@
 // Isolated local server. No network, private keys or live publication route.
-import {createHash,KeyObject,randomUUID,verify} from "node:crypto";
+import {KeyObject,randomUUID,verify} from "node:crypto";
 import {canonicalJSON,createBackup,emptyPending} from "../backup-corrections/backup-format.mjs";
 import {inspectSecrets} from "../backup-corrections/destination-capture.mjs";
 import {backendFields,bindLocalEvidenceEndpoints,parseRecoveryRequest,
@@ -9,9 +9,9 @@ import {readLedger} from "./ordinary-v3.mjs";
 import {recoveryDocumentIssue} from "./recovery-document.mjs";
 import {bindSourceProvenance} from "./recovery-source.mjs";
 import {requireRetirement} from "./writer-migration.mjs";
+import {digest,verifyArchive,registration,verifySignature,approvedNode} from "./registry-evidence.mjs";
 
 const {bounded,detach,recordId,count}=backendFields;
-const digest=x=>createHash("sha256").update(canonicalJSON(x)).digest("hex");
 const settled={atomic:true,fromCache:false,hasPendingWrites:false};
 function check(ok) {
   if (!ok) throw Error("Registered export evidence required");
@@ -76,12 +76,6 @@ function readAccount(db,uid) {
   return {state,events,data};
 }
 
-function registration(uid,sourceDigest,origin,events) {
-  return {domain:"second-brain/export-registration/v1",uid,sourceDigest,origin,
-    coverage:"inception-through-read",nodesComplete:true,settled:true,
-    count:events.length,eventsDigest:digest(events)};
-}
-
 // readApproval is a synchronous protected owner/grant lookup. readAttestation
 // must independently validate the statement against authoritative records.
 export function bindExportRegistry({db,issuer,publicKey,historyKey,retirementKey,signMessage,
@@ -92,11 +86,6 @@ export function bindExportRegistry({db,issuer,publicKey,historyKey,retirementKey
     !KeyObject.from(historyKey).equals(KeyObject.from(retirementKey)));
   initialize(db);
   const ports={db,issuer,publicKey,historyKey,retirementKey,now};
-  function verifyRegistration(statement,signature) {
-    check(typeof signature==="string" && /^[a-f0-9]{128}$/.test(signature) &&
-      verify("sha256",Buffer.from(canonicalJSON(statement)),
-        {key:KeyObject.from(historyKey),dsaEncoding:"ieee-p1363"},Buffer.from(signature,"hex")));
-  }
   async function registerExport(request) {
     const {uid}=parseRecoveryRequest("registerExport",request);
     const account=transaction(db,()=>readAccount(db,uid));
@@ -107,7 +96,7 @@ export function bindExportRegistry({db,issuer,publicKey,historyKey,retirementKey
     const sourceDigest=file.integrity.digest;
     const statement=registration(uid,sourceDigest,account.state.origin,account.events);
     const signature=await readAttestation(detach(statement),{backupId:file.backupId,exportedAt:file.exportedAt});
-    verifyRegistration(statement,signature);
+    verifySignature(historyKey,statement,signature);
     const archive={file,statement,signature};
     bounded(archive);
     return transaction(db,()=>{
@@ -120,14 +109,7 @@ export function bindExportRegistry({db,issuer,publicKey,historyKey,retirementKey
   function load(uid,sourceDigest,account) {
     const row=db.prepare("SELECT body FROM registered_exports WHERE owner=? AND id=?").get(uid,sourceDigest);
     check(row);
-    const {file,statement,signature}=JSON.parse(row.body);
-    const {integrity,...body}=file;
-    check(file.version===2 && file.manifest.accountScope===uid && integrity.algorithm==="SHA-256" &&
-      integrity.digest===sourceDigest && digest(body)===sourceDigest && count(statement.count) &&
-      statement.count<=account.events.length && canonicalJSON(statement)===canonicalJSON(
-        registration(uid,sourceDigest,account.state.origin,account.events.slice(0,statement.count))));
-    verifyRegistration(statement,signature);
-    return {file,exportCount:statement.count};
+    return verifyArchive(historyKey,uid,sourceDigest,account,JSON.parse(row.body));
   }
   function getExport(request) {
     const {uid,sourceDigest}=parseRecoveryRequest("getExport",request);
@@ -206,15 +188,7 @@ export function bindExportRegistry({db,issuer,publicKey,historyKey,retirementKey
     return row ? JSON.parse(row.body) : null;
   }
   function approved(view,input,expected) {
-    const {uid,operationId,id,contentDigest}=input;
-    const signed=readSource(uid,operationId);
-    check(signed && signed.claim.issuer===issuer && digest(signed.claim)===digest(expected) &&
-      signed.claim.candidateIds.includes(id) && signed.claim.candidateDigests[id]===contentDigest &&
-      verify("sha256",Buffer.from(canonicalJSON(signed.claim)),{key:KeyObject.from(publicKey),
-        dsaEncoding:"ieee-p1363"},Buffer.from(signed.signature,"hex")));
-    const node=view.snapshot.data.nodes.find(n=>n.id===id);
-    check(node && !recoveryDocumentIssue(node) && digest(node)===contentDigest);
-    return node;
+    return approvedNode(publicKey,readSource(input.uid,input.operationId),expected,view.snapshot,input);
   }
 
   // An interrupted request owns this candidate until the same attempt closes.
