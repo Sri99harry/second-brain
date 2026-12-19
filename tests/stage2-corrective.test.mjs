@@ -95,7 +95,9 @@ const store = await import("../js/store.js");
 const sync = await import("../js/sync.js");
 const core = await import("../js/sync-core.js");
 
-const item = type => ({ id: type, type, title: type, meta: { status: "Done" } });
+// Some fixtures use arbitrary IDs such as "z" and "later". Give those
+// records a real type so M01 does not correctly quarantine them.
+const item = id => ({ id, type: store.TYPES.includes(id) ? id : "thought", title: id, meta: { status: "Done" } });
 let sequence = 0;
 const reloadStore = async () => {
   const fresh = await import("../js/store.js?corrective=" + ++sequence);

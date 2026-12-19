@@ -1,10 +1,14 @@
+import { acquireWriter, generation, writerReleased } from "./storage-coordination.js";
 import { extractLinks, extractTags, resolveLinks, TYPES } from "./parser.js";
+import { recordIssue } from "./version-check.js";
 import { linkedWithIn, progressIn } from "./para.js";
 import { seedNodes } from "./seed.js";
 import { titleKey, relaxedKey } from "./util.js";
 import {
+  activeDeletionOpId,
   activeDeletionRevision,
   compareMarkers,
+  canonicalJSON,
   deletionContext,
   isMarkerActive,
   mergeNodes,
@@ -22,6 +26,23 @@ const RESTORE_IDS_KEY = "sb:v1:restore-ids";
 const RESTORATIONS_KEY = "sb:v1:restorations";
 const RESTORATION_REVISIONS_KEY = "sb:v1:restoration-revisions";
 const CONFLICTS_KEY = "sb:v1:restoration-conflicts";
+const DRAFTS_KEY = "sb:v1:write-drafts";
+const SYNC_ACKS_KEY = "sb:v1:sync-acks";
+
+// Storage-reliability classification, shared with the editor retry path.
+export const FAILURE_CODES = Object.freeze({
+  QUOTA: "quota-exceeded",
+  BLOCKED: "storage-blocked",
+  UNVERIFIED: "unverified",
+  TOO_LARGE: "payload-too-large",
+});
+const RECORD_STATES = Object.freeze({
+  FAILED: "failed",
+  STAGED: "staged",
+  SYNCED: "synced",
+  PENDING_SYNC: "pending-sync",
+  SAVED_LOCAL: "saved-local",
+});
 
 const DEFAULT_SETTINGS = {
   geminiKey: "",
@@ -33,7 +54,25 @@ const DEFAULT_SETTINGS = {
 let nodes = [];
 let settings = { ...DEFAULT_SETTINGS };
 let storageState = "ok";
+let lastStorageFailure = null;
 const subscribers = new Set();
+const storageEventSubscribers = new Set();
+
+// Silent batches hold edits here until flush() proves the write landed.
+const staged = new Map(); // id -> { node, input }
+// Records whose last durable write was refused. Cleared only by a successful
+// local write of the same record (never by sync or reads).
+const failures = new Map(); // id -> { operation, code, message, at }
+// Records queued for synchronization by the sync subscriber. Cleared by
+// markSynced() or by a newer successful local write.
+const queued = new Set();
+// Unsaved user content, durable when storage allows it, in-memory otherwise.
+let drafts = new Map(); // draftId -> { draftId, id, kind, input, reason, at }
+let draftsDurable = true;
+let draftSerial = 0;
+// Upload acknowledgements, keyed by record id, valued by the acknowledged
+// revision. Missing or stale entries mean "pending synchronization".
+let syncAcks = new Map();
 
 // Monotonic per-record edit revision. Timestamps alone cannot order two edits
 // written in the same millisecond, so every save consumes the next number from
@@ -53,7 +92,7 @@ function nextRev(existing) {
   for (const revision of Object.values(existing?.fr ?? {})) adoptRev(revision);
   revSeq += 1;
   try {
-    localStorage.setItem(REV_SEQ_KEY, String(revSeq));
+    writeStorage(REV_SEQ_KEY, String(revSeq));
   } catch {
     /* keep the in-memory counter; persistence retried on the next save */
   }
@@ -67,91 +106,464 @@ function adoptRev(value) {
 // Ids deleted on this device that the cloud may still hold. They are kept until
 // Firestore confirms the delete, so an offline delete is not re-added by the
 // next snapshot.
-const tombstones = new Set((readJSON(DELETED_KEY, []) || []).filter((id) => typeof id === "string"));
-// Durable deletion operation identity and revision context for each pending
-// tombstone. Pre-R03 tombstones without an entry are treated as legacy.
-const deletionOps = new Map(
-  Object.entries(readJSON(DELETION_OPS_KEY, {}) || {})
-    .filter(([id, op]) => typeof id === "string" && op && typeof op === "object" && typeof op.opId === "string" && op.opId)
-    .map(([id, op]) => [id, cleanDeletionOp(op)]),
-);
-// Intentional restorations are durable local intent until the cloud transaction
-// supersedes the deletion marker. Ordinary edits and saves never add to this.
-const restorations = new Map(
-  Object.entries(readJSON(RESTORATIONS_KEY, {}) || {})
-    .filter(([id, at]) => typeof id === "string" && typeof at === "string"),
-);
-// Which deletion revision each restoration intent is authorized to supersede.
-// Missing entries are legacy/offline intents authorized by timestamp instead.
-const restorationRevisions = new Map(
-  Object.entries(readJSON(RESTORATION_REVISIONS_KEY, {}) || {})
-    .filter(([id, revision]) => typeof id === "string" && typeof revision === "string"),
-);
-// Conflicting local copies kept for explicit reconciliation after an older
-// restoration intent met a newer deletion revision.
-const conflicts = new Map(
-  Object.entries(readJSON(CONFLICTS_KEY, {}) || {})
-    .filter(([id, info]) => typeof id === "string" && info && typeof info === "object"),
-);
-// Latest deletion marker per id, refreshed from the authoritative listener.
+const tombstones = new Set();
+const deletionOps = new Map();
+const restorations = new Map();
+function newRestorationId() {
+  try {
+    if (globalThis.crypto?.randomUUID) return `r_${globalThis.crypto.randomUUID()}`;
+  } catch {
+    /* non-secure context */
+  }
+  return `r_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+}
+
+const VALID_OP_STATES = new Set([
+  "bound-revision",
+  "pending-op",
+  "committed-op",
+  "cancelled",
+  "new-import",
+  "legacy-ambiguous",
+]);
+
+function makeRestorationMeta({
+  restoreId = newRestorationId(),
+  revision = null,
+  opId = null,
+  opState = "legacy-ambiguous",
+  legacy = false,
+} = {}) {
+  return {
+    version: 1,
+    restoreId: String(restoreId || newRestorationId()),
+    revision: typeof revision === "string" && revision ? revision : null,
+    opId: typeof opId === "string" && opId ? opId : null,
+    opState: VALID_OP_STATES.has(opState) ? opState : "legacy-ambiguous",
+    legacy: Boolean(legacy),
+  };
+}
+
+function cleanRestorationMeta(raw, fallbackId = "") {
+  if (typeof raw === "string" && raw) {
+    return makeRestorationMeta({
+      restoreId: `legacy_rev_${fallbackId || raw}`,
+      revision: raw,
+      opId: null,
+      opState: "bound-revision",
+      legacy: false,
+    });
+  }
+  if (!raw || typeof raw !== "object") return null;
+  const revision = typeof raw.revision === "string" && raw.revision ? raw.revision : null;
+  const opId = typeof raw.opId === "string" && raw.opId ? raw.opId : null;
+  let opState = VALID_OP_STATES.has(raw.opState) ? raw.opState : null;
+  if (!opState) {
+    if (revision) opState = "bound-revision";
+    else if (opId) opState = "pending-op";
+    else opState = "legacy-ambiguous";
+  }
+  return makeRestorationMeta({
+    restoreId: typeof raw.restoreId === "string" && raw.restoreId ? raw.restoreId : newRestorationId(),
+    revision,
+    opId,
+    opState,
+    legacy: raw.legacy === true || opState === "legacy-ambiguous",
+  });
+}
+
+function sameRestorationMeta(a, b) {
+  return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+}
+
+// Which deletion revision and/or operation identity each restoration intent is
+// authorized to supersede (durable versioned metadata, backwards compatible
+// with legacy string revision entries).
+const restorationRevisions = new Map();
+const conflicts = new Map();
 let deletionMarkers = new Map();
 
+// Firebase auth supplies the UID to authorizeLocalOwner. The durable record
+// binds this single local store to that UID; sync-owner alone is not proof.
+export const LOCAL_OWNER_KEY = "sb:v1:local-owner-v1";
+let ownerGrant = null;
+let writerLease = null;
+function writeStorage(key, value) {
+  if (!writerLease?.current()) throw Error("Storage writer lease required");
+  localStorage.setItem(key, value);
+}
+function removeStorage(key) {
+  if (!writerLease?.current()) throw Error("Storage writer lease required");
+  localStorage.removeItem(key);
+}
+export function waitForWriterRelease() { return writerReleased(); }
+export function removeOwnedStorage(key) {
+  if (!hasLocalOwner()) throw Error("Local ownership required");
+  removeStorage(key);
+}
+export function writeOwnedStorage(key, value) {
+  if (!hasLocalOwner()) throw Error("Local ownership required");
+  writeStorage(key, value);
+}
+let ownershipEpoch = 0;
+let storeOpen = false;
+function ownerRecord() {
+  const raw = localStorage.getItem(LOCAL_OWNER_KEY);
+  if (raw === null) return null;
+  const value = JSON.parse(raw);
+  if (!value || value.version !== 1 || value.state !== "owned" ||
+      typeof value.uid !== "string" || !value.uid) throw Error("Uncertain ownership");
+  return {raw, uid:value.uid};
+}
+function hasUnattributedData() {
+  for (let i=0; i<localStorage.length; i++) {
+    const key=localStorage.key(i);
+    if (key === null) throw Error("Storage enumeration failed");
+    if (/^sb:/i.test(key) && key !== LOCAL_OWNER_KEY && key !== "sb:v1:firebase-key") return true;
+  }
+  return false;
+}
+export function hasLocalOwner(uid = ownerGrant?.uid) {
+  if (!ownerGrant || uid !== ownerGrant.uid || !writerLease?.current()) return false;
+  try { return ownerRecord()?.raw === ownerGrant.raw; } catch { return false; }
+}
+// A lease is tied to this specific authorization, even for a later login
+// with the same UID. Obsolete sync continuations cannot regain authority.
+export function captureLocalOwner(uid) {
+  const grant = ownerGrant;
+  return () => !!grant && ownerGrant === grant && hasLocalOwner(uid);
+}
+function requireOpen() {
+  if (!storeOpen || !hasLocalOwner()) throw Error("Local ownership required");
+}
+// The auth gate calls this only with the user from onAuthStateChanged.
+// New claims require a cross-tab lock and an empty app namespace.
+// Read-only previews never boot the mutable store or run recovery.
+export function readOnlyTitles(uid) {
+  const before = ownerRecord(), epoch = generation();
+  if (!uid || before?.uid !== uid) throw Error("Local ownership required");
+  const raw = JSON.parse(localStorage.getItem(NODES_KEY) ?? "[]");
+  if (!Array.isArray(raw)) throw Error("Invalid local records");
+  const titles = raw.filter(n => !recordIssue(n, TYPES))
+    .map(n => ({id:n.id, title:String(n.title ?? ""), type:n.type}));
+  if (ownerRecord()?.raw !== before.raw || generation() !== epoch)
+    throw Error("Local ownership changed");
+  return titles;
+}
+export async function authorizeLocalOwner(user) {
+  closeStore();
+  const epoch = ownershipEpoch;
+  const uid = user?.uid;
+  if (typeof uid !== "string" || !uid.trim()) return {ok:false, reason:"identity-unavailable"};
+  const claim = () => {
+    if (epoch !== ownershipEpoch) return {ok:false, reason:"obsolete-session"};
+    const existing = ownerRecord();
+    if (existing && existing.uid !== uid) return {ok:false, reason:"account-mismatch"};
+    if (!existing) {
+      if (hasUnattributedData()) return {ok:false, reason:"legacy-ownership-unknown"};
+      if (!globalThis.navigator?.locks?.request) return {ok:false, reason:"lock-unavailable"};
+      const claiming = JSON.stringify({version:1, state:"claiming", uid});
+      writeStorage(LOCAL_OWNER_KEY, claiming);
+      if (localStorage.getItem(LOCAL_OWNER_KEY) !== claiming) throw Error("Unverified ownership");
+      // A legacy writer may have appeared during the claim. Leave the
+      // incomplete claim blocked for review without touching its data.
+      if (hasUnattributedData()) return {ok:false, reason:"legacy-ownership-unknown"};
+      const owned = JSON.stringify({version:1, state:"owned", uid});
+      writeStorage(LOCAL_OWNER_KEY, owned);
+    }
+    const verified = ownerRecord();
+    if (!verified || verified.uid !== uid || epoch !== ownershipEpoch) throw Error("Unverified ownership");
+    ownerGrant = verified;
+    return {ok:true};
+  };
+  const lease = await acquireWriter();
+  if (!lease) {
+    try {
+      if (ownerRecord()?.uid === uid && globalThis.navigator?.locks?.request)
+        return {ok:false, reason:"writer-busy"};
+    } catch {}
+    return {ok:false, reason:"lock-unavailable"};
+  }
+  if (epoch !== ownershipEpoch) { lease.release(); return {ok:false, reason:"obsolete-session"}; }
+  writerLease = lease;
+  try {
+    const result = await navigator.locks.request("second-brain-local-owner-v1", claim);
+    if (!result.ok) { lease.release(); if (writerLease === lease) writerLease = null; }
+    return result;
+  } catch {
+    lease.release();
+    if (writerLease === lease) writerLease = null;
+    return {ok:false, reason:"ownership-unverified"};
+  }
+}
+export function closeStore() {
+  writerLease?.release();
+  writerLease = null;
+  ownershipEpoch++;
+  ownerGrant = null;
+  storeOpen = false;
+  nodes = [];
+  settings = {...DEFAULT_SETTINGS};
+  for (const map of [staged, failures, queued, drafts, syncAcks, tombstones, deletionOps,
+    restorations, restorationRevisions, conflicts, deletionMarkers, authoritativeActive,
+    markerSource]) map.clear();
+  revSeq = null;
+  draftsDurable = true;
+  draftSerial = 0;
+  storageState = "ok";
+  lastStorageFailure = null;
+  quarantine = [];
+  quarantineFailed = false;
+}
+
+
 export function isRestoring(id) {
+  requireOpen();
   return restorations.has(id);
 }
 
 export function restorationIntent(id) {
+  requireOpen();
   return restorations.get(id) ?? null;
 }
 
 export function restorationIntents() {
+  requireOpen();
   return new Map(restorations);
 }
 
 export function restorationIntentRecord(id) {
+  requireOpen();
   const at = restorations.get(id);
   if (at === undefined) return null;
-  return { at, revision: restorationRevisions.get(id) ?? null };
+  const meta = restorationRevisions.get(id) ?? null;
+  return { at, revision: meta?.revision ?? null };
 }
 
-export function restorationRevision(id) {
-  return restorationRevisions.get(id) ?? null;
-}
-
-export function restorationConflict(id) {
-  return conflicts.get(id) ?? null;
-}
-
-export function markRestorationConflict(id, marker) {
-  if (!restorations.has(id) && !conflicts.has(id)) return null;
-  const info = {
-    at: new Date().toISOString(),
-    intentAt: restorations.get(id) ?? null,
-    boundRevision: restorationRevisions.get(id) ?? null,
-    markerRevision: marker ? activeDeletionRevision(marker) : null,
+export function restorationAuthRecord(id) {
+  requireOpen();
+  const at = restorations.get(id);
+  if (at === undefined) return null;
+  const meta = restorationRevisions.get(id) ?? makeRestorationMeta({ opState: "legacy-ambiguous", legacy: true });
+  return {
+    at,
+    restoreId: meta.restoreId,
+    revision: meta.revision,
+    opId: meta.opId,
+    opState: meta.opState,
+    cancelled: meta.opState === "cancelled",
+    legacy: meta.legacy,
   };
-  conflicts.set(id, info);
-  restorations.delete(id);
-  restorationRevisions.delete(id);
-  persistRestorations();
-  persistRestorationRevisions();
-  persistConflicts();
-  return info;
 }
 
-export function clearRestoration(id) {
-  const had = restorations.delete(id);
-  const revision = restorationRevisions.delete(id);
-  if (!had && !revision) return false;
-  persistRestorations();
-  persistRestorationRevisions();
+export function markRestorationOpCancelled(id, opId, expectedRestoreId = null) {
+  requireOpen();
+  if (!restorations.has(id) || !opId) return false;
+  const current = restorationRevisions.get(id);
+  if (!current || current.opId !== opId) return false;
+  if (expectedRestoreId && current.restoreId !== expectedRestoreId) return false;
+  if (current.opState === "cancelled") return true;
+  if (current.revision) return false;
+  const updated = makeRestorationMeta({ ...current, opState: "cancelled", legacy: false });
+  const nextRevisions = new Map(restorationRevisions);
+  nextRevisions.set(id, updated);
+  if (!persistRestorationRevisions(nextRevisions)) return false;
+  restorationRevisions.set(id, updated);
   return true;
 }
 
-function persistRestorations(queue = restorations) {
+export function bindRestorationRevision(id, opId, revision, expectedRestoreId = null) {
+  requireOpen();
+  if (!restorations.has(id) || !revision) return false;
+  const current = restorationRevisions.get(id);
+  if (!current) return false;
+  if (expectedRestoreId && current.restoreId !== expectedRestoreId) return false;
+  if (current.opState === "cancelled") return false;
+  if (opId && current.opId && current.opId !== opId) return false;
+  if (current.revision === revision && current.opState === "committed-op") return true;
+  if (current.revision && current.revision !== revision) return false;
+  const updated = makeRestorationMeta({
+    ...current,
+    revision,
+    opId: opId || current.opId,
+    opState: "committed-op",
+    legacy: false,
+  });
+  const nextRevisions = new Map(restorationRevisions);
+  nextRevisions.set(id, updated);
+  if (!persistRestorationRevisions(nextRevisions)) return false;
+  restorationRevisions.set(id, updated);
+  return true;
+}
+
+export function hasRestorationConflicts() {
+  requireOpen();
+  return conflicts.size > 0;
+}
+
+export function restorationRevision(id) {
+  requireOpen();
+  return restorationRevisions.get(id)?.revision ?? null;
+}
+
+export function restorationConflict(id) {
+  requireOpen();
+  return conflicts.get(id) ?? null;
+}
+
+export function markRestorationConflict(id, marker, expectedRestoreId = null) {
+  requireOpen();
+  if (!restorations.has(id) && !conflicts.has(id) && !get(id)) return null;
+  const current = restorationRevisions.get(id) ?? null;
+  if (expectedRestoreId && (!current || current.restoreId !== expectedRestoreId)) return null;
+  const info = {
+    at: new Date().toISOString(),
+    intentAt: restorations.get(id) ?? null,
+    restoreId: current?.restoreId ?? null,
+    boundRevision: current?.revision ?? null,
+    opId: current?.opId ?? null,
+    markerRevision: marker ? activeDeletionRevision(marker) : null,
+  };
+  const nextConflicts = new Map(conflicts);
+  nextConflicts.set(id, info);
+  const nextRestorations = new Map(restorations);
+  nextRestorations.delete(id);
+  const nextRevisions = new Map(restorationRevisions);
+  nextRevisions.delete(id);
+  if (!persistConflicts(nextConflicts)) return null;
+  if (!persistRestorations(nextRestorations)) {
+    persistConflicts(conflicts);
+    return null;
+  }
+  if (!persistRestorationRevisions(nextRevisions)) {
+    persistRestorations(restorations);
+    persistConflicts(conflicts);
+    return null;
+  }
+  conflicts.set(id, info);
+  restorations.delete(id);
+  restorationRevisions.delete(id);
+  return info;
+}
+
+export function clearRestoration(id, expectedRestoreId = null) {
+  requireOpen();
+  const had = restorations.has(id);
+  const meta = restorationRevisions.get(id) ?? null;
+  if (!had && !meta) return true;
+  if (expectedRestoreId && meta?.restoreId !== expectedRestoreId) return false;
+  const nextRestorations = new Map(restorations);
+  nextRestorations.delete(id);
+  const nextRevisions = new Map(restorationRevisions);
+  nextRevisions.delete(id);
+  if (!persistRestorations(nextRestorations)) return false;
+  if (!persistRestorationRevisions(nextRevisions)) {
+    persistRestorations(restorations);
+    return false;
+  }
+  restorations.delete(id);
+  restorationRevisions.delete(id);
+  return true;
+}
+
+// Verified storage primitives (storage-reliability port). Every durable write
+// goes through runWrites: setItem, read back, compare, classify on refusal.
+// A failed write never reports success and never mutates memory.
+function attemptSet(key, value, { verify = true } = {}) {
   try {
-    if (!queue.size) localStorage.removeItem(RESTORATIONS_KEY);
-    else localStorage.setItem(RESTORATIONS_KEY, JSON.stringify(Object.fromEntries(queue)));
+    writeStorage(key, value);
+  } catch (error) {
+    if (isQuotaError(error)) {
+      // A full localStorage usually holds an old snapshot: drop recoverable
+      // ones and retry once before classifying the write itself as too large.
+      if (pruneSnapshots().length) {
+        try {
+          writeStorage(key, value);
+        } catch {
+          return { ok: false, code: FAILURE_CODES.TOO_LARGE, error };
+        }
+      } else {
+        return { ok: false, code: FAILURE_CODES.QUOTA, error };
+      }
+    } else if (error?.name === "SecurityError" || /denied|private/i.test(error?.message ?? "")) {
+      return { ok: false, code: FAILURE_CODES.BLOCKED, error };
+    } else {
+      return { ok: false, code: FAILURE_CODES.QUOTA, error };
+    }
+  }
+  if (verify && localStorage.getItem(key) !== value) {
+    return { ok: false, code: FAILURE_CODES.UNVERIFIED, error: new Error("Storage verification failed: " + key) };
+  }
+  return { ok: true };
+}
+
+function attemptRemove(key, { verify = true } = {}) {
+  try {
+    removeStorage(key);
+  } catch (error) {
+    return { ok: false, code: FAILURE_CODES.BLOCKED, error };
+  }
+  if (verify && localStorage.getItem(key) !== null) {
+    return { ok: false, code: FAILURE_CODES.UNVERIFIED, error: new Error("Storage verification failed: " + key) };
+  }
+  return { ok: true };
+}
+
+// Ordered, verified multi-key write. Entries after the first are only written
+// when earlier ones succeeded; callers order metadata before the record list.
+function runWrites(entries) {
+  const written = [];
+  for (const entry of entries) {
+    const outcome = entry.value === null ? attemptRemove(entry.key) : attemptSet(entry.key, entry.value, entry);
+    if (!outcome.ok) {
+      return { ...outcome, failedKey: entry.key, written };
+    }
+    written.push(entry);
+  }
+  return { ok: true, written };
+}
+
+function classifyFailure(code, error) {
+  const message = error?.message ?? String(error ?? "");
+  if (code === FAILURE_CODES.QUOTA) return { code, message: "Storage quota exceeded. " + message };
+  if (code === FAILURE_CODES.TOO_LARGE) return { code, message: "Record too large for storage. " + message };
+  if (code === FAILURE_CODES.BLOCKED) return { code, message: "Storage is blocked or unavailable. " + message };
+  return { code: FAILURE_CODES.UNVERIFIED, message: "Storage could not be verified. " + message };
+}
+
+function recordStorageFailure(id, operation, outcome) {
+  const info = classifyFailure(outcome.code, outcome.error);
+  lastStorageFailure = { id, operation, ...info, at: new Date().toISOString() };
+  if (id) failures.set(id, { operation, ...info, at: lastStorageFailure.at });
+  storageState = "error";
+  return { ...info, id, operation, at: lastStorageFailure.at };
+}
+
+function clearStorageFailure(id) {
+  if (id) failures.delete(id);
+  if (!failures.size) {
+    lastStorageFailure = null;
+    if (storageState !== "ok") storageState = "ok";
+  }
+}
+
+// Use the storage candidate's read-back contract, including removals. Throws
+// for transactional callers (imports, commitRecords) which roll back wholesale.
+function writeChecked(key, value) {
+  const outcome = value === null ? attemptRemove(key) : attemptSet(key, value);
+  if (!outcome.ok) {
+    const info = classifyFailure(outcome.code, outcome.error);
+    lastStorageFailure = { id: null, operation: "write", ...info, at: new Date().toISOString() };
+    storageState = "error";
+    throw new Error(info.message);
+  }
+  clearStorageFailure(null);
+  return true;
+}
+
+function persistMap(key, queue) {
+  try {
+    writeChecked(key, queue.size ? JSON.stringify(Object.fromEntries(queue)) : null);
     return true;
   } catch {
     storageState = "error";
@@ -159,27 +571,9 @@ function persistRestorations(queue = restorations) {
   }
 }
 
-function persistRestorationRevisions(queue = restorationRevisions) {
-  try {
-    if (!queue.size) localStorage.removeItem(RESTORATION_REVISIONS_KEY);
-    else localStorage.setItem(RESTORATION_REVISIONS_KEY, JSON.stringify(Object.fromEntries(queue)));
-    return true;
-  } catch {
-    storageState = "error";
-    return false;
-  }
-}
-
-function persistConflicts(queue = conflicts) {
-  try {
-    if (!queue.size) localStorage.removeItem(CONFLICTS_KEY);
-    else localStorage.setItem(CONFLICTS_KEY, JSON.stringify(Object.fromEntries(queue)));
-    return true;
-  } catch {
-    storageState = "error";
-    return false;
-  }
-}
+const persistRestorations = (queue = restorations) => persistMap(RESTORATIONS_KEY, queue);
+const persistRestorationRevisions = (queue = restorationRevisions) => persistMap(RESTORATION_REVISIONS_KEY, queue);
+const persistConflicts = (queue = conflicts) => persistMap(CONFLICTS_KEY, queue);
 
 // IDs whose current active marker came from an authoritative deletion
 // listener snapshot. Those markers override live node notifications in either
@@ -197,6 +591,7 @@ const markerSource = new Map();
 // revision; equal revisions keep provenance; local acknowledgements a snapshot
 // has not caught up with survive a preserveLocal snapshot.
 export function applyDeletionMarkers(list, { authoritative = true, preserveLocal = false } = {}) {
+  requireOpen();
   const incoming = new Map();
   for (const marker of Array.isArray(list) ? list : []) {
     const id = String(marker?.id ?? "");
@@ -224,6 +619,7 @@ export function applyDeletionMarkers(list, { authoritative = true, preserveLocal
     else if (order === 0 && authoritative) markerSource.set(id, "authoritative");
     accepted.add(id);
   }
+  let intentChanged = false;
   const active = new Set();
   authoritativeActive.clear();
   for (const [id, marker] of deletionMarkers) {
@@ -231,34 +627,16 @@ export function applyDeletionMarkers(list, { authoritative = true, preserveLocal
     active.add(id);
     if (markerSource.get(id) === "authoritative") authoritativeActive.add(id);
   }
-  let conflictChanged = false;
-  let restorationChanged = false;
-  let revisionChanged = false;
   for (const [id, marker] of deletionMarkers) {
     if (!isMarkerActive(marker)) continue;
-    if (!restorations.has(id)) continue;
-    const intent = {
-      at: restorations.get(id),
-      revision: restorationRevisions.get(id) ?? null,
-    };
-    if (restorationAuthorized(intent, marker)) continue;
-    // The marker carries a later deletion revision than this restoration was
-    // authorized for. Stop trying to supersede it and keep the local copy.
-    conflicts.set(id, {
-      at: new Date().toISOString(),
-      intentAt: intent.at,
-      boundRevision: intent.revision,
-      markerRevision: activeDeletionRevision(marker),
-    });
-    restorations.delete(id);
-    restorationRevisions.delete(id);
-    conflictChanged = true;
-    restorationChanged = true;
-    revisionChanged = true;
+    const intent = restorationAuthRecord(id);
+    if (!intent) continue;
+    if (!restorationAuthorized(intent, marker)) {
+      if (markRestorationConflict(id, marker, intent.restoreId)) intentChanged = true;
+    } else if (!intent.revision && intent.opId) {
+      if (bindRestorationRevision(id, intent.opId, activeDeletionRevision(marker), intent.restoreId)) intentChanged = true;
+    }
   }
-  if (restorationChanged) persistRestorations();
-  if (revisionChanged) persistRestorationRevisions();
-  if (conflictChanged) persistConflicts();
   let changed = false;
   const keep = [];
   for (const node of nodes) {
@@ -289,7 +667,7 @@ export function applyDeletionMarkers(list, { authoritative = true, preserveLocal
     }
   }
   return {
-    changed: changed || queueChanged || opsChanged || conflictChanged || restorationChanged || revisionChanged,
+    changed: changed || queueChanged || opsChanged || intentChanged,
     markers: new Map(deletionMarkers),
     active,
     accepted,
@@ -298,12 +676,13 @@ export function applyDeletionMarkers(list, { authoritative = true, preserveLocal
 }
 
 export function knownMarker(id) {
+  requireOpen();
   return deletionMarkers.get(id) ?? null;
 }
 
 function persistTombstones(queue = tombstones) {
   try {
-    localStorage.setItem(DELETED_KEY, JSON.stringify([...queue]));
+    writeChecked(DELETED_KEY, JSON.stringify([...queue]));
     return true;
   } catch {
     storageState = "error";
@@ -322,6 +701,7 @@ function cleanDeletionOp(raw) {
       }
     : null;
   return {
+    ...(raw.base && typeof raw.base === "object" ? { base: raw.base } : {}),
     opId: String(raw.opId),
     at: typeof raw.at === "string" ? raw.at : "",
     legacy: raw.legacy === true,
@@ -331,16 +711,7 @@ function cleanDeletionOp(raw) {
   };
 }
 
-function persistDeletionOps(queue = deletionOps) {
-  try {
-    if (!queue.size) localStorage.removeItem(DELETION_OPS_KEY);
-    else localStorage.setItem(DELETION_OPS_KEY, JSON.stringify(Object.fromEntries(queue)));
-    return true;
-  } catch {
-    storageState = "error";
-    return false;
-  }
-}
+const persistDeletionOps = (queue = deletionOps) => persistMap(DELETION_OPS_KEY, queue);
 
 function newDeletionOpId() {
   try {
@@ -366,6 +737,25 @@ function reloadDeletionState() {
   tombstones.clear();
   for (const id of readJSON(DELETED_KEY, []) || []) {
     if (typeof id === "string") tombstones.add(id);
+  }
+  restorations.clear();
+  for (const [id, at] of Object.entries(readJSON(RESTORATIONS_KEY, {}) || {})) {
+    if (typeof id === "string" && typeof at === "string") restorations.set(id, at);
+  }
+  restorationRevisions.clear();
+  for (const [id, raw] of Object.entries(readJSON(RESTORATION_REVISIONS_KEY, {}) || {})) {
+    if (typeof id !== "string") continue;
+    const meta = cleanRestorationMeta(raw, id);
+    if (meta) restorationRevisions.set(id, meta);
+  }
+  for (const id of restorations.keys()) {
+    if (!restorationRevisions.has(id)) {
+      restorationRevisions.set(id, makeRestorationMeta({ opState: "legacy-ambiguous", legacy: true }));
+    }
+  }
+  conflicts.clear();
+  for (const [id, info] of Object.entries(readJSON(CONFLICTS_KEY, {}) || {})) {
+    if (typeof id === "string" && info && typeof info === "object") conflicts.set(id, info);
   }
   deletionOps.clear();
   const stored = readJSON(DELETION_OPS_KEY, {}) || {};
@@ -457,12 +847,14 @@ function retireDeletion(id, expectedOpId = null) {
     nextOps.delete(id);
     const persisted = persistDeletionOps(nextOps);
     deletionOps.delete(id);
+    if (persisted && !get(id) && !restorations.has(id) && !staged.has(id)) queued.delete(id);
     return persisted;
   }
   return true;
 }
 
 export function deletionOperation(id) {
+  requireOpen();
   const op = deletionOps.get(id);
   if (!op) return null;
   return { ...op, context: op.context ? { ...op.context } : null };
@@ -471,7 +863,15 @@ export function deletionOperation(id) {
 // Durably record the operation before any server transaction starts. Returns
 // null when storage refuses the metadata so the caller must not dispatch.
 export function ensureDeletionOperation(id) {
+  requireOpen();
   if (!tombstones.has(id)) return null;
+  // A metadata refusal may leave a live record and an R03 intention.
+  // Retry the whole transition, never just its queue and operation keys.
+  if (get(id)) {
+    const failure = failures.get(id);
+    if (failure?.operation !== "remove" || failure.finalWrite || !remove(id)) return null;
+    return deletionOperation(id);
+  }
   let op = deletionOps.get(id);
   if (op) {
     if (op.lifecycle === "retire" || op.status === "ambiguous") return null;
@@ -481,11 +881,13 @@ export function ensureDeletionOperation(id) {
   }
   if (!persistDeletionOps()) return null;
   if (!persistTombstones()) return null;
-  persistNodes();
+  // Also covers restart after an interrupted create with stale nodes on disk.
+  if (!persistNodes()) return null;
   return deletionOperation(id);
 }
 
 export function markDeletionAmbiguous(id, expectedOpId = null) {
+  requireOpen();
   const op = deletionOps.get(id);
   if (!op) return false;
   if (expectedOpId && op.opId !== expectedOpId) return false;
@@ -495,21 +897,27 @@ export function markDeletionAmbiguous(id, expectedOpId = null) {
 }
 
 export function isPendingDelete(id) {
+  requireOpen();
   return tombstones.has(id);
 }
 
 export function pendingDeletes() {
+  requireOpen();
   return [...tombstones];
 }
 
 export function flushableDeletes() {
+  requireOpen();
   return [...tombstones].filter((id) => {
+    // A refused final write awaits local retry. It must not stall other IDs.
+    if (failures.get(id)?.finalWrite && get(id)) return false;
     const op = deletionOps.get(id);
     return op?.status !== "ambiguous" && op?.lifecycle !== "retire";
   });
 }
 
 export function ambiguousDeletes() {
+  requireOpen();
   const ids = new Set();
   for (const id of tombstones) {
     const op = deletionOps.get(id);
@@ -522,6 +930,7 @@ export function ambiguousDeletes() {
 }
 
 export function dropTombstone(id, expectedOpId = null) {
+  requireOpen();
   return retireDeletion(id, expectedOpId);
 }
 
@@ -553,7 +962,7 @@ function pruneSnapshots() {
     for (let index = localStorage.length - 1; index >= 0; index -= 1) {
       const key = localStorage.key(index);
       if (!key || key === NODES_KEY || key === DELETED_KEY || !SNAPSHOT_KEY.test(key)) continue;
-      localStorage.removeItem(key);
+      removeStorage(key);
       removed.push(key);
     }
   } catch {
@@ -566,6 +975,10 @@ function isQuotaError(error) {
   return error?.name === "QuotaExceededError" || /quota|exceeded/i.test(error?.message ?? "");
 }
 
+export function recordVersion(node) {
+  return String(node.rev ?? 0) + ":" + digestText(canonicalJSON(node));
+}
+
 function digestText(text) {
   let hash = 0x811c9dc5;
   for (let index = 0; index < text.length; index += 1) {
@@ -575,36 +988,29 @@ function digestText(text) {
   return `${text.length}:${(hash >>> 0).toString(16)}`;
 }
 
-// Writes the whole list, and says whether the browser accepted it. A full
-// localStorage is usually an old snapshot, so one is dropped and the write
-// retried once — the import must not look finished while nothing was saved.
-function persistNodes() {
-  const payload = JSON.stringify(nodes);
-  try {
-    localStorage.setItem(NODES_KEY, payload);
-    storageState = "ok";
-    return true;
-  } catch (error) {
-    if (isQuotaError(error) && pruneSnapshots().length) {
-      try {
-        localStorage.setItem(NODES_KEY, payload);
-        storageState = "ok";
-        return true;
-      } catch {
-        /* the payload itself is too large */
-      }
-    }
-    storageState = "error";
+// Writes the whole record list (or an explicitly given list), and says whether
+// the browser accepted it. Verified through runWrites; on refusal the caller
+// sees false and lastStorageFailure carries the classification.
+function persistNodes(list = nodes) {
+  const payload = JSON.stringify(list);
+  const outcome = attemptSet(NODES_KEY, payload);
+  if (!outcome.ok) {
+    recordStorageFailure(list.length && list[0]?.id ? list[0].id : null, "flush", outcome);
     return false;
   }
+  storageState = "ok";
+  if (!failures.size) lastStorageFailure = null;
+  return true;
 }
 
 function persistSettings() {
-  try {
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
-  } catch {
+  const outcome = attemptSet(SETTINGS_KEY, JSON.stringify(settings), { verify: false });
+  if (!outcome.ok) {
+    lastStorageFailure = { id: null, operation: "write", ...classifyFailure(outcome.code, outcome.error), at: new Date().toISOString() };
     storageState = "error";
+    return;
   }
+  if (!failures.size && storageState !== "ok") storageState = "ok";
 }
 
 export function newId() {
@@ -627,10 +1033,53 @@ function cleanRevisions(fr) {
   return entries.length ? Object.fromEntries(entries) : null;
 }
 
+const QUARANTINE_KEY = "sb:v1:quarantined-nodes";
+let quarantine = [];
+let quarantineFailed = false;
+
+export function updateRequired() {
+  return quarantineFailed || quarantine.some(entry => entry.source !== "import" && recordIssue(entry.raw, TYPES));
+}
+
+function protectedId(id) {
+  return quarantine.some(entry => entry.source !== "import" && entry.raw?.id === id);
+}
+
+// Preserve separate versions of the same ID. Only remove a local payload
+// from the working set once the quarantine copy passes storage read-back.
+export function checkRecords(records, source = "remote") {
+  requireOpen();
+  const additions = [];
+  for (const raw of records) {
+    const reason = recordIssue(raw, TYPES);
+    if (reason) additions.push({ id: raw?.id ?? null, source, reason, raw });
+  }
+  if (!additions.length) return true;
+  try {
+    const next = JSON.parse(localStorage.getItem(QUARANTINE_KEY) ?? "[]");
+    if (!Array.isArray(next)) throw Error("Invalid quarantine");
+    const seen = new Set(next.map(entry => JSON.stringify([entry.source, entry.raw])));
+    for (const entry of additions) {
+      const key = JSON.stringify([source, entry.raw]);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      next.push(entry);
+    }
+    writeChecked(QUARANTINE_KEY, JSON.stringify(next));
+    quarantine = next;
+  } catch {
+    quarantineFailed = true;
+    storageState = "error";
+  }
+  return false;
+}
+
 function normalise(raw) {
+  if (recordIssue(raw, TYPES)) throw Error("Unsupported record. Update Second Brain first.");
   const now = new Date().toISOString();
-  const type = TYPES.includes(raw.type) ? raw.type : "thought";
+  const type = raw.type ?? "thought";
   const node = {
+    ...(raw.schemaVersion !== undefined ? { schemaVersion: raw.schemaVersion } : {}),
     id: String(raw.id || newId()),
     title: String(raw.title || "Untitled").trim() || "Untitled",
     type,
@@ -731,6 +1180,10 @@ function recoverRestore(stored) {
       if (intentional && !restorations.has(id)) {
         restorations.set(id, new Date().toISOString());
         restoredChanged = true;
+        if (!restorationRevisions.has(id)) {
+          restorationRevisions.set(id, makeRestorationMeta({ opState: "legacy-ambiguous", legacy: true }));
+          revisionChanged = true;
+        }
       }
     } else {
       if (!tombstones.has(id)) {
@@ -748,7 +1201,7 @@ function recoverRestore(stored) {
     for (const [id, entry] of Object.entries(journal.prior)) {
       if (!entry || typeof entry !== "object") continue;
       const restoration = live.has(id) && typeof entry.restoration === "string" ? entry.restoration : null;
-      const revision = restoration && typeof entry.revision === "string" ? entry.revision : null;
+      const revision = restoration ? cleanRestorationMeta(entry.revision, id) : null;
       const conflict = live.has(id) && entry.conflict && typeof entry.conflict === "object" ? entry.conflict : null;
       const priorOp = entry.deletionOp && typeof entry.deletionOp === "object" ? cleanDeletionOp(entry.deletionOp) : null;
       if (JSON.stringify(deletionOps.get(id) ?? null) !== JSON.stringify(priorOp)) {
@@ -761,7 +1214,7 @@ function recoverRestore(stored) {
         else restorations.set(id, restoration);
         restoredChanged = true;
       }
-      if ((restorationRevisions.get(id) ?? null) !== revision) {
+      if (!sameRestorationMeta(restorationRevisions.get(id) ?? null, revision)) {
         if (revision === null) restorationRevisions.delete(id);
         else restorationRevisions.set(id, revision);
         revisionChanged = true;
@@ -778,21 +1231,35 @@ function recoverRestore(stored) {
   const restoreOk = restoredChanged ? persistRestorations() : true;
   const revisionOk = revisionChanged ? persistRestorationRevisions() : true;
   const conflictOk = conflictChanged ? persistConflicts() : true;
-  if (tombOk && opsOk && restoreOk && revisionOk && conflictOk) localStorage.removeItem(RESTORE_IDS_KEY);
+  if (tombOk && opsOk && restoreOk && revisionOk && conflictOk) removeStorage(RESTORE_IDS_KEY);
 }
 
 export function boot() {
-  const stored = readJSON(NODES_KEY, null);
+  if (!hasLocalOwner()) throw Error("Local ownership required");
+  storeOpen = true;
+  try { return bootOwned(); }
+  catch (error) { closeStore(); throw error; }
+}
+function bootOwned() {
+  const stored = JSON.parse(localStorage.getItem(NODES_KEY) ?? "null");
+  if (stored !== null && !Array.isArray(stored)) throw Error("Unrecognized local record list");
+  quarantine = JSON.parse(localStorage.getItem(QUARANTINE_KEY) ?? "[]");
+  if (!Array.isArray(quarantine)) throw Error("Unrecognized quarantine");
+  quarantineFailed = false;
+  if (stored) checkRecords(stored, "local");
+  if (quarantineFailed) throw Error("Could not preserve unsupported records. Local storage is unchanged.");
   reloadDeletionState();
   recoverRestore(stored);
   settings = { ...DEFAULT_SETTINGS, ...readJSON(SETTINGS_KEY, {}) };
 
   if (Array.isArray(stored) && stored.length) {
-    nodes = stored.map(normalise);
-  } else if (!localStorage.getItem(SEEDED_KEY)) {
+    // V3 receipts hash the full record. Upgrade unstamped records on their
+    // next edit/upload, never by changing a receipt-bound version at boot.
+    nodes = stored.filter(raw => !recordIssue(raw, TYPES)).map(normalise);
+  } else if (!updateRequired() && !localStorage.getItem(SEEDED_KEY)) {
     nodes = seedNodes().map(normalise);
     try {
-      localStorage.setItem(SEEDED_KEY, "1");
+      writeStorage(SEEDED_KEY, "1");
     } catch {
       storageState = "error";
     }
@@ -801,45 +1268,97 @@ export function boot() {
     nodes = [];
   }
 
+  // A live record alongside a pending deletion may be a refused final
+  // write or an interrupted write. Neither authorizes automatic deletion.
+  for (const id of tombstones) {
+    if (!nodes.some(node => node.id === id) || restorations.has(id) || conflicts.has(id)) continue;
+    const failure = recordStorageFailure(id, "remove", {
+      code: FAILURE_CODES.UNVERIFIED, error: Error("Deletion requires explicit retry")
+    });
+    failures.get(id).finalWrite = true;
+  }
   reindexAll();
   if (tombstones.size) {
     const before = nodes.length;
-    nodes = nodes.filter((node) => !tombstones.has(node.id) || restorations.has(node.id) || conflicts.has(node.id));
+    nodes = nodes.filter((node) => !tombstones.has(node.id) || restorations.has(node.id) || conflicts.has(node.id) || failures.get(node.id)?.finalWrite);
     if (nodes.length !== before) reindexAll();
   }
   if (storageState === "ok") persistNodes();
+  loadDraftsAndAcks();
   return { settings: getSettings(), storage: storageState };
+}
+
+// Restores unsaved drafts and upload acknowledgements from durable storage.
+// A refusal here degrades to in-memory drafts (draftsDurable false) rather
+// than blocking boot; the editor retry path still works for this session.
+function loadDraftsAndAcks() {
+  try {
+    const rawDrafts = JSON.parse(localStorage.getItem(DRAFTS_KEY) ?? "[]");
+    if (Array.isArray(rawDrafts)) drafts = new Map(rawDrafts.filter(e => e?.draftId).map(e => [e.draftId, e]));
+  } catch {
+    drafts = new Map();
+    draftsDurable = false;
+  }
+  try {
+    const rawAcks = JSON.parse(localStorage.getItem(SYNC_ACKS_KEY) ?? "[]");
+    if (Array.isArray(rawAcks)) syncAcks = new Map(rawAcks.filter(([id]) => typeof id === "string"));
+  } catch {
+    syncAcks = new Map();
+  }
 }
 
 // One id -> node map over the current store. Snapshot-sized callers (the sync
 // merge) build it once instead of re-deriving it from `all()` per document.
 export function nodeMap() {
+  requireOpen();
   const map = new Map();
   for (const node of nodes) map.set(node.id, node);
   return map;
 }
 
 export function all() {
+  requireOpen();
   return [...nodes].sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
 }
 
 export function allByCreated() {
+  requireOpen();
   return [...nodes].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
 }
 
 export function get(id) {
+  requireOpen();
   return nodes.find((node) => node.id === id) ?? null;
 }
 
 export function findByTitle(title) {
+  requireOpen();
   return nodes.find((node) => titleKey(node.title) === titleKey(title)) ?? null;
 }
 
-// `silent` updates memory only: a bulk import writes a thousand nodes, and one
-// persist plus one repaint per node would repaint the page a thousand times.
+// `silent` stages the edit in a side map: memory stays untouched until
+// flush() proves the write landed, so a bulk batch either appears once or not
+// at all, and a failed flush can never leak into sync or the UI.
 export function save(input, { silent = false } = {}) {
+  requireOpen();
+  return saveDetailed(input, { silent }).node;
+}
+
+// Full-fidelity save for the editor paths: callers keep the draft id and can
+// retry a refused write without re-deriving the record.
+export function saveDetailed(input, { silent = false, draftId = null } = {}) {
+  requireOpen();
+  const retry = draftId && drafts.get(draftId);
+  if (retry && !input.id) input = { ...input, id: retry.id };
   const now = new Date().toISOString();
-  const existing = input.id ? get(input.id) : null;
+  // An undo is an edit of the removed record. Keep unchanged field clocks,
+  // even when the device counter has advanced since the original save.
+  const existing = input.id ? get(input.id) ?? deletionOps.get(input.id)?.base ?? null : null;
+  if (quarantineFailed || protectedId(input.id) || recordIssue(input, TYPES) ||
+      (existing && recordIssue(existing, TYPES))) {
+    return { ok: false, id: input.id, node: null, state: "failed", draftId,
+      draftStored: false, error: "update-required" };
+  }
   const clean = normalise({
     ...(existing ?? {}),
     ...input,
@@ -847,11 +1366,14 @@ export function save(input, { silent = false } = {}) {
     createdAt: existing ? existing.createdAt : input.createdAt || now,
     updatedAt: now,
   });
+  if (existing?.meta?.schemaVersion !== undefined) {
+    clean.meta.schemaVersion ??= existing.meta.schemaVersion;
+  }
   // Ordinary edits never restore a record with an active durable deletion
   // marker. Only an explicit import (restoration intent) may supersede it.
   const marker = deletionMarkers.get(clean.id);
   if (!restorations.has(clean.id) && !conflicts.has(clean.id) && isMarkerActive(marker)) {
-    return null;
+    return { ok: false, id: clean.id, node: null, state: "failed", draftId: null, draftStored: false, error: "deletion-active" };
   }
 
   const map = titleMap(clean);
@@ -862,76 +1384,357 @@ export function save(input, { silent = false } = {}) {
   clean.rev = nextRev(existing);
   const base = stampFields(existing, clean, now);
 
+  if (silent) {
+    const prior = staged.get(base.id);
+    staged.set(base.id, { node: base, input, draftId: draftId || prior?.draftId,
+      opId: deletionOps.get(base.id)?.opId ?? null });
+    return { ok: true, id: base.id, node: base, state: RECORD_STATES.STAGED, draftId: null, draftStored: false, error: null };
+  }
   if (tombstones.has(base.id) || deletionOps.has(base.id)) {
-    // Saving over a pending deletion retires it. The dispatched server
-    // deletion cannot be recalled, so bind a durable restoration intent to
-    // this save first: any session, now or after a reload, must supersede
-    // the authoritative marker with this newer record.
-    const hadIntent = restorations.has(base.id);
-    if (!hadIntent) restorations.set(base.id, now);
-    if (!persistRestorations()) {
-      if (!hadIntent) restorations.delete(base.id);
-      storageState = "error";
-      return null;
-    }
-    if (!retireDeletion(base.id)) {
-      storageState = "error";
-      return null;
-    }
-  }
-
-  const index = nodes.findIndex((node) => node.id === base.id);
-  if (index >= 0) nodes[index] = base;
-  else nodes.unshift(base);
-  if (!silent) {
-    persistNodes();
-    emit();
-  }
-  return base;
-}
-
-// Ends a silent batch: one write, one repaint. Returns whether the browser
-// accepted the write, so a caller can say so instead of failing quietly.
-export function flush() {
-  const saved = persistNodes();
-  emit();
-  return saved;
-}
-
-export function remove(id, { silent = false } = {}) {
-  const before = nodes.length;
-  nodes = nodes.filter((node) => node.id !== id);
-  if (nodes.length !== before) {
-    tombstones.add(id);
-    deletionOps.set(id, createDeletionOperation(id));
-    const hadRestoration = restorations.delete(id);
-    const hadRevision = restorationRevisions.delete(id);
-    if (hadRestoration) persistRestorations();
-    if (hadRevision || hadRestoration) persistRestorationRevisions();
-    if (conflicts.delete(id)) persistConflicts();
-    // The durable create marker is written before the queue entry so recovery
-    // can rebuild a queue entry lost to a partial write; sync still refuses to
-    // dispatch until ensureDeletionOperation verifies both writes were accepted.
-    const opsOk = persistDeletionOps();
-    const queueOk = persistTombstones();
-    if (opsOk || queueOk) {
-      if (!silent) {
-        persistNodes();
-        emit();
-      }
-    } else if (!silent) {
+    // Reuse the C02 journal. A failure must leave the original operation
+    // retryable, including a failure of the final retirement cleanup.
+    try {
+      commitRecords([base], "merge", new Set([base.id]), true);
+      finishSave(base.id, draftId);
       emit();
+      return { ok: true, id: base.id, node: get(base.id), state: RECORD_STATES.SAVED_LOCAL, draftId: null, draftStored: false, error: null };
+    } catch (error) {
+      const failure = recordStorageFailure(base.id, "save", { code: FAILURE_CODES.UNVERIFIED, error });
+      const stored = storeDraft(base.id, input, failure, draftId);
+      return { ok: false, id: base.id, node: null, state: RECORD_STATES.FAILED, draftId: stored.draftId, draftStored: stored.stored, error: failure.message };
     }
-    if (!(opsOk && queueOk)) storageState = "error";
+  }
+
+
+  // Persistence first: the browser must accept the record before memory
+  // changes, so a refused write cannot emit or reach synchronization.
+  const index = nodes.findIndex((node) => node.id === base.id);
+  const nextNodes = [...nodes];
+  if (index >= 0) nextNodes[index] = base;
+  else nextNodes.unshift(base);
+  const outcome = attemptSet(NODES_KEY, JSON.stringify(nextNodes));
+  if (!outcome.ok) {
+    const failure = recordStorageFailure(base.id, "save", outcome);
+    const stored = storeDraft(base.id, input, failure, draftId);
+    return { ok: false, id: base.id, node: null, state: RECORD_STATES.FAILED, draftId: stored.draftId, draftStored: stored.stored, error: failure.message };
+  }
+  nodes = nextNodes;
+  reindexAll();
+  finishSave(base.id, draftId);
+  emit();
+  return { ok: true, id: base.id, node: base, state: RECORD_STATES.SAVED_LOCAL, draftId: null, draftStored: false, error: null };
+}
+
+function finishSave(id, draftId) {
+  staged.delete(id);
+  queued.add(id);
+  clearStorageFailure(id);
+  if (draftId && drafts.get(draftId)?.id === id) clearDraft(draftId);
+}
+
+function storeDraft(id, input, failure, draftId = null) {
+  const entry = {
+    draftId: draftId || `d_${Date.now().toString(36)}${(draftSerial++).toString(36)}`,
+    id,
+    kind: "save",
+    input: { ...input, id },
+    reason: failure.code,
+    message: failure.message,
+    at: failure.at,
+  };
+  drafts.set(entry.draftId, entry);
+  persistDrafts();
+  return { draftId: entry.draftId, stored: drafts.has(entry.draftId) };
+}
+
+function persistDrafts() {
+  const outcome = attemptSet(DRAFTS_KEY, JSON.stringify([...drafts.values()]), { verify: false });
+  if (!outcome.ok) {
+    draftsDurable = false;
+    storageState = "error";
+    return false;
+  }
+  return true;
+}
+
+// Ends a silent batch: one durable write, one repaint. Returns whether the
+// browser accepted the write; a refused flush keeps the edits staged and
+// drafts durable, emits nothing and never lets sync see the records.
+export function flush() {
+  requireOpen();
+  if (!staged.size) return true;
+  if (quarantineFailed || [...staged.keys()].some(protectedId)) return false;
+  const next = mergeStaged();
+  const restoring = new Set();
+  let outcome = { ok: true };
+  for (const [id, entry] of staged) {
+    if ((deletionOps.get(id)?.opId ?? null) !== entry.opId ||
+        (isMarkerActive(deletionMarkers.get(id)) && !restorations.has(id) && !conflicts.has(id))) {
+      outcome = { ok: false, code: FAILURE_CODES.UNVERIFIED, error: new Error("Deletion changed during batch") };
+      break;
+    }
+    if (deletionOps.has(id) || tombstones.has(id)) restoring.add(id);
+  }
+  if (outcome.ok && restoring.size) {
+    try {
+      // Use the same journal as direct undo. Ordinary additions in this
+      // batch must not acquire import or restoration authority.
+      commitRecords(next, "batch", restoring, true);
+    } catch (error) {
+      outcome = { ok: false, code: FAILURE_CODES.UNVERIFIED, error };
+    }
+  } else if (outcome.ok) {
+    outcome = attemptSet(NODES_KEY, JSON.stringify(next));
+    if (outcome.ok) nodes = next;
+  }
+  if (!outcome.ok) {
+    for (const [id, entry] of staged) {
+      const failure = recordStorageFailure(id, "flush", outcome);
+      entry.draftId = storeDraft(id, entry.input, failure, entry.draftId).draftId;
+    }
+    return false;
+  }
+  for (const [id, entry] of staged) finishSave(id, entry.draftId);
+  emit();
+  return true;
+}
+
+function mergeStaged() {
+  const map = new Map();
+  for (const node of nodes) map.set(node.id, node);
+  for (const [id, entry] of staged) map.set(id, entry.node);
+  const next = [...map.values()].map(node => ({ ...node }));
+  reindexAll(next);
+  return next;
+}
+
+// Persistence-first deletion: metadata and the record list are staged and
+// written in one ordered batch (nodes last); memory changes only if every
+// write verified. A refused delete leaves the record exactly as it was,
+// records the failure and returns false. Success returns true.
+export function remove(id, { silent = false } = {}) {
+  requireOpen();
+  if (quarantineFailed || protectedId(id)) return false;
+  const removed = get(id);
+  if (!removed) {
+    // A staged-but-unflushed edit can still be dropped without a durable write.
+    if (staged.delete(id)) clearStorageFailure(id);
+    return true;
+  }
+  const retry = tombstones.has(id) && deletionOps.get(id)?.lifecycle === "create";
+  const nextNodes = nodes.filter((node) => node.id !== id);
+  const nextOps = new Map(deletionOps);
+  if (!retry) nextOps.set(id, { ...createDeletionOperation(id), base: removed });
+  const hadRestoration = restorations.has(id);
+  const hadRevision = restorationRevisions.has(id);
+  const nextRestorations = new Map(restorations);
+  nextRestorations.delete(id);
+  const nextRevisions = new Map(restorationRevisions);
+  nextRevisions.delete(id);
+  const hadConflict = conflicts.has(id);
+  const nextConflicts = new Map(conflicts);
+  nextConflicts.delete(id);
+
+  // The durable create marker is written before the queue entry so recovery
+  // can rebuild a queue entry lost to a partial write; sync still refuses to
+  // dispatch until ensureDeletionOperation verifies both writes were accepted.
+  const outcome = runWrites([
+    ...(hadRestoration ? [{ key: RESTORATIONS_KEY, value: JSON.stringify(Object.fromEntries(nextRestorations)) }] : []),
+    ...(hadRevision || hadRestoration ? [{ key: RESTORATION_REVISIONS_KEY, value: JSON.stringify(Object.fromEntries(nextRevisions)) }] : []),
+    ...(hadConflict ? [{ key: CONFLICTS_KEY, value: JSON.stringify(Object.fromEntries(nextConflicts)) }] : []),
+    { key: DELETION_OPS_KEY, value: JSON.stringify(Object.fromEntries(nextOps)) },
+    { key: DELETED_KEY, value: JSON.stringify([...new Set([...tombstones, id])]) },
+    { key: NODES_KEY, value: JSON.stringify(nextNodes) },
+  ]);
+  if (!outcome.ok) {
+    // Keep the R03 intention and its identity, but never publish a failed
+    // removal. A refused final record write requires an explicit retry.
+    recordStorageFailure(id, "remove", outcome);
+    failures.get(id).finalWrite = outcome.failedKey === NODES_KEY;
+    tombstones.add(id);
+    deletionOps.set(id, nextOps.get(id));
+    return false;
+  }
+
+  nodes = nextNodes;
+  reindexAll();
+  tombstones.add(id);
+  deletionOps.set(id, nextOps.get(id));
+  if (hadRestoration) restorations.delete(id);
+  if (hadRevision || hadRestoration) restorationRevisions.delete(id);
+  if (hadConflict) conflicts.delete(id);
+  staged.delete(id);
+  failures.delete(id);
+  queued.delete(id);
+  drafts = new Map([...drafts].filter(([, entry]) => entry.id !== id));
+  persistDrafts();
+  clearStorageFailure(id);
+  if (!silent) emit();
+  return true;
+}
+
+// Per-record truth for the settings banner and editor retry flows.
+export function recordState(id) {
+  requireOpen();
+  const node = get(id);
+  if (!node && !staged.has(id)) {
+    if (failures.has(id)) return RECORD_STATES.FAILED;
+    if (drafts && [...drafts.values()].some((entry) => entry.id === id)) return RECORD_STATES.FAILED;
+    return null;
+  }
+  if (failures.has(id)) return RECORD_STATES.FAILED;
+  if (staged.has(id)) return RECORD_STATES.STAGED;
+  const node0 = node ?? staged.get(id).node;
+  if (queued.has(id)) return RECORD_STATES.PENDING_SYNC;
+  const ack = syncAcks.get(id);
+  if (ack !== undefined) {
+    if (Number(ack?.revision ?? -1) >= Number(node0.rev ?? 0)) return RECORD_STATES.SYNCED;
+    return RECORD_STATES.PENDING_SYNC;
+  }
+  return RECORD_STATES.SAVED_LOCAL;
+}
+
+export function failureInfo(id) {
+  requireOpen();
+  return failures.get(id) ?? null;
+}
+
+export function failuresList() {
+  requireOpen();
+  return [...failures.entries()].map(([id, info]) => ({ id, ...info }));
+}
+
+export function lastStorageError() {
+  return lastStorageFailure ? { ...lastStorageFailure } : null;
+}
+
+export function onStorageEvent(fn) {
+  storageEventSubscribers.add(fn);
+  return () => storageEventSubscribers.delete(fn);
+}
+
+function emitStorageEvent(event) {
+  for (const fn of storageEventSubscribers) {
+    try { fn(event); } catch { /* a listener must never break persistence */ }
+  }
+}
+
+// Sync-side hooks. markQueued is called by the sync subscriber when a save
+// lands; markSynced only on an acknowledged upload with its exact revision —
+// a stale revision can never retire the pending state (receipt identity is
+// still checked by sync itself; this map never replaces that safeguard).
+export function markQueued(ids) {
+  requireOpen();
+  for (const id of Array.isArray(ids) ? ids : [ids]) {
+    if (failures.has(id) || staged.has(id)) continue;
+    if (get(id) || tombstones.has(id)) queued.add(id);
+  }
+}
+
+export function markSynced(id, revision = null) {
+  requireOpen();
+  // Deletions are settled by their operation identity in retireDeletion.
+  // A revisionless acknowledgement must never consume a live edit.
+  const node = get(id);
+  if (!node || revision == null || revision !== node.rev || tombstones.has(id)
+      || restorations.has(id) || conflicts.has(id) || failures.has(id) || staged.has(id)) return false;
+  const current = syncAcks.get(id);
+  if (current?.revision > revision) return false;
+  syncAcks.set(id, { revision, at: new Date().toISOString() });
+  queued.delete(id);
+  persistSyncAcks();
+  return true;
+}
+
+// Ids persisted locally but not yet acknowledged by sync. Refused writes are
+// deliberately excluded: a record the browser would not store must never be
+// uploaded (their state is reported by recordState/failureInfo and their
+// content lives in retryable drafts).
+export function pendingSyncIds() {
+  requireOpen();
+  return [...queued];
+}
+
+function persistSyncAcks() {
+  attemptSet(SYNC_ACKS_KEY, JSON.stringify([...syncAcks.entries()]), { verify: false });
+}
+
+// Draft retry without duplicating ids: the failed attempt's record id is
+// reused, so a retried save orders above the refused one and sync never sees
+// two records for one edit.
+export function retrySave(draftId) {
+  requireOpen();
+  const entry = drafts.get(draftId);
+  if (!entry) return { ok: false, id: null, node: null, state: RECORD_STATES.FAILED, draftId: null, draftStored: false, error: "draft-not-found" };
+  return saveDetailed({ ...entry.input, id: entry.id }, { draftId });
+}
+
+export function pendingDrafts() {
+  requireOpen();
+  return [...drafts.values()];
+}
+
+// Worker activation must not discard edits that exist only in this tab.
+// Durable queues and drafts are safe to leave for the next boot.
+export function canReloadForUpdate() {
+  requireOpen();
+  if (staged.size || quarantineFailed || [...failures.values()].some(f => f.operation === "remove" && f.finalWrite)) return false;
+  try {
+    if (drafts.size && localStorage.getItem(DRAFTS_KEY) !== JSON.stringify([...drafts.values()])) return false;
+    const persisted = JSON.parse(localStorage.getItem(DELETION_OPS_KEY) ?? "{}");
+    for (const [id, op] of deletionOps) {
+      if (persisted[id]?.opId !== op.opId) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function draftById(draftId) {
+  requireOpen();
+  return drafts.get(draftId) ?? null;
+}
+
+export function clearDraft(draftId) {
+  requireOpen();
+  if (!drafts.delete(draftId)) return false;
+  persistDrafts();
+  return true;
+}
+
+function clearDraftsForRecord(id) {
+  const kept = [...drafts].filter(([, entry]) => entry.id !== id);
+  if (kept.length !== drafts.size) {
+    drafts = new Map(kept);
+    persistDrafts();
   }
 }
 
 // Apply documents that came from Firestore. The newer updatedAt wins on both
 // sides, and a soft-deleted document removes the node here too — otherwise the
 // next snapshot would bring back something deleted on the other device.
+export function adoptRestoration(expected, committed) {
+  requireOpen();
+  if (!checkRecords([committed]) || protectedId(committed.id)) return false;
+  if (!expected || expected.id !== committed.id || get(expected.id) !== expected
+    || tombstones.has(expected.id) || authoritativeActive.has(expected.id)) return false;
+  const next = normalise(committed);
+  const records = nodes.map(n => n === expected ? next : n);
+  try { writeChecked(NODES_KEY, JSON.stringify(records)); }
+  catch { storageState = "error"; return false; }
+  nodes = records;
+  adoptRev(next.rev);
+  storageState = "ok";
+  emit();
+  return true;
+}
+
 export function applyRemote(list) {
+  requireOpen();
   const docs = Array.isArray(list) ? list : [];
   if (!docs.length) return false;
+  if (!checkRecords(docs) || docs.some(doc => protectedId(doc.id))) return false;
   // One id -> node map for the whole batch: updates keep their position, new
   // ids append and deletes drop out, so the rebuilt list matches the old
   // per-document array surgery in exactly one pass.
@@ -950,7 +1753,7 @@ export function applyRemote(list) {
     }
     // Deleted here but the delete has not reached Firestore yet: a snapshot from
     // before that delete must not put the node back on screen.
-    if (tombstones.has(id)) continue;
+    if (tombstones.has(id) || conflicts.has(id)) continue;
     const incoming = normalise(raw);
     adoptRev(incoming.rev);
     // A listener-confirmed active marker wins over a live node notification
@@ -977,6 +1780,7 @@ export function applyRemote(list) {
 }
 
 export function backlinksOf(node) {
+  requireOpen();
   if (!node) return [];
   const key = titleKey(node.title);
   return nodes.filter((other) => {
@@ -988,6 +1792,7 @@ export function backlinksOf(node) {
 }
 
 export function outgoingLinks(node) {
+  requireOpen();
   if (!node) return [];
   return node.links.map((link) => ({
     ...link,
@@ -998,20 +1803,24 @@ export function outgoingLinks(node) {
 // Relation and rollup logic lives in para.js so the Brain Agent can use it
 // without a storage module; here it is bound to the live node list.
 export function linkedWith(node, types = null) {
+  requireOpen();
   return linkedWithIn(node, nodes, types);
 }
 
 export function nodesOfType(type) {
+  requireOpen();
   return all().filter((node) => node.type === type);
 }
 
 // Live rollup, recomputed on every render and never persisted: completed linked
 // tasks over all linked tasks. Notion's rollup computes the same number.
 export function projectProgress(project) {
+  requireOpen();
   return progressIn(project, nodes);
 }
 
 export function danglingLinks() {
+  requireOpen();
   const seen = new Map();
   for (const node of nodes) {
     for (const link of node.links) {
@@ -1025,6 +1834,7 @@ export function danglingLinks() {
 }
 
 export function stats() {
+  requireOpen();
   const tags = new Set();
   let links = 0;
   const byType = Object.fromEntries(TYPES.map((type) => [type, 0]));
@@ -1037,10 +1847,12 @@ export function stats() {
 }
 
 export function getSettings() {
+  requireOpen();
   return { ...settings };
 }
 
 export function setSettings(patch) {
+  requireOpen();
   settings = { ...settings, ...patch };
   persistSettings();
   emit();
@@ -1048,14 +1860,19 @@ export function setSettings(patch) {
 }
 
 export function hasKey(name) {
+  requireOpen();
   return Boolean(String(settings[name] ?? "").trim());
 }
 
 export function storageStatus() {
+  for (const [id, failure] of failures) {
+    if (failure.finalWrite && tombstones.has(id) && get(id)) return "error";
+  }
   return storageState;
 }
 
 export function exportData({ includeKeys = false } = {}) {
+  requireOpen();
   const payload = {
     app: "second-brain",
     version: 1,
@@ -1067,24 +1884,38 @@ export function exportData({ includeKeys = false } = {}) {
 }
 
 export function importData(payload, { mode = "replace" } = {}) {
+  requireOpen();
+  const incoming = Array.isArray(payload) ? payload : payload?.nodes;
+  if (updateRequired() || (Array.isArray(incoming) && !checkRecords(incoming, "import"))) {
+    throw Error("Unsupported records. Import stopped. Update Second Brain first.");
+  }
+  throw Error("Import paused until coordinated recovery is available.");
+}
+
+function commitRecords(payload, mode, savingIds = null, silent = false) {
   const incoming = Array.isArray(payload) ? payload : payload?.nodes;
   if (!Array.isArray(incoming)) {
     throw new Error("That file has no nodes array.");
   }
   const existingIds = new Set(nodes.map(node => node.id));
-  const clean = incoming.map(normalise);
+  const preparedBatch = savingIds && mode === "batch";
+  const clean = preparedBatch ? incoming : incoming.map(normalise);
   let nextNodes = clean;
-  if (mode !== "replace") {
+  if (mode !== "replace" && !preparedBatch) {
     // Reindexing mutates content, links and tags. Leave live records untouched.
-    const byId = new Map(nodes.map(node => [node.id, { ...node }]));
+    const byId = new Map(nodes.map(node => [node.id, savingIds ? node : { ...node }]));
     for (const node of clean) byId.set(node.id, node);
     nextNodes = [...byId.values()];
   }
-  reindexAll(nextNodes);
+  if (!savingIds) reindexAll(nextNodes);
   const live = new Set(nextNodes.map(node => node.id));
   const nextDeletes = new Set(tombstones);
   const restoredIds = [];
+  // A still-visible failed removal is not an implicit undo when merging
+  // unrelated records. Only IDs supplied by this action may retire it.
+  const importedSet = savingIds ?? new Set(clean.map(node => node.id));
   for (const id of live) {
+    if (!importedSet.has(id)) continue;
     if (nextDeletes.delete(id)) restoredIds.push(id);
   }
   const removedIds = [];
@@ -1129,22 +1960,40 @@ export function importData(payload, { mode = "replace" } = {}) {
   // restoration. New ids from an import are recorded too, and sync clears the
   // intent once no cloud marker is active for them.
   const restoredSet = new Set(restoredIds);
-  const importedSet = new Set(clean.map(node => node.id));
   for (const id of live) {
     const explicit = importedSet.has(id)
       && (restoredSet.has(id) || !existingIds.has(id) || conflicts.has(id));
     if (!explicit) continue;
     nextConflicts.delete(id);
-    if (nextRestorations.has(id)) continue;
+    const priorOp = previousOps.get(id);
+    if (nextRestorations.has(id) && nextRevisions.has(id) && !priorOp) continue;
     nextRestorations.set(id, now);
     const marker = deletionMarkers.get(id);
-    if (isMarkerActive(marker)) nextRevisions.set(id, activeDeletionRevision(marker));
-    else nextRevisions.delete(id);
+    if (isMarkerActive(marker)) {
+      nextRevisions.set(id, makeRestorationMeta({
+        revision: activeDeletionRevision(marker),
+        opId: activeDeletionOpId(marker),
+        opState: "bound-revision",
+        legacy: false,
+      }));
+    } else if (priorOp) {
+      if (!priorOp.legacy && priorOp.opId) {
+        nextRevisions.set(id, makeRestorationMeta({
+          opId: priorOp.opId,
+          opState: "pending-op",
+          legacy: false,
+        }));
+      } else {
+        nextRevisions.set(id, makeRestorationMeta({ opState: "legacy-ambiguous", legacy: true }));
+      }
+    } else {
+      nextRevisions.set(id, makeRestorationMeta({ opState: "new-import", legacy: false }));
+    }
   }
   const restorationsChanged = nextRestorations.size !== restorations.size
     || [...nextRestorations].some(([id, at]) => restorations.get(id) !== at);
   const revisionsChanged = nextRevisions.size !== restorationRevisions.size
-    || [...nextRevisions].some(([id, revision]) => restorationRevisions.get(id) !== revision);
+    || [...nextRevisions].some(([id, meta]) => !sameRestorationMeta(restorationRevisions.get(id), meta));
   const conflictsChanged = nextConflicts.size !== conflicts.size
     || [...nextConflicts].some(([id, info]) => JSON.stringify(conflicts.get(id)) !== JSON.stringify(info));
   const includeSettings = payload?.settings && typeof payload.settings === "object";
@@ -1174,8 +2023,9 @@ export function importData(payload, { mode = "replace" } = {}) {
   const undo = [];
   const stage = (key, value) => {
     const previous = localStorage.getItem(key);
-    localStorage.setItem(key, value);
+    writeStorage(key, value);
     undo.push([key, previous]);
+    if (localStorage.getItem(key) !== value) throw new Error("Unverified restore");
   };
   try {
     if (hasJournal) {
@@ -1191,6 +2041,13 @@ export function importData(payload, { mode = "replace" } = {}) {
     }
     stage(SEEDED_KEY, "1");
     if (includeSettings) stage(SETTINGS_KEY, JSON.stringify(nextSettings));
+    if (savingIds && [...savingIds].some(id => previousOps.has(id))) {
+      const retiring = new Map(previousOps);
+      for (const id of savingIds) {
+        if (previousOps.has(id)) retiring.set(id, { ...previousOps.get(id), lifecycle: "retire" });
+      }
+      stage(DELETION_OPS_KEY, JSON.stringify(Object.fromEntries(retiring)));
+    }
     stage(DELETED_KEY, JSON.stringify([...nextDeletes]));
     if (opsChangedIds.length) {
       stage(DELETION_OPS_KEY, nextOps.size ? JSON.stringify(Object.fromEntries(nextOps)) : "{}");
@@ -1204,15 +2061,14 @@ export function importData(payload, { mode = "replace" } = {}) {
     if (conflictsChanged) {
       stage(CONFLICTS_KEY, nextConflicts.size ? JSON.stringify(Object.fromEntries(nextConflicts)) : "{}");
     }
-    localStorage.setItem(NODES_KEY, targetNodes);
+    stage(NODES_KEY, targetNodes);
   } catch {
     storageState = "error";
     let incomplete = false;
     for (const [key, previous] of undo.reverse()) {
       if (key === RESTORE_IDS_KEY && incomplete) break;
       try {
-        if (previous === null) localStorage.removeItem(key);
-        else localStorage.setItem(key, previous);
+        writeChecked(key, previous);
       } catch {
         incomplete = true;
       }
@@ -1236,12 +2092,17 @@ export function importData(payload, { mode = "replace" } = {}) {
   if (revisionsChanged && !restorationRevisions.size) persistRestorationRevisions();
   if (conflictsChanged && !conflicts.size) persistConflicts();
   storageState = "ok";
-  if (hasJournal) localStorage.removeItem(RESTORE_IDS_KEY);
-  emit();
+  if (hasJournal) {
+    try { writeChecked(RESTORE_IDS_KEY, null); }
+    catch { storageState = "error"; }
+  }
+  if (!silent) emit();
   return nodes.length;
 }
 
 export function clearAll() {
+  requireOpen();
+  if (updateRequired()) return false;
   for (const node of nodes) {
     tombstones.add(node.id);
     deletionOps.set(node.id, createDeletionOperation(node.id));
@@ -1264,7 +2125,7 @@ export function clearAll() {
   if (opsOk || queueOk) persistNodes();
   else storageState = "error";
   try {
-    localStorage.setItem(SEEDED_KEY, "1");
+    writeStorage(SEEDED_KEY, "1");
   } catch {
     /* ignore */
   }
@@ -1272,3 +2133,127 @@ export function clearAll() {
 }
 
 export { TYPES };
+
+// Read-only detached state for the preview coordinator. Never exposes settings.
+export function captureBackupLocalState(uid) {
+  requireOpen();
+  if (!hasLocalOwner(uid)) throw Error("Account ownership changed");
+  const copy = value => JSON.parse(JSON.stringify(value));
+  // The sync queue can contain deletions as well as live writes. Archive the
+  // former through their original tombstone and operation, never as upserts.
+  const liveIds = new Set(nodes.map(n => n.id));
+  const pendingUpsertIds = [];
+  for (const id of queued) {
+    if (tombstones.has(id)) {
+      if (!deletionOps.get(id)?.opId) throw Error("Unexplained queued deletion");
+    } else {
+      if (!liveIds.has(id) || deletionOps.has(id)) throw Error("Unexplained queued operation");
+      pendingUpsertIds.push(id);
+    }
+  }
+  const persistedCounter = Number(localStorage.getItem(REV_SEQ_KEY) ?? 0);
+  const counters = [persistedCounter, revSeq ?? 0];
+  if (counters.some(v => !Number.isSafeInteger(v) || v < 0)) throw Error("Invalid revision counter");
+  let revisionHighWater = Math.max(...counters);
+  // Remote merges can advance records without persisting the device counter.
+  // The exported high-water mark must cover the exact captured revisions.
+  for (const node of [...nodes, ...[...staged.values()].map(entry => entry.node)]) {
+    for (const rev of [node?.rev, ...Object.values(node?.fr ?? {})]) {
+      if (rev === undefined) continue;
+      if (!Number.isSafeInteger(rev) || rev < 0) throw Error("Invalid captured revision");
+      revisionHighWater = Math.max(revisionHighWater, rev);
+    }
+  }
+  return copy({
+    nodes, deletionMarkers:[...deletionMarkers.values()],
+    pending:{deletedIds:[...tombstones], deletionOps:Object.fromEntries(deletionOps),
+      restorations:Object.fromEntries(restorations),
+      restorationRevisions:Object.fromEntries(restorationRevisions),
+      conflicts:Object.fromEntries(conflicts), pendingUpsertIds},
+    stagedIds:[...staged.keys()], stagedRecords:[...staged.entries()].map(([id,value]) => ({id,...value})), drafts:[...drafts.values()],
+    failures:[...failures.values()], quarantined:quarantine,
+    updateRequired:updateRequired(), storageError:storageStatus() !== "ok" || !draftsDurable,
+    revisionHighWater
+  });
+}
+export function backupOwnershipEvidence(uid) {
+  requireOpen();
+  if (!hasLocalOwner(uid)) throw Error("Account ownership changed");
+  return ownerGrant.raw;
+}
+
+// A read-only view of the actual session lease. It expires on takeover or close.
+export function captureBackupWriterLease(uid) {
+  requireOpen();
+  const lease = writerLease;
+  if (!hasLocalOwner(uid) || !lease?.current()) throw Error("Writer authority required");
+  return {generation:lease.generation, current:() =>
+    writerLease === lease && hasLocalOwner(uid) && lease.current()};
+}
+
+// Stage 8J.5D. Capture only while the ordinary writer is verified. The returned
+// reader never boots, repairs or writes the store. The exclusive handoff must
+// recheck matches() before using it.
+export function captureRecoveryDurableSnapshot(uid) {
+  const state = captureBackupLocalState(uid);
+  if (state.storageError || state.stagedIds.length || state.failures.length ||
+      !Array.isArray(state.pending.pendingUpsertIds)) throw Error("Unsettled local writes");
+  const keys = [NODES_KEY, DELETED_KEY, DELETION_OPS_KEY, RESTORE_IDS_KEY,
+    RESTORATIONS_KEY, RESTORATION_REVISIONS_KEY, CONFLICTS_KEY, DRAFTS_KEY,
+    QUARANTINE_KEY, SYNC_ACKS_KEY, REV_SEQ_KEY, "sb:v1:restore-checks:" + uid];
+  const raw = keys.map(key => localStorage.getItem(key));
+  const read = (key, fallback) => {
+    const value = raw[keys.indexOf(key)];
+    return value === null ? fallback : JSON.parse(value);
+  };
+  const same = (a,b) => canonicalJSON(a) === canonicalJSON(b);
+  if (read(RESTORE_IDS_KEY, null) !== null ||
+      !same(read(NODES_KEY, []), state.nodes) ||
+      !same(read(DELETED_KEY, []), state.pending.deletedIds) ||
+      !same(read(DELETION_OPS_KEY, {}), state.pending.deletionOps) ||
+      !same(read(RESTORATIONS_KEY, {}), state.pending.restorations) ||
+      !same(read(RESTORATION_REVISIONS_KEY, {}), state.pending.restorationRevisions) ||
+      !same(read(CONFLICTS_KEY, {}), state.pending.conflicts) ||
+      !same(read(DRAFTS_KEY, []), state.drafts) ||
+      !same(read(QUARANTINE_KEY, []), state.quarantined))
+    throw Error("Local recovery snapshot is not durably verified");
+  // Reconstruct possible pending live revisions from durable acknowledgements.
+  // The in-memory queue is empty after boot. Missing or inconsistent receipts
+  // never prove synchronization. Restoration receipts are separate sync guards.
+  const pairs = (key, valid) => {
+    const entries = read(key, []);
+    if (!Array.isArray(entries)) throw Error("Invalid synchronization evidence");
+    const result = new Map();
+    for (const pair of entries) {
+      if (!Array.isArray(pair) || pair.length !== 2 || typeof pair[0] !== "string" ||
+          !pair[0] || result.has(pair[0]) || !valid(pair[1]))
+        throw Error("Invalid synchronization evidence");
+      result.set(pair[0], pair[1]);
+    }
+    return result;
+  };
+  const acks = pairs(SYNC_ACKS_KEY, ack => !!ack && Number.isSafeInteger(ack.revision) && ack.revision >= 0);
+  const receipts = pairs("sb:v1:restore-checks:" + uid, value => typeof value === "string" && !!value);
+  const pendingIds = new Set(state.pending.pendingUpsertIds);
+  for (const node of state.nodes) {
+    if (!Number.isSafeInteger(node.rev) || node.rev < 1 || acks.get(node.id)?.revision !== node.rev)
+      pendingIds.add(node.id);
+  }
+  state.pending.pendingUpsertIds = [...pendingIds];
+  state.restorationReceipts = Object.fromEntries(receipts);
+  // Deletion markers are held in memory by the current store. They are not a
+  // complete durable history and cannot authorize publication.
+  state.markerCoverage = "memory-only";
+  const matches = () => {
+    try { return keys.every((key,i) => localStorage.getItem(key) === raw[i]); }
+    catch { return false; }
+  };
+  if (!matches()) throw Error("Local recovery snapshot changed");
+  return Object.freeze({
+    matches,
+    inspect() {
+      if (!matches()) throw Error("Local recovery snapshot changed");
+      return JSON.parse(JSON.stringify(state));
+    }
+  });
+}

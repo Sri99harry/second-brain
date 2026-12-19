@@ -55,7 +55,7 @@ function sandboxUnavailable(binary) {
 }
 const chromeFlags = sandboxUnavailable(chrome) ? ["--no-sandbox"] : [];
 const files = new Map();
-for (const name of ["store", "sync", "sync-core", "parser", "catalog", "util", "para"]) {
+for (const name of ["store", "sync", "sync-core", "version-check", "parser", "catalog", "util", "para"]) {
   files.set("/js/" + name + ".js", readFileSync(new URL("../../js/" + name + ".js", import.meta.url)));
 }
 files.set("/js/seed.js", "export function seedNodes(){throw Error('Unexpected seed')}");

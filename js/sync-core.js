@@ -338,7 +338,7 @@ function markerHistory(marker) {
 // Canonical JSON: object keys sorted recursively, arrays kept in order, and
 // values serialized with JSON semantics so only property insertion order is
 // ignored. Different values, fields or revision histories stay distinct.
-function canonicalJSON(value) {
+export function canonicalJSON(value) {
   if (value === null) return "null";
   const type = typeof value;
   if (type === "string" || type === "boolean") return JSON.stringify(value);
@@ -393,18 +393,38 @@ export function activeDeletionAt(marker) {
   return marker.deletedAt == null ? null : String(marker.deletedAt);
 }
 
-// Restoration authorization is bound to the deletion revision it was created
-// for. Unbound intent (offline/legacy) may only supersede a deletion that is
-// not newer than the intent itself.
+export function activeDeletionOpId(marker) {
+  if (!isMarkerActive(marker)) return null;
+  const revisions = Array.isArray(marker.revisions) ? marker.revisions : [];
+  for (let i = revisions.length - 1; i >= 0; i--) {
+    if (revisions[i]?.action === "deleted") {
+      return typeof revisions[i].opId === "string" && revisions[i].opId ? revisions[i].opId : null;
+    }
+  }
+  return null;
+}
+
+// Restoration authorization requires either an exact observed deletion revision
+// or a matching committed operation identity. Bare timestamps, cancelled ops,
+// unbacked new imports and ambiguous legacy intents never authorize superseding
+// an active deletion marker.
 export function restorationAuthorized(intent, marker) {
   if (!isMarkerActive(marker)) return true;
-  if (!intent) return false;
-  const revision = typeof intent === "string" ? null : intent.revision ?? null;
-  const at = typeof intent === "string" ? intent : intent.at ?? "";
-  if (revision) return activeDeletionRevision(marker) === revision;
-  const deletedAt = activeDeletionAt(marker);
-  if (!deletedAt) return false;
-  return time(deletedAt) <= time(at);
+  if (!intent || typeof intent !== "object") return false;
+  if (intent.cancelled || intent.opState === "cancelled") return false;
+  if (intent.legacy || intent.ambiguous || intent.opState === "legacy-ambiguous" || intent.opState === "new-import") {
+    return false;
+  }
+  if (intent.revision) {
+    const markerOpId = activeDeletionOpId(marker);
+    return activeDeletionRevision(marker) === intent.revision
+      && (!intent.opId || !markerOpId || intent.opId === markerOpId);
+  }
+  if (intent.opId) {
+    const markerOpId = activeDeletionOpId(marker);
+    return Boolean(markerOpId && markerOpId === intent.opId);
+  }
+  return false;
 }
 
 // Durable deletion markers live outside the node document so an old copy of a
@@ -542,9 +562,11 @@ export function planLocalWrites(localNodes, remoteState, { blocked = null, resto
       ? id => Object.prototype.hasOwnProperty.call(restorations, id)
       : () => false;
   return (localNodes || []).filter((node) => {
-    if (blocked && blocked.has(node.id) && !restoring(node.id)) return false;
+    const isBlocked = Boolean(blocked && blocked.has(node.id));
+    if (isBlocked && !restoring(node.id)) return false;
     const seen = remoteState.get(node.id);
     if (seen === undefined) return true;
+    if (isBlocked && restoring(node.id)) return true;
     if (typeof seen === "string") return isNewer(node.updatedAt, seen);
     if (!seen || seen.deleted) return true;
     if (!hasFieldStamps(node) || !hasFieldStamps(seen)) {
