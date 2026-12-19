@@ -4,6 +4,7 @@ import {withControlledRecoveryHandoff} from "./recovery-handoff.mjs";
 import {createRecoveryPublication} from "./recovery-publication.mjs";
 import {createVerifiedRecoveryCoordinator} from "./recovery-proofs.mjs";
 import {bindSourceProvenance} from "./recovery-source.mjs";
+import {bindAttemptProvenance} from "./recovery-attempt.mjs";
 import {bindManifestOperations} from "./recovery-manifest.mjs";
 import {createRecoveryCoordinator} from "./recovery-journal.mjs";
 import {authorizeLocalOwner,boot,closeStore,waitForWriterRelease,captureRecoveryDurableSnapshot,saveDetailed,markSynced,pendingSyncIds} from "../js/store.js";
@@ -57,13 +58,23 @@ async function signedFixture(run) {
       policy:"additions-only",issuer,uid,operationId,sourceDigest,...fields}));
     return Buffer.from(await crypto.subtle.sign({name:"ECDSA",hash:"SHA-256"},keys.privateKey,bytes)).toString("hex");
   }
-  const prepare=bindSourceProvenance({issuer,readServerEvidence:async()=>({
-    uid,grant:{uid,operationId,active:true,policy:"additions-only",sourceDigest,candidateIds:[id]},
+  const server={
+    uid,grant:{uid,operationId,storageGeneration:4,active:true,policy:"additions-only",sourceDigest,candidateIds:[id]},
     snapshot:{uid,atomic:true,nodesComplete:true,durableMarkerCoverage:"complete",fromCache:false,
       hasPendingWrites:false,backupId:"file-42",exportedAt:at,
       data:{nodes:[node],deletionMarkers:[],pending,revisionHighWater:2}}
-  })});
+  };
+  const prepare=bindSourceProvenance({issuer,readServerEvidence:async()=>server});
   const sourceSignature=await sign(await prepare(operationId,backupInput));
+  const attempt={uid,operationId,sourceDigest,storageGeneration:4,id,contentDigest,attemptId:"first",
+    atomic:true,closed:true,immutable:true,lateCommitFenced:true,durableMarkerCoverage:"complete",
+    fromCache:false,hasPendingWrites:false,result:"created",before:{node:null,marker:null},after:{node,marker:null}};
+  const prepareAttempt=bindAttemptProvenance({issuer,uid,operationId,sourceDigest,storageGeneration:4,
+    backupInput,readServerEvidence:async(...args)=>{
+      assert.deepEqual(args,[operationId,"first"]);
+      return {...server,attempt};
+    }});
+  const serverProof=async()=>sign(await prepareAttempt("first"));
   const locks={request:async(name,options,fn)=>fn({name})};
   const bind=options=>createVerifiedRecoveryCoordinator({uid,operationId,issuer,sourceDigest,
     publicKey:keys.publicKey,locks,...options});
@@ -94,7 +105,7 @@ async function signedFixture(run) {
       return c.markInFlight({...common,journal,id,attemptId:"first"});
     };
     const receipt=fields=>sign({id,attemptId:"first",contentDigest,attemptClosed:true,...fields});
-    await run({bind,start,receipt,common,input,id,node,disk,sourceSignature});
+    await run({bind,start,receipt,common,input,id,node,disk,sourceSignature,server,attempt,prepareAttempt,serverProof});
   });
 }
 
@@ -128,7 +139,7 @@ test("recomputing the journal digest cannot authenticate a replaced receipt",asy
 });
 
 test("interrupted create stays unresolved until the exact closed attempt is proven",async()=>{
-  await signedFixture(async({bind,start,common,receipt,id,node})=>{
+  await signedFixture(async({bind,start,common,receipt,id,node,serverProof})=>{
     await start();
     const c=bind();
     let journal=await c.reloadJournal(common);
@@ -141,7 +152,7 @@ test("interrupted create stays unresolved until the exact closed attempt is prov
       journal=await c.reconcileUnresolved({...common,journal,id,observation,proof});
       assert.equal(journal.items[0].state,"unresolved");
     }
-    journal=await c.reconcileUnresolved({...common,journal,id,observation,proof:await receipt(claim)});
+    journal=await c.reconcileUnresolved({...common,journal,id,observation,proof:await serverProof()});
     assert.equal(journal.items[0].state,"confirmed");
     await c.completeJournal({...common,journal});
     assert.equal((await bind().loadJournal(common)).status,"complete");
@@ -149,13 +160,15 @@ test("interrupted create stays unresolved until the exact closed attempt is prov
 });
 
 test("absence cannot unlock retry without a closed non-commit and a fresh attempt ID",async()=>{
-  await signedFixture(async({bind,start,common,receipt,id})=>{
+  await signedFixture(async({bind,start,common,attempt,serverProof,id})=>{
     await start();
     const c=bind(), observation=observed();
     let journal=await c.reloadJournal(common);
     journal=await c.reconcileUnresolved({...common,journal,id,observation,proof:null});
     assert.equal(journal.status,"unresolved");
-    const proof=await receipt({kind:"definitive-non-commit",observation});
+    attempt.result="cancelled";
+    attempt.after={node:null,marker:null};
+    const proof=await serverProof();
     journal=await c.reconcileUnresolved({...common,journal,id,observation,proof});
     assert.equal(journal.items[0].state,"pending");
     await assert.rejects(c.markInFlight({...common,journal,id,attemptId:"first"}));
@@ -165,16 +178,85 @@ test("absence cannot unlock retry without a closed non-commit and a fresh attemp
 });
 
 test("a signed skip cannot be transferred between a marker and a live record",async()=>{
-  await signedFixture(async({bind,start,common,receipt,id,node})=>{
+  await signedFixture(async({bind,start,common,attempt,serverProof,id,node})=>{
     const journal=await start(), c=bind();
-    const observation=observed(null,{id,state:"superseded"});
-    const proof=await receipt({kind:"skip-verified",skipReason:"deletion-marker-present",observation});
+    const marker={id,state:"superseded",deletedAt:node.createdAt,supersededAt:node.updatedAt};
+    const observation=observed(null,marker);
+    attempt.result="skipped";
+    attempt.before=attempt.after={node:null,marker};
+    const proof=await serverProof();
     const input={...common,journal,id,attemptId:"first",outcome:"skipped",observation,proof};
     await assert.rejects(c.recordOutcome({...input,observation:observed(node)}),/verification rejected/i);
     await c.recordOutcome(input);
     assert.equal((await bind().loadJournal(common)).items[0].state,"skipped");
   });
 });
+test("attempt evidence rejects scope substitution, incomplete reads and stale provenance",async()=>{
+  await signedFixture(async({server,attempt,prepareAttempt,disk})=>{
+    const prepare=()=>prepareAttempt("first");
+    for (const [target,changes] of [
+      [attempt,{uid:"other",operationId:"other",attemptId:"other",sourceDigest:"0".repeat(64),
+        storageGeneration:5,id:"other",contentDigest:"0".repeat(64),atomic:false,immutable:false,
+        closed:false,fromCache:true,hasPendingWrites:true,durableMarkerCoverage:"partial",
+        before:{node:null},after:{node:null,marker:null},result:"observed"}],
+      [server.grant,{storageGeneration:5,active:false,candidateIds:["other"]}],
+      [server.snapshot,{atomic:false,backupId:"forged"}]
+    ]) for (const [key,value] of Object.entries(changes)) {
+      const saved=target[key];
+      target[key]=value;
+      await assert.rejects(prepare,/evidence|provenance/i,key);
+      target[key]=saved;
+    }
+    assert.equal(disk.size,0);
+  });
+});
+
+test("attempt evidence requires an exact create or a fenced cancellation, never absence alone",async()=>{
+  await signedFixture(async({attempt,prepareAttempt,node,id})=>{
+    const prepare=()=>prepareAttempt("first");
+    const empty={node:null,marker:null};
+    for (const before of [{node,marker:null},{node:null,marker:{id,deletedAt:node.createdAt}}]) {
+      attempt.before=before;
+      await assert.rejects(prepare,/evidence/);
+    }
+    attempt.before=empty;
+    attempt.after={node:{...node,title:"different"},marker:null};
+    await assert.rejects(prepare,/evidence/);
+    attempt.after=empty;
+    for (const result of ["skipped","absent","pending"]) {
+      attempt.result=result;
+      await assert.rejects(prepare,/evidence/);
+    }
+    attempt.result="cancelled";
+    attempt.lateCommitFenced=false;
+    await assert.rejects(prepare,/evidence/);
+  });
+});
+
+test("attempt evidence is detached, repeatable and refuses contradictory terminal results",async()=>{
+  await signedFixture(async({attempt,prepareAttempt,node})=>{
+    const prepare=()=>prepareAttempt("first");
+    const first=await prepare();
+    assert.deepEqual(await prepare(),first);
+    assert.ok(Object.isFrozen(first.observation.serverNode.meta));
+    attempt.after.node={...node,title:"changed"};
+    assert.deepEqual(first.observation.serverNode,node);
+    attempt.result="cancelled";
+    attempt.after={node:null,marker:null};
+    await assert.rejects(prepare,/evidence/);
+  });
+});
+
+test("attempt evidence allows only an unchanged live-record skip",async()=>{
+  await signedFixture(async({attempt,prepareAttempt,node})=>{
+    attempt.result="skipped";
+    attempt.before={node:{...node,title:"existing"},marker:null};
+    await assert.rejects(prepareAttempt("first"),/evidence/);
+    attempt.after=attempt.before;
+    assert.equal((await prepareAttempt("first")).skipReason,"already-exists-on-destination");
+  });
+});
+
 test("retirement refusal leaves ordinary writer untouched",async()=>{
   const f=fixture();f.host.verifyLegacyRetirement=async()=>false;
   await assert.rejects(withControlledRecoveryHandoff(f.host,()=>{}),/retirement/i);
