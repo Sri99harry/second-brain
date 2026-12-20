@@ -8,20 +8,35 @@ test("S4A authenticated V3 lifecycle on two isolated browser origins",async t=>{
       const a=await device(open), uid=await a.boot();
       await put("owner","/appMeta/owner",{uid});
       const collection=name=>request("owner","/users/"+uid+"/"+name).then(r=>r.documents??[]);
-      await t.test("durable edits survive restart and ordinary V3 policy grants no Cinema access",async()=>{
-        await configure({...policy,cinemaProtocol:0});
+      const b=await device(open);
+      assert.equal(await b.boot(),uid);
+      await t.test("ordinary V3 syncs across devices without a Cinema approval",async()=>{
+        const {cinemaProtocol,...ordinaryPolicy}=policy;
+        await configure(ordinaryPolicy);
         const before=await a.evaluate(()=>{
           seed.seedPersonalRecords();
           store.openCinemaNotebook().savePerson(longId,{notes:"long",favorite:false});
           store.setSettings({cinemaFormats:{formats:[{id:"film",name:"Film",icon:"Film",episodic:false}]}});
+          store.save({id:"ordinary-note",type:"note",title:"Ordinary sync",content:"First device"});
           return pending().map(o=>o.opId);
         });
         assert.equal(before.length,22);
         assert.equal(await a.reload(),uid);
         await a.evaluate(()=>begin());
         await a.wait(()=>sync.syncStatus()==="synced");
+        await b.evaluate(()=>begin());
+        await b.wait(()=>store.get("ordinary-note")?.content==="First device" && sync.syncStatus()==="synced");
+        await b.evaluate(()=>store.save({...store.get("ordinary-note"),content:"Second device"}));
+        await a.wait(()=>store.get("ordinary-note")?.content==="Second device");
+        await a.evaluate(()=>store.remove("ordinary-note"));
+        await b.wait(()=>!store.get("ordinary-note") && !!fb.confirmedDoc("deletions","ordinary-note"));
+        for (const tab of [a,b]) {
+          assert.deepEqual(await tab.evaluate(()=>["nodes","deletions","cinemaRecords","cinemaMarkers"]
+            .map(fb.hasSubscription)),[true,true,false,false]);
+        }
         assert.deepEqual(await a.evaluate(()=>pending().map(o=>o.opId)),before);
-        assert.equal((await collection("cinemaRecords")).length,0);
+        for (const name of ["cinemaRecords","cinemaMarkers","cinemaUsed"])
+          assert.equal((await collection(name)).length,0);
       });
       await t.test("fresh Spark policy drains exact heads through S3 and persists all 20 kinds",async()=>{
         await configure(policy);
@@ -32,10 +47,7 @@ test("S4A authenticated V3 lifecycle on two isolated browser origins",async t=>{
         assert.ok(live.some(d=>d.fields.id.stringValue.startsWith("s2-")));
         assert.equal((await collection("cinemaUsed")).length,22);
       });
-      const b=await device(open);
-      assert.equal(await b.boot(),uid);
       await t.test("authoritative listeners receive without republishing",async()=>{
-        await b.evaluate(()=>begin());
         await b.settled(22);
         assert.deepEqual(await b.evaluate(()=>[
           store.openCinemaNotebook().people[longId].notes,store.openCinemaDetails("film").viewingData.sessions[0].note,

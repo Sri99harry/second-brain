@@ -84,6 +84,10 @@ export function confirmedDoc(kind, id) {
   return streams.get(kind)?.snapshot?.docs.find(doc => doc.id === id);
 }
 
+export function hasSubscription(kind) {
+  return streams.has(kind);
+}
+
 // Firestore maps have no meaningful insertion order. Re-serializing the
 // same values is not a reliable way to generate a second query event.
 export function replayMarker(id) {
