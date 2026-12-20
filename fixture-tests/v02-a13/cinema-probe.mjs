@@ -107,7 +107,7 @@ function accept(ops) {
 }
 async function submit(op,interrupt=false) {
   await policy();
-  const key=keyFor(op);
+  const key=await keyFor(op);
   const pinned=store.inspectCinemaTransaction(uid,op.id);
   const guard=()=>{
     authorized();
@@ -117,14 +117,14 @@ async function submit(op,interrupt=false) {
     const outcome=await runTransaction(db,async tx=>{
       const before=await read(tx,key);
       guard();
-      const remote=readCinemaPair(uid,key,before);
+      const remote=await readCinemaPair(uid,key,before);
       const action=planCinemaPair(uid,op,remote);
       if (!["create","update","delete"].includes(action)) return {action,remote};
-      const pair=cloudPair(op,uid);
+      const pair=await cloudPair(op,uid);
       await arm(...before,...pair);
       guard();
       put(tx,pair);
-      return {action,remote:readCinemaPair(uid,key,pair)};
+      return {action,remote:await readCinemaPair(uid,key,pair)};
     });
     if(interrupt) throw Error("Synthetic lost reply");
     return outcome;
@@ -143,7 +143,7 @@ async function pull() {
     for(const entry of snap.docs) keys.add(entry.id);
   }
   const ops=await runTransaction(db,async tx=>Promise.all([...keys].map(async key=>{
-    const op=readCinemaPair(uid,key,await read(tx,key));
+    const op=await readCinemaPair(uid,key,await read(tx,key));
     check(op);
     return op;
   })));
@@ -204,7 +204,7 @@ export async function backup() {
   check(equal(state(),before) && localStorage.getItem("sb:v1:nodes")===original);
 }
 export async function security() {
-  const op=person(), id=keyFor(op);
+  const op=person(), id=await keyFor(op);
   const old=(await getDocFromServer(live(id))).data();
   const make=()=>{
     const row=structuredClone(old);
@@ -259,15 +259,15 @@ export async function conflict() {
   check(op.record.meta.value.notes==="offline B");
   check(await submit(op)==="conflict" && await pull()==="conflict");
   check(equal(op,person()));
-  check((await getDocFromServer(live(keyFor(op)))).data().meta.value.notes==="online A");
+  check((await getDocFromServer(live(await keyFor(op)))).data().meta.value.notes==="online A");
 }
 export async function erase() {
   const book=store.openCinemaNotebook();
   const original=state().operations.find(x=>x.record?.type==="cinema_journal");
-  const id=keyFor(original), old=(await getDocFromServer(live(id))).data();
+  const id=await keyFor(original), old=(await getDocFromServer(live(id))).data();
   book.deleteEntry("journal");
   const op=current(original.id);
-  const pair=cloudPair(op,uid);
+  const pair=await cloudPair(op,uid);
   await denied(()=>setDoc(marker(id),pair[1]));
   const bad=writeBatch(db);
   put(bad,[null,{...pair[1],baseOpId:crypto.randomUUID()}]);
@@ -288,7 +288,7 @@ export async function deletionConflict() {
   const op=state().operations.find(x=>x.record?.type==="cinema_journal");
   check(await submit(op)==="conflict");
   check(store.openCinemaNotebook().entries[0].text==="unsent B");
-  check(!(await getDocFromServer(live(keyFor(op)))).exists());
+  check(!(await getDocFromServer(live(await keyFor(op)))).exists());
 }
 export async function interrupted() {
   store.openCinemaNotebook().savePerson("p/1",{favorite:true,notes:"lost response"});
@@ -306,7 +306,7 @@ export async function restart() {
   const op=person();
   const result=await settlement.reconcile(uid,key=>runTransaction(db,tx=>read(tx,key)));
   check(result.settled && !result.released && settlement.suspended(uid) && equal(op,person()));
-  const key=keyFor(op);
+  const key=await keyFor(op);
   const server=await runTransaction(db,tx=>read(tx,key));
-  check(planCinemaPair(uid,op,readCinemaPair(uid,key,server))==="unchanged");
+  check(planCinemaPair(uid,op,await readCinemaPair(uid,key,server))==="unchanged");
 }

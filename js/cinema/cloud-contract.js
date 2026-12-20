@@ -2,6 +2,7 @@
 import {canonicalJSON, activeDeletionOpId, deletionContext, deletionOperationDecision,
   nextDeletionMarker} from "../sync-core.js";
 import {stampRecord, verifyHistory} from "./sync-records.js";
+import {fingerprint} from "../sync-settlement.js";
 
 const same = (a,b) => canonicalJSON(a) === canonicalJSON(b);
 const text = x => typeof x === "string" && x.length > 0;
@@ -17,6 +18,7 @@ const stores = {
   details:["rating","episode_rating","season","season_rating","unfinished","viewing","relationship","rewatch","match","override"],
   notebook:["journal","art_ref","technique","person_pref","assessment","character","upcoming"],
   library:["preset","filters"],
+  formats:["format"],
 };
 
 export function cinemaIdentity(id, uid) {
@@ -54,6 +56,7 @@ const allowedFields = {
   cinema_character: "id name favorite portrayalKeys portrayals notes personality arc quotes scenes journalIds referenceIds".split(" "),
   cinema_upcoming: "id titleId titleCreatedAt region enabledSince deliveredKeys".split(" "),
   cinema_preset: "id name formatId filters".split(" "),
+  cinema_format: ["id","name","icon","episodic"],
   cinema_filters: "q tab view sort groups yearFrom yearTo decade runtimeMin runtimeMax ratingMin ratingMax score75Min score75Max favorite wantToRewatch watchHistory watchCountMin watchCountMax lastWatchedFrom lastWatchedTo addedFrom addedTo includeAllStatuses".split(" "),
 };
 
@@ -90,6 +93,7 @@ function validateValue({type,meta}) {
       linked && k === canonicalJSON([v.titleId,v.titleCreatedAt]));
     case "cinema_preset": return row && text(v.name) && text(v.formatId) && only(v.filters,allowedFields.cinema_filters);
     case "cinema_filters": return map(v);
+    case "cinema_format": return row && text(v.name) && text(v.icon) && typeof v.episodic === "boolean";
     default: return false;
   }
 }
@@ -107,7 +111,7 @@ export function validateCinemaOperation(op, uid) {
     operation(op.opId) && time(op.createdAt) && time(op.at));
   cinemaIdentity(op.id,uid);
   if (op.base !== undefined) requireValid(only(op.base,["rev","opId"]) && positive(op.base.rev) &&
-    operation(op.base.opId) && (op.base.rev < op.rev ? op.base.opId !== op.opId :
+    op.base.rev >= op.createdRev && operation(op.base.opId) && (op.base.rev < op.rev ? op.base.opId !== op.opId :
       (op.base.rev === op.rev && op.base.opId === op.opId)));
   verifyHistory(op.id,op.marker);
   for (const r of op.marker?.revisions ?? []) requireValid(time(r.at) && (r.action !== "deleted" || operation(r.opId)));
@@ -148,30 +152,32 @@ export function validateCinemaSnapshot(state) {
   return {cinemaRecords:ids.size-deletes,cinemaDeletes:deletes,cinemaLegacy:state.legacy.length};
 }
 
-// The UID is in the path and signed-in scope. Reversible component escaping
-// lets rules independently compute the document key. Never truncate an ID.
-export function cinemaKey({type,scope,sourceId}) {
+// Preserve every existing short address. Extended addresses use a disjoint
+// namespace. The inverse is the full identity on BOTH documents, never the
+// digest alone. Reads recompute it, and plans compare the full local IDs.
+export async function cinemaKey({type,scope,sourceId}) {
   const parent = scope.store === "details" ? [scope.titleId,scope.titleCreatedAt] : [];
-  if (parent.length) requireValid(/^[a-zA-Z0-9_-]+$/.test(parent[0]) && time(parent[1]));
   const key = [type,...parent,sourceId.replaceAll("%","%25").replaceAll("/","%2F")].join(":");
-  requireValid(key.length <= 200);
-  return key;
+  if (key.length <= 200 && (!parent.length || (/^[a-zA-Z0-9_-]+$/.test(parent[0]) && time(parent[1]))))
+    return key;
+  return "s2-" + await fingerprint([type,scope,sourceId],canonicalJSON);
 }
 
-export function cloudPair(op,uid) {
+export async function cloudPair(op,uid) {
   validateCinemaOperation(op,uid);
-  const identity = cinemaIdentity(op.id,uid), id = cinemaKey(identity);
+  const identity = cinemaIdentity(op.id,uid), id = await cinemaKey(identity);
   const base = {baseRev:op.base?.rev ?? 0, baseOpId:op.base?.opId ?? null};
   // Local re-adds and history that predates this route require review.
   if (op.kind === "delete") {
     requireValid(op.marker.revisions.length === 1);
-    return [null,{...nextDeletionMarker(id,null,op.at,op.opId),schemaVersion:1,...identity,rev:op.rev,...base}];
+    return [null,{...nextDeletionMarker(id,null,op.at,op.opId),schemaVersion:1,...identity,
+      createdAt:op.createdAt,createdRev:op.createdRev,rev:op.rev,...base}];
   }
   requireValid(op.marker === null);
   return [{...op.record,id,...base},null];
 }
 
-export function readCinemaPair(uid,id,[live,marker]) {
+export async function readCinemaPair(uid,id,[live,marker]) {
   requireValid(!live || !marker);
   const doc = live ?? marker;
   if (!doc) return null;
@@ -183,11 +189,23 @@ export function readCinemaPair(uid,id,[live,marker]) {
   const op = {id:localId, ownerUid:uid, rev, at:doc.updatedAt, ...(base ? {base} : {})};
   if (live) Object.assign(op,{kind:"upsert", createdRev:live.fr["meta.sourceId"],createdAt:live.createdAt,
     opId:live.meta.opId, marker:null,record:{...live,id:localId}});
-  else Object.assign(op,{kind:"delete",createdRev:rev,createdAt:doc.updatedAt,opId:activeDeletionOpId(marker),
+  else Object.assign(op,{kind:"delete",createdRev:doc.createdRev,createdAt:doc.createdAt,opId:activeDeletionOpId(marker),
     marker:nextDeletionMarker(localId,null,doc.updatedAt,activeDeletionOpId(marker)),record:null,context:deletionContext(null)});
   if (live) { delete op.record.baseRev; delete op.record.baseOpId; }
-  requireValid(doc.id === id && baseRev < rev && same(cloudPair(op,uid),[live,marker]));
+  requireValid(doc.id === id && baseRev < rev && same(await cloudPair(op,uid),[live,marker]));
   return op;
+}
+
+function sameCreation(a,b) {
+  if (a.createdRev !== b.createdRev || a.createdAt !== b.createdAt) return false;
+  if (!a.record || !b.record) return true;
+  const x=a.record.meta.value, y=b.record.meta.value;
+  if (!["createdAt","ratedAt","titleId","titleCreatedAt","personKey"].every(k=>x[k]===y[k]) ||
+      x.entry?.ratedAt !== y.entry?.ratedAt) return false;
+  if (a.record.type !== "cinema_character") return true;
+  const prior = new Map(x.portrayals.map(p=>[p.key,p]));
+  return y.portrayals.every(p=>!prior.has(p.key) || (prior.get(p.key).titleId===p.titleId &&
+    prior.get(p.key).titleCreatedAt===p.titleCreatedAt));
 }
 
 // Per-document plan, repeated inside each transaction. A device counter or
@@ -197,6 +215,7 @@ export function planCinemaPair(uid,local,remote) {
   if (remote) validateCinemaOperation(remote,uid);
   if (!local) return remote ? "receive" : "unchanged";
   if (remote) requireValid(local.id === remote.id);
+  if (remote && !sameCreation(local,remote)) return "conflict";
   if (remote?.kind === "delete") {
     if (local.kind === "delete" && deletionOperationDecision(remote.marker,local).reason === "operation-recorded" &&
         local.rev === remote.rev && same(local.marker,remote.marker)) return "unchanged";

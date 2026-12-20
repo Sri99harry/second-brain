@@ -137,14 +137,16 @@
     function validCinemaDelete(uid,id,d) {
       let p = cinemaPath(uid,id);
       return d.keys().hasOnly(['id','state','updatedAt','deletedAt','supersededAt','revisions',
-          'schemaVersion','type','scope','sourceId','rev','baseRev','baseOpId'])
+          'schemaVersion','type','scope','sourceId','rev','baseRev','baseOpId','createdAt','createdRev'])
+        && isTimestampString(d.createdAt) && d.createdRev is int && d.createdRev > 0 && d.createdRev <= d.rev
         && d.schemaVersion is int && d.schemaVersion == 1 && d.id == id && d.state == 'deleted'
         && d.rev is int && d.rev > 0 && d.rev <= 9007199254740991 && d.baseRev is int
         && d.deletedAt == d.updatedAt && isTimestampString(d.updatedAt) && d.supersededAt == null
         && d.revisions == [{'action':'deleted','at':d.updatedAt,'opId':d.revisions[0].opId}]
         && cinemaIdentity(uid,id,d.type,d.scope,d.sourceId)
         && !existsAfter(p) && ((!exists(p) && d.baseRev == 0 && d.baseOpId == null)
-          || (exists(p) && follows(d,get(p).data)))
+          || (exists(p) && follows(d,get(p).data)
+            && d.createdAt == get(p).data.createdAt && d.createdRev == get(p).data.fr['meta.sourceId']))
         && freshUse(uid,id,d.revisions[0].opId,'delete',d.rev);
     }
     match /users/{uid}/cinemaMarkers/{id} {

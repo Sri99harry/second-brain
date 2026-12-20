@@ -53,14 +53,16 @@ function portable(cinema=state()) {
       revisionHighWater:Math.max(cinema.revisionHighWater,store.captureBackupLocalState(uid).revisionHighWater)}});
 }
 
-test("portable v3 preserves legacy rows and pending deletes, including IDs too long for cloud",async()=>{
+test("portable v3 preserves legacy rows, pending deletes and long document identities",async()=>{
   disk.set(detailKey(movie),JSON.stringify({version:1,ratingData:null,viewingData:{version:1,
     sessions:[{id:"legacy",note:"unchanged"}]}}));
   notebook().savePerson("p".repeat(220),{favorite:true,notes:"local"});
   details(series).save({wantToRewatch:true});
   details(series).save({wantToRewatch:false});
   const before=state();
-  assert.throws(()=>cloudPair(op("person_pref"),uid));
+  const person=op("person_pref"), documents=await cloudPair(person,uid);
+  assert.ok(documents[0].id.length<=200);
+  assert.deepEqual(await readCinemaPair(uid,documents[0].id,documents),person);
   const backup=await decodeBackup(await portable());
   assert.equal(backup.version,3);
   assert.deepEqual(backup.data.cinema,before);
@@ -87,11 +89,11 @@ test("rehashed v3 files cannot change scope, nested identities, clocks or covera
   }
 });
 
-test("a newer counter cannot replace an unrelated server operation or title incarnation",()=>{
+test("a newer counter cannot replace an unrelated server operation or title incarnation",async()=>{
   const editor=details(movie);
   editor.save({viewingData:{version:1,sessions:[{id:"v",note:"old"}]}});
-  const prior=op("viewing"), pair=cloudPair(prior,uid);
-  const remote=readCinemaPair(uid,pair[0].id,pair);
+  const prior=op("viewing"), pair=await cloudPair(prior,uid);
+  const remote=await readCinemaPair(uid,pair[0].id,pair);
   editor.save({viewingData:{version:1,sessions:[{id:"v",note:"new"}]}});
   const next=op("viewing");
   next.base={rev:prior.rev,opId:crypto.randomUUID()};
@@ -99,7 +101,29 @@ test("a newer counter cannot replace an unrelated server operation or title inca
   next.base.opId=prior.opId;
   assert.equal(planCinemaPair(uid,next,remote),"update");
   pair[0].meta.scope.titleCreatedAt="2020-01-01T00:00:00.000Z";
-  assert.throws(()=>readCinemaPair(uid,pair[0].id,pair));
+  await assert.rejects(readCinemaPair(uid,pair[0].id,pair));
+});
+
+test("custom formats use checked heads, retaining untouched definitions and legacy assignments",async()=>{
+  await close();
+  const old={id:"old",name:"Old",icon:"Film",episodic:false};
+  const legacy={formats:[old],assignments:{[movie]:"old"},legacyLabel:"preserved"};
+  disk.set("sb:v1:settings",JSON.stringify({cinemaFormats:legacy}));
+  await boot();
+  assert.deepEqual(state().legacy.map(r=>r.meta.value),[old]);
+  const added={...old,id:"custom",name:"Custom"};
+  store.setSettings({cinemaFormats:{formats:[old,added]}});
+  const first=op("format");
+  assert.deepEqual(first.record.meta.value,added);
+  assert.equal(store.getSettings().cinemaFormats.legacyLabel,"preserved");
+  assert.deepEqual(store.getSettings().cinemaFormats.assignments,legacy.assignments);
+  assert.deepEqual((await decodeBackup(await portable())).data.cinema,state());
+  assert.throws(()=>store.captureRecoveryDurableSnapshot(uid),/Cinema/);
+  store.setSettings({cinemaFormats:{formats:[old]}});
+  const deleted=state().operations[0];
+  assert.equal(deleted.kind,"delete");
+  assert.equal(deleted.createdRev,first.rev);
+  assert.deepEqual(state().legacy.map(r=>r.meta.value),[old]);
 });
 
 test("linked rows refuse partial projection and retry without duplicating a completed scope",()=>{

@@ -1,11 +1,12 @@
 // Detached candidate for a single existing storage scope. Only the emulator
 // harness commits the result. Linked rows must be validated as a set first.
 import {canonicalJSON} from "../sync-core.js";
+import {normalizeFormatState} from "../cinema-library-adapter.js";
 import {inspectCinemaRecords,project,snapshotVersion} from "./sync-records.js";
 import {cinemaIdentity,planCinemaPair,validateCinemaOperation} from "./cloud-contract.js";
 
 const lists = {journal:"entries",art_ref:"references",technique:"techniques",assessment:"assessments",
-  person_pref:"people",character:"characters",upcoming:"upcoming",relationship:"relationships",preset:"saved"};
+  person_pref:"people",character:"characters",upcoming:"upcoming",relationship:"relationships",preset:"saved",format:"formats"};
 const same = (a,b) => canonicalJSON(a) === canonicalJSON(b);
 function upsert(rows, value) {
   const i = rows.findIndex(item=>item.id === value.id);
@@ -44,6 +45,8 @@ export function mergeCinemaScope(scope, original, incoming, versionOf) {
   const {operations,legacy}=inspectCinemaRecords(scope,original,versionOf);
   const data=structuredClone(original);
   const heads=new Map((data.cinemaSync?.pending ?? []).map(x=>[x.id,x]));
+  const unversioned=new Map(legacy.map(row=>[row.id,row]));
+  const localById=new Map(operations.map(op=>[op.id,op]));
   const seen=new Set(), conflicts=[];
   // Apply season headers before entries and Art before Journal.
   const rank=op=>["cinema_season","cinema_art_ref"].includes(op.record?.type) ? 0 : 1;
@@ -52,9 +55,15 @@ export function mergeCinemaScope(scope, original, incoming, versionOf) {
     const {id,record,ownerUid,...head}=remote;
     if (!same(cinemaIdentity(id,scope.uid).scope,scope) || seen.has(id)) throw Error("Cinema scope or duplicate mismatch");
     seen.add(id);
-    const local=operations.find(x=>x.id===id);
+    // An exact match requires no write. Neither equality nor absence proves
+    // ancestry for an unversioned row, even if the other client has a clock.
+    if (unversioned.has(id)) {
+      if (!record || !same(unversioned.get(id).meta.value,record.meta.value)) conflicts.push(id);
+      continue;
+    }
+    const local=localById.get(id);
     const action=planCinemaPair(scope.uid,local,remote);
-    if (legacy.some(x=>x.id===id) || !["receive","unchanged"].includes(action)) {
+    if (!["receive","unchanged"].includes(action)) {
       conflicts.push(id);
       continue;
     }
@@ -63,7 +72,22 @@ export function mergeCinemaScope(scope, original, incoming, versionOf) {
     // precondition. This is local state, never independent recovery evidence.
     heads.set(id,{...head,id,base:{rev:head.rev,opId:head.opId}});
   }
-  if (conflicts.length || !incoming.length) return {conflicts,data:original};
+  if (conflicts.length || incoming.every(op=>unversioned.has(op.id))) return {conflicts,data:original};
+  // The library hides duplicate names after Unicode normalization and
+  // otherwise falls back to defaults. Never let that hide a stored ID.
+  if (scope.store==="formats" && data.formats?.length) {
+    const visible=normalizeFormatState(data).formats;
+    if (!same(visible.map(f=>f.id),data.formats.map(f=>f.id)))
+      return {conflicts:incoming.map(op=>op.id),data:original};
+  }
+  const claims = new Set();
+  for (const character of data.characters ?? []) {
+    for (const p of character.portrayals) {
+      const claim=canonicalJSON([p.titleId,p.titleCreatedAt,p.key]);
+      if (claims.has(claim)) throw Error("Duplicate Cinema portrayal");
+      claims.add(claim);
+    }
+  }
   for (const entry of data.entries ?? []) {
     if (entry.referenceId && !data.references.some(ref=>ref.id===entry.referenceId &&
       ref.titleId===entry.titleId && ref.titleCreatedAt===entry.titleCreatedAt))
@@ -73,8 +97,10 @@ export function mergeCinemaScope(scope, original, incoming, versionOf) {
   const records=project(scope,data);
   data.cinemaSync={version:1,scope,pending,snapshot:snapshotVersion(records,pending,versionOf)};
   const result=inspectCinemaRecords(scope,data,versionOf);
-  for (const op of [...incoming,...operations.filter(x=>!seen.has(x.id))]) {
-    const stored=result.operations.find(x=>x.id===op.id);
+  if (!same(result.legacy,legacy)) throw Error("Changed legacy Cinema records");
+  const storedById=new Map(result.operations.map(op=>[op.id,op]));
+  for (const op of [...incoming.filter(x=>!unversioned.has(x.id)),...operations.filter(x=>!seen.has(x.id))]) {
+    const stored=storedById.get(op.id);
     if (!stored || !same(stored.record,op.record) || !same(stored.marker,op.marker))
       throw Error("Lossy Cinema projection");
   }

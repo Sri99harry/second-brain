@@ -1057,3 +1057,10 @@ The candidate provides no production transport or server restoration. Client-wri
 - Prepared spark/compatibility.json for client 82, protocol 2 and build m03-policy-v82. Preserve any stricter existing blocks or floors. The original M01 rules remain untouched. The Spark candidate preserves their node, marker, restoration and default-deny protections.
 - Focused verification passed 12/12. Five Spark checks included synthetic Auth and Firestore access, policy compatibility, M01 parity and atomic deletion and restoration. Seven existing M01 checks covered policy freshness, revocation, retirement, shell and rules. Corrected the fixture's empty-array encoding and isolated its restoration setup.
 - No live configuration, personal data, sync or F1–F6 changes. Cinema-specific cloud paths and advanced recovery remain disabled. No billing, production access, provisioning, activation, push or deployment.
+
+### Spark S2 · Cinema record contracts and detached merges from c774ce8
+
+- Covered 20 personal record kinds across details, notebook, library and formats. Custom format edits use checked V3 heads. Existing title nodes retain collections, tags and explicit format assignments. Legacy assignment maps stay local without guessing title creation identities.
+- Preserved short document keys. Long or ambiguous keys use the V3 SHA-256 fingerprint plus the full reversible identity on live documents and markers. Reads recompute the address and plans compare original IDs. Markers now retain creation clocks. Updated the isolated Cinema probe and marker fixture accordingly.
+- Exact legacy matches stay unversioned. Divergent values, deletes against existing legacy rows, conflicting creation identities and hidden format IDs block the candidate. No migration, inferred revisions or live writes.
+- Passed 23/23 focused Node tests (sync-records and spark-contracts) and 18/18 isolated Cinema browser/emulator phases. Extended keys and custom formats were tested in detached contracts. Spark rules and transport for these remain pending. S1, M01 and F1–F6 unchanged. No production access, billing, recovery activation, push or deployment.

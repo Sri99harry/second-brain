@@ -95,6 +95,10 @@ export function project(scope, data) {
       ...c, portrayals:c.portrayals.map(({missing, ...p}) => p),
     })));
     rows("upcoming", data.upcoming ?? []);
+  } else if (store === "formats") {
+    // Assignments predate title creation guards. Never bind them to a
+    // current title by ID alone or materialize inferred defaults on read.
+    rows("format", data.formats ?? []);
   } else {
     check(store === "library" && object(data.prefs) && (data.version === undefined || data.version === 1));
     rows("preset", data.saved);

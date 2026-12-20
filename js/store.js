@@ -2106,6 +2106,7 @@ export function openCinemaDetails(id) {
 function verifyLibrarySettings({writingLibrary = false} = {}) {
   const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}");
   if (canonicalJSON(saved.cinemaLibrary) !== canonicalJSON(settings.cinemaLibrary) ||
+      canonicalJSON(saved.cinemaFormats) !== canonicalJSON(settings.cinemaFormats) ||
       (writingLibrary && canonicalJSON({...DEFAULT_SETTINGS, ...saved}) !== canonicalJSON(settings))) {
     throw Error("Saved library settings changed. Reopen the application.");
   }
@@ -2155,6 +2156,7 @@ export function captureCinemaSyncState(uid) {
   });
   verifyLibrarySettings();
   if (settings.cinemaLibrary != null) include({store:"library"}, structuredClone(settings.cinemaLibrary));
+  if (settings.cinemaFormats != null) include({store:"formats"}, structuredClone(settings.cinemaFormats));
   if (!current() || canonicalJSON(keys) !== canonicalJSON(cinemaKeys(uid)) ||
       keys.some((key,i) => localStorage.getItem(key) !== raw[i]))
     throw Error("Cinema snapshot changed");
@@ -2241,6 +2243,24 @@ export function getSettings() {
 export function setSettings(patch) {
   requireOpen();
   if (Object.hasOwn(patch, "cinemaLibrary")) throw Error("Use the Cinema library editor.");
+  if (Object.hasOwn(patch, "cinemaFormats")) {
+    const uid = ownerGrant.uid;
+    const current = captureLocalOwner(uid);
+    const scope = {uid,store:"formats"};
+    const before = settings.cinemaFormats ?? {};
+    const input = structuredClone(patch.cinemaFormats);
+    checkCinemaScope(scope,input);
+    if (!current() || updateRequired() || Object.hasOwn(input,"cinemaSync"))
+      throw Error("Reopen the library before editing formats.");
+    const formats = {...before,...input,ownerUid:uid};
+    prepareCinemaWrite(scope,before,formats);
+    verifyLibrarySettings({writingLibrary:true});
+    const next = {...settings,...patch,cinemaFormats:formats};
+    writeChecked(SETTINGS_KEY,JSON.stringify(next));
+    settings = next;
+    emit();
+    return getSettings();
+  }
   verifyLibrarySettings();
   settings = { ...settings, ...patch };
   persistSettings();
@@ -2586,8 +2606,10 @@ export function captureBackupWriterLease(uid) {
 export function captureRecoveryDurableSnapshot(uid) {
   const state = captureBackupLocalState(uid);
   // The current recovery manifest cannot represent Cinema dependencies.
-  const cinemaPresent = () => cinemaKeys(uid).length > 0 ||
-    JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}").cinemaLibrary != null;
+  const cinemaPresent = () => {
+    const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}");
+    return cinemaKeys(uid).length > 0 || saved.cinemaLibrary != null || saved.cinemaFormats != null;
+  };
   if (cinemaPresent()) throw Error("Cinema recovery coverage unavailable");
   if (state.storageError || state.stagedIds.length || state.failures.length ||
       !Array.isArray(state.pending.pendingUpsertIds)) throw Error("Unsettled local writes");
