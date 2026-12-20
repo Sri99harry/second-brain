@@ -127,6 +127,7 @@ const transient = new Set([
 ]);
 
 function createListenerRecovery({
+  kinds = ["nodes","deletions"],
   isCurrent, online, listen, receive, ready, invalidate,
   timeoutMs, setTimer = setTimeout, clearTimer = clearTimeout, random = Math.random
 }) {
@@ -137,7 +138,7 @@ function createListenerRecovery({
   let failures = 0;
   const live = () => phase !== "stopped" && isCurrent();
   const owns = pair => live() && attempt === pair;
-  const complete = () => ready("nodes") && ready("deletions");
+  const complete = () => kinds.every(ready);
 
   // Ticket identity also rejects callbacks already queued when cancelled.
   function cancel() {
@@ -209,7 +210,7 @@ function createListenerRecovery({
     attempt = pair;
     phase = "connecting";
     schedule(timeoutMs, () => fail(pair, {code:"deadline-exceeded"}));
-    for (const kind of ["nodes","deletions"]) {
+    for (const kind of kinds) {
       if (!owns(pair)) break;
       try {
         const stop = listen(kind, snapshot => deliver(pair, kind, snapshot),
@@ -255,6 +256,7 @@ let ownerLease = null;
 let email = "";
 let status = "idle";
 let recovery = null;
+let cinema = null;
 let reconnectView = new Map();
 let unsubscribeStore = null;
 let remoteState = new Map();
@@ -483,16 +485,17 @@ function updateStatus(localPending = false, token = session) {
   if (!barrierOpen) return setStatus(barrierTimedOut || listenerBlocked ? "error" : "connecting", token);
   try { if (settlement.suspended(uid)) return setStatus("error", token); } catch { return setStatus("error", token); }
   if (receiptFailure || storageStatus() === "error") return setStatus("error", token);
-  const pending = activeFlush || snapshotPending || localPending;
+  const pending = activeFlush || snapshotPending || localPending || cinema?.dirty;
   if (pending) return setStatus("syncing", token);
   // Retained ambiguous deletion intents, unresolved restoration conflicts,
   // or storage persistence failures must never report synchronized.
-  const attention = ambiguousDeletes().length > 0 || hasRestorationConflicts();
+  const attention = ambiguousDeletes().length > 0 || hasRestorationConflicts() || cinema?.attention;
   setStatus(attention ? "error" : "synced", token);
 }
 
 function openBarrierIfReady(token = session) {
   if (!isCurrentSession(token) || !uid || barrierOpen || !nodesReady || !deletionsReady) return;
+  if (cinema && !cinema.streams.every(cinema.ready)) return;
   checkMissing();
   barrierOpen = true;
   barrierTimedOut = false;
@@ -558,12 +561,26 @@ export async function startSync(user, grant) {
   }
   if (!isCurrentSession(token) || !uid) return;
   const owner = uid;
+  if (grant.cinema) {
+    const {cinemaTransport}=await import("./cinema/sync-transport.js");
+    if (!isCurrentSession(token)) return;
+    cinema=cinemaTransport(owner,settlement,()=>isCurrentSession(token) && uid===owner,()=>{
+      updateStatus(true,token);
+      scheduleFlush(token);
+    });
+  }
   const controller = createListenerRecovery({
+    kinds:["nodes","deletions",...(cinema?.streams ?? [])],
     isCurrent: () => isCurrentSession(token) && uid === owner,
     online: () => navigator.onLine !== false,
     timeoutMs: BARRIER_TIMEOUT_MS,
     setTimer: barrierSetTimeout, clearTimer: barrierClearTimeout,
     listen(kind, next, fail) {
+      if (cinema?.streams.includes(kind)) {
+        return onSnapshot(cinema.ref(kind),{includeMetadataChanges:true},snapshot=>{
+          if (!snapshot.metadata.hasPendingWrites) next(snapshot);
+        },fail);
+      }
       const ref = kind === "nodes" ? nodesCollection(owner) : deletionsCollection(owner);
       return onSnapshot(ref, {includeMetadataChanges: true}, snapshot => {
         // A speculative SDK view cannot establish or retain authority.
@@ -572,12 +589,19 @@ export async function startSync(user, grant) {
         else next(snapshot);
       }, fail);
     },
-    ready: kind => kind === "nodes" ? nodesReady : deletionsReady,
+    ready: kind => kind === "nodes" ? nodesReady : kind === "deletions" ? deletionsReady : cinema.ready(kind),
     receive(kind, snapshot) {
+      if (cinema?.streams.includes(kind)) {
+        cinema.receive(kind,snapshot);
+        openBarrierIfReady(token);
+        return;
+      }
+      cinema?.retryParents();
       if (kind === "nodes") onRemote(snapshot, token);
       else onDeletionSnapshot(snapshot, token);
     },
     invalidate(phase, error) {
+      cinema?.invalidate();
       if (error?.code === "deadline-exceeded") barrierTimedOut = true;
       for (const [id, node] of remoteState) reconnectView.set(id, node);
       remoteState = new Map();
@@ -622,6 +646,8 @@ export function stopSync() {
   }
   recovery?.stop();
   recovery = null;
+  cinema?.stop();
+  cinema = null;
   reconnectView.clear();
   listenerBlocked = false;
   if (unsubscribeStore) {
@@ -998,6 +1024,21 @@ async function flushReady(sessionToken, valid, ownerToken) {
 
   if (!deletes.length && !writes.length) {
     if (!clearSettledRestorations()) return setStatus("error", sessionToken);
+    if (cinema?.dirty && !verifying.size) {
+      activeFlush=ownerToken;
+      setStatus("syncing",sessionToken);
+      try {
+        await cinema.flush(()=>activeFlush===ownerToken && valid() && barrierOpen);
+      } catch (error) {
+        if (!isCurrentSession(sessionToken) || !valid()) return;
+        activeFlush=null;
+        recovery?.interrupt(error);
+        return;
+      }
+      if (!isCurrentSession(sessionToken) || !valid()) return;
+      activeFlush=null;
+      if (cinema.dirty || hasLocalWork()) scheduleFlush(sessionToken);
+    }
     updateStatus(hasLocalWork(), sessionToken);
     if (verifying.size) scheduleFlush(sessionToken);
     return;
@@ -1185,7 +1226,7 @@ async function flushReady(sessionToken, valid, ownerToken) {
   const remaining = hasLocalWork();
   updateStatus(remaining, sessionToken);
   // A timer may have fired while the previous request was still in flight.
-  if (remaining) scheduleFlush(sessionToken);
+  if (remaining || cinema?.dirty) scheduleFlush(sessionToken);
 }
 
 // The first sign-in on a device joins the two halves: notes made offline here,

@@ -55,6 +55,13 @@ test("all personal kinds round-trip, merge out of order and replay without dupli
     const result=merge(scope,start,ops.reverse());
     assert.deepEqual(result.conflicts,[]);
     assert.deepEqual(merge(scope,result.data,ops).data,result.data);
+    const removed={...start,cinemaSync:stageCinemaRecords(scope,result.data,start,n=>n+1,canonicalJSON)};
+    const deletes=await Promise.all(inspect(scope,removed).operations.map(roundTrip));
+    assert.ok(deletes.every(op=>op.kind==="delete"));
+    const received=merge(scope,result.data,deletes);
+    assert.deepEqual(received.conflicts,[]);
+    assert.ok(inspect(scope,received.data).operations.every(op=>op.kind==="delete" && op.base.opId===op.opId));
+    assert.equal(merge(scope,local,deletes).data,local);
     const {cinemaSync,...body}=result.data;
     // Follows and preferences share one unordered list.
     const byId=value=>value.upcoming ? {...value,upcoming:new Map(value.upcoming.map(r=>[r.id,r]))} : value;

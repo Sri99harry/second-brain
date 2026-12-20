@@ -6,18 +6,19 @@ import { collection, doc, initializeFirestore, persistentLocalCache, persistentM
   connectFirestoreEmulator, deleteDoc as remove, onSnapshot as listen,
   disableNetwork as sdkDisableNetwork, enableNetwork as sdkEnableNetwork,
   runTransaction as runSdkTransaction, getDocsFromServer as sdkGetDocsFromServer } from "/sdk/firebase-firestore.js";
-export { getDoc, getDocs, setDoc, writeBatch } from "/sdk/firebase-firestore.js";
+export { collection, doc, getDoc, getDocs, setDoc, writeBatch } from "/sdk/firebase-firestore.js";
 
 if (location.hostname !== "127.0.0.1") throw Error("Local test server required");
 export const configured = true;
-const app = initializeApp({ projectId: "demo-second-brain-h04", apiKey: "fake-emulator-only",
+const spark = location.search === "?spark";
+const app = initializeApp({ projectId: spark ? "demo-second-brain-s1" : "demo-second-brain-h04", apiKey: "fake-emulator-only",
   appId: "1:123:web:h04" });
 export const auth = initializeAuth(app, { persistence: inMemoryPersistence });
-connectAuthEmulator(auth, "http://127.0.0.1:9099", { disableWarnings: true });
+connectAuthEmulator(auth, spark ? "http://127.0.0.1:19100" : "http://127.0.0.1:9099", { disableWarnings: true });
 export const db = initializeFirestore(app, {
   localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
 });
-connectFirestoreEmulator(db, "127.0.0.1", 8080);
+connectFirestoreEmulator(db, "127.0.0.1", spark ? 18081 : 8080);
 export const nodesCollection = uid => collection(db, "users", uid, "nodes");
 export const nodeDocument = (uid, id) => doc(nodesCollection(uid), id);
 export const deletionsCollection = uid => collection(db, "users", uid, "deletions");

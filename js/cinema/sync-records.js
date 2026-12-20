@@ -1,4 +1,4 @@
-// Local Cinema adapter for V3. No collection, transport, receipts or writer.
+// Local Cinema adapter for V3. The transport and store own dispatch and writes.
 // Keep the original v1 payload as the only copy of the user's data. A pending
 // head and its payload always share one verified localStorage write.
 import {
@@ -188,8 +188,8 @@ export function stageCinemaRecords(scope, before, after, nextRevision, versionOf
       check(restorationAuthorized(intent, prior));
       head.marker = nextRestorationMarker(id, prior, at);
     }
-    // Coalesce only never-dispatched changes. No transport consumes these
-    // heads. A future dispatcher must pin attempts before enabling writes.
+    // The store blocks edits while a durable Cinema dispatch is in flight.
+    // Retain the last observed base through coalesced offline edits.
     pending.set(id, head);
   }
   const heads = [...pending.values()];

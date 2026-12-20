@@ -171,18 +171,26 @@ export function watchCompatibility({ uid, current, listen, start, pause, report 
   }
   const unsubscribe = listen(snapshot => {
     if (closed || failed) return;
-    let check;
+    let check, cinema = false;
     try {
-      if (active() && snapshot.exists() === true)
-        check = evaluateClientCompatibility(currentBuild, snapshot.data() ?? null);
+      if (active() && snapshot.exists() === true) {
+        const policy = snapshot.data();
+        check = evaluateClientCompatibility(currentBuild, policy ?? null);
+        cinema = policy?.cinemaProtocol === 1;
+      }
     } catch { /* unreadable policy revokes any previous grant */ }
     if (!check) return block("policy-unavailable");
     if (!check.compatible) return block(check.status);
     if (snapshot.metadata?.fromCache !== false || snapshot.metadata?.hasPendingWrites !== false) {
       return block("waiting-for-policy");
     }
+    if (grant && grant.cinema !== cinema) {
+      grant = null;
+      if (running) pause();
+      running = false;
+    }
     if (!grant) {
-      const issued = Object.freeze({});
+      const issued = Object.freeze({cinema});
       grant = issued;
       grants.set(issued, owner => owner === uid && grant === issued && active());
     }

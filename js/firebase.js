@@ -77,6 +77,7 @@ export function userDocument(uid) {
 }
 
 export {
+  collection,
   deleteDoc,
   doc,
   getDoc,

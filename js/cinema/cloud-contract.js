@@ -219,6 +219,11 @@ export function planCinemaPair(uid,local,remote) {
   if (remote?.kind === "delete") {
     if (local.kind === "delete" && deletionOperationDecision(remote.marker,local).reason === "operation-recorded" &&
         local.rev === remote.rev && same(local.marker,remote.marker)) return "unchanged";
+    // A terminal marker can retire only the exact acknowledged predecessor.
+    // A pending local edit, restoration or an intervening revision needs review.
+    if (local.kind==="upsert" && !local.marker && remote.marker.revisions.length===1 &&
+        local.base?.opId===local.opId && local.base.rev===local.rev &&
+        remote.base?.opId===local.opId && remote.base.rev===local.rev && remote.rev>local.rev) return "receive";
     return "conflict";
   }
   if (local.marker && (local.kind !== "delete" || local.marker.revisions.length !== 1)) return "conflict";

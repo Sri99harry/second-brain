@@ -1,5 +1,5 @@
-// Detached candidate for a single existing storage scope. Only the emulator
-// harness commits the result. Linked rows must be validated as a set first.
+// Detached candidate for a single storage scope. Validate linked rows and
+// the lossless projection before the store makes one checked write.
 import {canonicalJSON} from "../sync-core.js";
 import {normalizeFormatState} from "../cinema-library-adapter.js";
 import {inspectCinemaRecords,project,snapshotVersion} from "./sync-records.js";
@@ -41,6 +41,33 @@ function receive(data, record) {
   }
 }
 
+function retire(data,record) {
+  const kind=record.type.slice(7);
+  const {sourceId,value}=record.meta;
+  const remove=(rows,id)=>rows.filter(row=>row.id!==id);
+  if (Object.hasOwn(lists,kind)) {
+    const field=lists[kind];
+    data[field]=remove(data[field],sourceId);
+  } else if (kind==="filters") delete data.prefs[sourceId];
+  else if (kind==="rewatch") data.wantToRewatch=false;
+  else if (kind==="match") {
+    delete data.metadata.tmdbId;
+    delete data.metadata.mediaType;
+  } else if (kind==="override") delete data.metadata.manual[sourceId];
+  else if (kind==="viewing") data.viewingData.sessions=remove(data.viewingData.sessions,sourceId);
+  else {
+    const r=data.ratingData;
+    if (kind==="rating") r.viewings=remove(r.viewings,sourceId);
+    else if (kind==="episode_rating") r.episodes=remove(r.episodes,sourceId);
+    else if (kind==="unfinished") r.unfinished=null;
+    else if (kind==="season_rating") {
+      const season=r.seasons[value.season];
+      season.viewings=remove(season.viewings,value.entry.id);
+    } else if (kind==="season" && !r.seasons[sourceId].viewings.length) delete r.seasons[sourceId];
+    else throw Error("Unresolved Cinema deletion");
+  }
+}
+
 export function mergeCinemaScope(scope, original, incoming, versionOf) {
   const {operations,legacy}=inspectCinemaRecords(scope,original,versionOf);
   const data=structuredClone(original);
@@ -49,7 +76,8 @@ export function mergeCinemaScope(scope, original, incoming, versionOf) {
   const localById=new Map(operations.map(op=>[op.id,op]));
   const seen=new Set(), conflicts=[];
   // Apply season headers before entries and Art before Journal.
-  const rank=op=>["cinema_season","cinema_art_ref"].includes(op.record?.type) ? 0 : 1;
+  const rank=op=>op.kind==="delete" && op.id.startsWith("cinema_season:") ? 2 :
+    ["cinema_season","cinema_art_ref"].includes(op.record?.type) ? 0 : 1;
   for (const remote of [...structuredClone(incoming)].sort((a,b)=>rank(a)-rank(b))) {
     validateCinemaOperation(remote,scope.uid);
     const {id,record,ownerUid,...head}=remote;
@@ -68,6 +96,7 @@ export function mergeCinemaScope(scope, original, incoming, versionOf) {
       continue;
     }
     if (action==="receive" && record) receive(data,record);
+    if (action==="receive" && !record && local?.record) retire(data,local.record);
     // Keep the exact last observed revision and operation as the next CAS
     // precondition. This is local state, never independent recovery evidence.
     heads.set(id,{...head,id,base:{rev:head.rev,opId:head.opId}});

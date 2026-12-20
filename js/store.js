@@ -1,5 +1,6 @@
 import { acquireWriter, generation, writerReleased } from "./storage-coordination.js";
 import { assessCinemaPair, checkCinemaScope, inspectCinemaRecords, stageCinemaRecords } from "./cinema/sync-records.js";
+import { mergeCinemaScope } from "./cinema/merge-candidate.js";
 import { extractLinks, extractTags, resolveLinks, TYPES } from "./parser.js";
 import { recordIssue } from "./version-check.js";
 import { linkedWithIn, progressIn } from "./para.js";
@@ -1912,6 +1913,32 @@ export function stats() {
 
 // Revision gaps are safe on refusal. A record and its pending operation
 // must never commit separately. Never emit these through the node subscriber.
+const cinemaSubscribers = new Set();
+export function subscribeCinema(fn) {
+  cinemaSubscribers.add(fn);
+  return () => cinemaSubscribers.delete(fn);
+}
+function cinemaEdited() {
+  for (const fn of cinemaSubscribers) fn();
+}
+
+// A successful upload changes the observed base and snapshot, not the
+// user's edit. Keep an open editor usable across just those acknowledgements.
+function sameCinemaEdit(a,b) {
+  function comparable(data) {
+    if (!data?.cinemaSync) return data;
+    const {snapshot,pending,...sync}=data.cinemaSync;
+    return {...data,cinemaSync:{...sync,pending:pending.map(({base,...head})=>head)}};
+  }
+  return canonicalJSON(comparable(a))===canonicalJSON(comparable(b));
+}
+function currentCinemaRaw(key,raw) {
+  const latest=localStorage.getItem(key);
+  if (latest!==raw && !sameCinemaEdit(JSON.parse(raw),JSON.parse(latest)))
+    throw Error("Cinema data changed. Reopen before saving.");
+  return latest;
+}
+
 function prepareCinemaWrite(scope, before, after) {
   // An unresolved Cinema flight pins the original payload as well as its
   // operation ID. Editing it would coalesce a possibly dispatched operation.
@@ -1978,8 +2005,13 @@ export function openCinemaNotebook() {
   }
   function change(list, id, item) {
     requireOpen();
-    if (!current() || updateRequired() || localStorage.getItem(key) !== raw) {
+    if (!current() || updateRequired()) {
       throw Error("Account or saved data changed. Reopen this page before saving.");
+    }
+    const latest=currentCinemaRaw(key,raw);
+    if (latest!==raw) {
+      raw=latest;
+      data.cinemaSync=JSON.parse(raw).cinemaSync;
     }
     const rows = data[list];
     const old = rows.find(r => r.id === id);
@@ -2011,6 +2043,7 @@ export function openCinemaNotebook() {
     writeChecked(key, encoded);
     raw = encoded;
     data = detached;
+    cinemaEdited();
     return snapshot();
   }
   return {
@@ -2081,10 +2114,10 @@ export function openCinemaDetails(id) {
     metadata:data.metadata,
     save({ratingData, viewingData, wantToRewatch, relationships, metadata}) {
       requireOpen();
-      if (!current() || get(id) !== node || updateRequired() || isPendingDelete(id) ||
-          localStorage.getItem(key) !== raw) {
+      if (!current() || get(id) !== node || updateRequired() || isPendingDelete(id)) {
         throw Error("Title or account changed. Reopen this title before saving.");
       }
+      raw=currentCinemaRaw(key,raw);
       const before = raw === null ? {version:1, ratingData:null, viewingData:null} : JSON.parse(raw);
       const next = {...before};
       if (ratingData !== undefined) next.ratingData = ratingData;
@@ -2099,6 +2132,7 @@ export function openCinemaDetails(id) {
       if (!current() || get(id) !== node || localStorage.getItem(key) !== raw) throw Error("Cinema title changed.");
       writeChecked(key, encoded);
       raw = encoded;
+      cinemaEdited();
     },
   };
 }
@@ -2166,6 +2200,34 @@ export function captureCinemaSyncState(uid) {
     revisionHighWater, operations, legacy};
 }
 
+// Commit one detached scope in a single checked write. Settings scopes
+// share a container, so always build from the latest verified settings.
+export function applyCinemaScope(scope,operations) {
+  requireOpen();
+  const {uid,store,titleId,titleCreatedAt}=scope;
+  const current=captureLocalOwner(uid);
+  if (!current() || updateRequired()) throw Error("Cinema owner unavailable");
+  const field=store==="library" ? "cinemaLibrary" : store==="formats" ? "cinemaFormats" : null;
+  if (field) verifyLibrarySettings({writingLibrary:true});
+  const key=field ? SETTINGS_KEY : store==="notebook" ? cinemaNotebookKey(uid) :
+    cinemaDetailsPrefix(uid)+[titleId,titleCreatedAt].map(encodeURIComponent).join(":");
+  const raw=localStorage.getItem(key);
+  const before=field ? settings[field] ?? (store==="library" ? {ownerUid:uid,prefs:{},saved:[]} : {ownerUid:uid}) :
+    JSON.parse(raw) ?? (store==="notebook" ? {version:1,entries:[],references:[],techniques:[]} :
+      {version:1,ratingData:null,viewingData:null});
+  const {data,conflicts}=mergeCinemaScope(scope,before,operations,recordVersion);
+  if (conflicts.length) return false;
+  if (canonicalJSON(data)===canonicalJSON(before)) return true;
+  if (store==="details") validateCinemaDetails(data,titleId);
+  if (store==="notebook") validateCinemaNotebook({upcoming:[],people:[],assessments:[],characters:[],...data});
+  const next=field ? {...settings,[field]:data} : data;
+  if (!current() || updateRequired() || localStorage.getItem(key)!==raw) throw Error("Cinema scope changed");
+  writeChecked(key,JSON.stringify(next));
+  if (field) settings=next;
+  if (!sameCinemaEdit(before,data)) emit();
+  return true;
+}
+
 // Compare an observed transaction pair with the exact still-pending local
 // operation. An identical pair is informative only. No receipt is issued.
 export function inspectCinemaTransaction(uid, id) {
@@ -2203,9 +2265,10 @@ export function openCinemaLibrarySettings() {
     requireOpen();
     verifyLibrarySettings();
     if (expected != null) checkCinemaScope(scope, expected);
-    if (!current() || expected !== settings.cinemaLibrary) {
+    if (!current() || (expected !== settings.cinemaLibrary && !sameCinemaEdit(expected,settings.cinemaLibrary))) {
       throw Error("Library account or preferences changed. Reopen the library.");
     }
+    expected=settings.cinemaLibrary;
   }
   check();
   return {
@@ -2231,6 +2294,7 @@ export function openCinemaLibrarySettings() {
       writeChecked(SETTINGS_KEY, JSON.stringify(next));
       settings = next;
       expected = next.cinemaLibrary;
+      cinemaEdited();
     },
   };
 }
@@ -2258,6 +2322,7 @@ export function setSettings(patch) {
     const next = {...settings,...patch,cinemaFormats:formats};
     writeChecked(SETTINGS_KEY,JSON.stringify(next));
     settings = next;
+    cinemaEdited();
     emit();
     return getSettings();
   }

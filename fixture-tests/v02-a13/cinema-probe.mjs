@@ -10,7 +10,7 @@ import {previewBackup} from "/js/backup-preview.js";
 import {decodeBackup} from "/backup-corrections/backup-format.mjs";
 import {evaluateClientCompatibility,currentBuild} from "/js/version-check.js";
 if (location.hostname!=="127.0.0.1" || location.pathname!=="/rules.html" ||
-    db.app.options.projectId!=="demo-second-brain-h04") throw Error("Emulator fixture only");
+    !["demo-second-brain-h04","demo-second-brain-s1"].includes(db.app.options.projectId)) throw Error("Emulator fixture only");
 const title={id:"film",type:"movie",title:"Original",tags:[],links:[],content:"",rev:1,
   createdAt:"2024-01-01T00:00:00.000Z",updatedAt:"2024-01-01T00:00:00.000Z",meta:{rating:9,notes:"original"}};
 const series={...title,id:"series",type:"series",title:"Series"};
@@ -149,7 +149,7 @@ async function pull() {
   })));
   return accept(ops);
 }
-export async function first() {
+export function seedPersonalRecords() {
   const metadata={version:1,tmdbId:42,mediaType:"movie",provider:{overview:"replaceable-cache"},
     manual:{year:1981},base:{year:1980}};
   const ratingData={version:1,viewings:[{id:"r",criteria:{story:5}}],episodes:[],seasons:{},unfinished:null};
@@ -172,6 +172,9 @@ export async function first() {
   book.saveUpcoming({region:"IN",enabledSince:null,deliveredKeys:["read"]});
   store.openCinemaLibrarySettings().setItem(null,JSON.stringify({prefs:{film:{q:"abc"}},
     saved:[{id:"preset",formatId:"film",name:"First",filters:{q:"abc"}}]}));
+}
+export async function first() {
+  seedPersonalRecords();
   for(const op of state().operations) {
     try {check(await submit(op)==="create");}
     catch(e){throw Object.assign(Error(),{code:op.record.type.replaceAll("_","-")+"-"+(e.code??"error")});}

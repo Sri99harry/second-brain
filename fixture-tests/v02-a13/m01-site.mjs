@@ -59,12 +59,14 @@ export function site(sdk, liveM02 = false) {
   const server = createServer((req, res) => {
     if (req.method !== "GET" || req.headers.host !== "127.0.0.1:" + server.address()?.port)
       return res.writeHead(403).end();
-    const path = req.url === "/" ? "/index.html" : req.url;
+    const spark = req.url === "/rules.html?spark";
+    const path = spark ? "/rules.html" : req.url === "/" ? "/index.html" : req.url;
     const body = serve(path);
     if (!body) return res.writeHead(404).end();
     res.writeHead(200, { "Cache-Control": "no-store",
       "Content-Type": types[extname(path)] || "application/octet-stream",
-      "Content-Security-Policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' http://127.0.0.1:8080 http://127.0.0.1:9099"
+      "Content-Security-Policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' " +
+        (spark ? "http://127.0.0.1:18081 http://127.0.0.1:19100" : "http://127.0.0.1:8080 http://127.0.0.1:9099")
     }).end(body);
   });
   return { server, serve, upgrade: () => { upgraded = true; } };

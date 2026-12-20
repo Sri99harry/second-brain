@@ -70,6 +70,8 @@ const PRECACHE = [
   "./js/cinema/relationships/view.js",
   "./js/cinema/sync-records.js",
   "./js/cinema/cloud-contract.js",
+  "./js/cinema/merge-candidate.js",
+  "./js/cinema/sync-transport.js",
   "./js/cinema/upcoming/model.js",
   "./js/cinema/upcoming/view.js",
   "./js/firebase-config.js",
