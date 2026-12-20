@@ -40,7 +40,7 @@ export async function exportSettingsBackup(user = auth?.currentUser) {
     const local = store.captureBackupLocalState(uid);
     if (local.storageError || local.updateRequired) throw Error("Local storage requires attention");
     const {nodes,deletionMarkers,pending} = local;
-    const cinema = store.captureCinemaSyncState(uid);
+    const cinema = store.captureCinemaBackupState(uid);
     const revisionHighWater = Math.max(local.revisionHighWater,cinema.revisionHighWater);
     const recovery = {drafts:local.drafts, stagedIds:local.stagedIds, stagedRecords:local.stagedRecords, failures:local.failures,
       quarantined:local.quarantined, updateRequired:local.updateRequired,
@@ -61,10 +61,10 @@ export async function exportSettingsBackup(user = auth?.currentUser) {
       }
     }
     if (!current() || !lease.current() || !same(local,store.captureBackupLocalState(uid)) ||
-        !same(cinema,store.captureCinemaSyncState(uid)))
+        !same(cinema,store.captureCinemaBackupState(uid)))
       throw Error("Local snapshot changed");
     return {storageGeneration:generation(), localStore:{nodes,deletionMarkers,pending,revisionHighWater,recovery,
-        ...(cinema.operations.length || cinema.legacy.length ? {cinema} : {})},
+        ...(cinema.operations.length || cinema.legacy.length || cinema.unresolved?.length || cinema.formatAssignments ? {cinema} : {})},
       authoritativeEvidence};
   };
   const {backup,provenance} = await exportVersion2Backup({

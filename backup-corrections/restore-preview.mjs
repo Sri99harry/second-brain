@@ -286,7 +286,8 @@ export async function createRestorePreview(
 
   const counts = {
     ...(decoded.data.cinema ? {cinemaRecords:decoded.manifest.counts.cinemaRecords,
-      cinemaDeletes:decoded.manifest.counts.cinemaDeletes, cinemaLegacy:decoded.manifest.counts.cinemaLegacy} : {}),
+      cinemaDeletes:decoded.manifest.counts.cinemaDeletes, cinemaLegacy:decoded.manifest.counts.cinemaLegacy,
+      cinemaUnresolved:decoded.manifest.counts.cinemaUnresolved ?? 0} : {}),
     publicationCandidates: publicationCandidates.length,
     missingRecords: missingRecords.length,
     conflicts: conflicts.length,
@@ -532,7 +533,8 @@ export function previewDisplay(artifact) {
   });
   return deepFreeze({publicationCandidates:rows(artifact.publicationCandidates), unchanged:rows(artifact.unchanged),
     ...(artifact.source.version === 3 ? {cinema:{reviewOnly:true,records:artifact.counts.cinemaRecords,
-      deletions:artifact.counts.cinemaDeletes,legacy:artifact.counts.cinemaLegacy}} : {}),
+      deletions:artifact.counts.cinemaDeletes,legacy:artifact.counts.cinemaLegacy,
+      unresolved:artifact.counts.cinemaUnresolved}} : {}),
     conflicts:rows(artifact.conflicts), unsupportedRecords:rows(artifact.unsupportedRecords),
     deletionRestrictions:rows(artifact.deletionRestrictions), globalBlockers:safePreviewReasons(artifact.globalBlockers)});
 }

@@ -1,13 +1,14 @@
 // One transport per authenticated V3 session. Listener observations never
 // acknowledge a pending edit. Only an exact transaction result may do so.
 import {auth,collection,db,doc,runTransaction} from "../firebase.js";
-import {applyCinemaScope,captureCinemaSyncState,cinemaConflicts,get,inspectCinemaTransaction,retainCinemaConflict,
+import {applyCinemaScope,captureCinemaSyncState,cinemaConflicts,get,inspectCinemaTransaction,retainCinemaConflict,retainUnresolvedCinema,
   isPendingDelete,restorationIntent,subscribeCinema,updateRequired} from "../store.js";
 import {canonicalJSON} from "../sync-core.js";
 import {cinemaIdentity,cloudPair,planCinemaPair,readCinemaPair} from "./cloud-contract.js";
 
 const observed=op=>op.base?.opId===op.opId && op.base.rev===op.rev;
 const equal=(a,b)=>canonicalJSON(a)===canonicalJSON(b);
+const sameHead=(a,b)=>a.opId===b.opId && a.rev===b.rev && equal(a.record,b.record) && equal(a.marker,b.marker);
 const streams=["cinemaRecords","cinemaMarkers"];
 
 function attached(scope,op) {
@@ -83,8 +84,10 @@ export function cinemaTransport(uid,settlement,current,wake) {
     }
     guard();
     if (!outcome?.result) {
-      if (!matches && outcome?.conflict && !observed(op) && !cinemaConflicts(uid).has(op.id))
-        retainCinemaConflict(op,outcome.conflict);
+      if (outcome?.conflict) {
+        if (!matches && !observed(op) && !cinemaConflicts(uid).has(op.id)) retainCinemaConflict(op,outcome.conflict);
+        else retainUnresolvedCinema(uid,[outcome.conflict]);
+      }
       return false;
     }
     const {result}=outcome;
@@ -138,29 +141,47 @@ export function cinemaTransport(uid,settlement,current,wake) {
     const conflicts=cinemaConflicts(uid);
     if (legacy.length || conflicts.size) attention=true;
     const local=new Map(operations.map(op=>[op.id,op]));
+    const unversioned=new Map(legacy.map(row=>[row.id,row]));
     const groups=new Map();
+    const unresolved=[];
     for (const op of remote) {
-      if (conflicts.has(op.id)) continue;
       const prior=local.get(op.id);
-      if (prior && (!observed(prior) || (prior.opId===op.opId && prior.rev===op.rev &&
-          equal(prior.record,op.record) && equal(prior.marker,op.marker)))) continue;
-      const {scope}=cinemaIdentity(op.id,uid);
-      // A skipped predecessor or a legacy row cannot establish ancestry.
-      // Keep it untouched without blocking independent rows in this scope.
-      if (legacy.some(row=>row.id===op.id) || (prior && planCinemaPair(uid,prior,op)==="conflict")) {
-        attention=true;
+      if (prior && sameHead(prior,op)) continue;
+      if (conflicts.has(op.id)) {
+        if (!equal(conflicts.get(op.id).remote,op)) unresolved.push(op);
         continue;
       }
-      if (!attached(scope,op) || (prior && !attached(scope,prior))) { attention=true; continue; }
+      // Only a transaction can settle a pending head. Its exact base may be
+      // visible while the pending update or delete is still waiting to send.
+      if (prior && !observed(prior)) {
+        if (prior.base?.opId!==op.opId || prior.base.rev!==op.rev) unresolved.push(op);
+        continue;
+      }
+      const {scope}=cinemaIdentity(op.id,uid);
+      const legacyRow=unversioned.get(op.id);
+      // A skipped predecessor or a legacy row cannot establish ancestry.
+      // Keep it untouched without blocking independent rows in this scope.
+      if (legacyRow) {
+        if (!op.record || !equal(legacyRow.meta.value,op.record.meta.value)) unresolved.push(op);
+        continue;
+      }
+      if ((prior && planCinemaPair(uid,prior,op)==="conflict") || !attached(scope,op) ||
+          (prior && !attached(scope,prior))) {
+        unresolved.push(op);
+        continue;
+      }
       const key=canonicalJSON(scope);
       if (!groups.has(key)) groups.set(key,{scope,rows:[]});
       groups.get(key).rows.push(op);
     }
     for (const {scope,rows} of groups.values()) {
       guard();
-      try { if (!applyCinemaScope(scope,rows)) attention=true; }
-      catch { attention=true; }
+      try { if (!applyCinemaScope(scope,rows)) unresolved.push(...rows); }
+      catch { unresolved.push(...rows); }
     }
+    guard();
+    retainUnresolvedCinema(uid,unresolved);
+    if (unresolved.length) attention=true;
     for (const op of operations) {
       if (observed(op) || conflicts.has(op.id)) continue;
       guard();

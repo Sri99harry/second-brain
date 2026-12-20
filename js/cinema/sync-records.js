@@ -184,6 +184,7 @@ export function stageCinemaRecords(scope, before, after, nextRevision, versionOf
       check(deletionOperationDecision(prior, head).action === "apply");
       head.marker = nextDeletionMarker(id, prior, at, opId);
     } else if (isMarkerActive(prior)) {
+      check(previous.base?.opId !== previous.opId);
       const intent = {revision:activeDeletionRevision(prior), opId:previous.opId, opState:"bound-revision"};
       check(restorationAuthorized(intent, prior));
       head.marker = nextRestorationMarker(id, prior, at);

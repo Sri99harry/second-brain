@@ -71,6 +71,54 @@ test("portable v3 preserves legacy rows, pending deletes and long document ident
   assert.deepEqual(state(),before);
 });
 
+test("portable v3 preserves S4B conflicts and unresolved server versions once",async()=>{
+  notebook().savePerson("person",{notes:"server"});
+  const remote=op("person_pref");
+  notebook().savePerson("person",{notes:"device"});
+  const local=op("person_pref");
+  store.retainCinemaConflict(local,remote);
+  store.retainUnresolvedCinema(uid,[remote,remote]);
+  await close();
+  await boot();
+  const snapshot=store.captureCinemaBackupState(uid);
+  const raw=await portable(snapshot);
+  const backup=await decodeBackup(raw);
+  assert.deepEqual(backup.data.cinema.operations,[local]);
+  assert.deepEqual(backup.data.cinema.unresolved,[remote]);
+  assert.equal(backup.manifest.counts.cinemaUnresolved,1);
+  assert.throws(()=>notebook().savePerson("person",{notes:"replace"}),/settlement/);
+  const {integrity,...body}=structuredClone(raw);
+  body.data.cinema.unresolved[0].ownerUid="other";
+  integrity.digest=await sha256(body);
+  await assert.rejects(decodeBackup({...body,integrity}),/Cinema/);
+});
+
+test("a retained server deletion fences a new local row even without a projected marker",async()=>{
+  const book=notebook();
+  book.saveEntry({id:"retired",titleId:movie,text:"old"});
+  const created=op("journal");
+  const [live]=await cloudPair(created,uid);
+  const scope={uid,store:"notebook"};
+  const published=await readCinemaPair(uid,live.id,[live,null]);
+  assert.ok(store.applyCinemaScope(scope,[published]));
+  notebook().deleteEntry("retired");
+  const pending=state().operations[0];
+  const [,marker]=await cloudPair(pending,uid);
+  const remote=await readCinemaPair(uid,marker.id,[null,marker]);
+
+  // Simulate a replica where the marker was retained for review but could
+  // not be projected into the notebook.
+  disk.delete("sb:v1:cinema-notebook:"+encodeURIComponent(uid));
+  store.retainUnresolvedCinema(uid,[remote]);
+  assert.equal(store.applyCinemaScope(scope,[published]),false);
+  assert.throws(()=>notebook().saveEntry({id:"retired",titleId:movie,text:"stale copy"}),/deletion requires review/);
+  assert.deepEqual(notebook().entries,[]);
+  assert.throws(()=>store.captureRecoveryDurableSnapshot(uid),/Cinema/);
+  const backup=await decodeBackup(await portable(store.captureCinemaBackupState(uid)));
+  assert.deepEqual(backup.data.cinema.unresolved,[remote]);
+  assert.deepEqual(backup.data.cinema.operations,[]);
+});
+
 test("rehashed v3 files cannot change scope, nested identities, clocks or coverage",async()=>{
   notebook().saveCharacter({id:"profile",portrayals:[{titleId:movie,key:"role"}]});
   const backup=await portable();
@@ -118,6 +166,8 @@ test("custom formats use checked heads, retaining untouched definitions and lega
   assert.equal(store.getSettings().cinemaFormats.legacyLabel,"preserved");
   assert.deepEqual(store.getSettings().cinemaFormats.assignments,legacy.assignments);
   assert.deepEqual((await decodeBackup(await portable())).data.cinema,state());
+  const saved=await decodeBackup(await portable(store.captureCinemaBackupState(uid)));
+  assert.deepEqual(saved.data.cinema.formatAssignments,legacy.assignments);
   assert.throws(()=>store.captureRecoveryDurableSnapshot(uid),/Cinema/);
   store.setSettings({cinemaFormats:{formats:[old]}});
   const deleted=state().operations[0];

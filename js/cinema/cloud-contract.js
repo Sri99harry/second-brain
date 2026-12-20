@@ -126,10 +126,15 @@ export function validateCinemaOperation(op, uid) {
 }
 
 export function validateCinemaSnapshot(state) {
-  requireValid(only(state,["uid","version","operations","legacy","revisionHighWater","publicationEnabled","markerCoverage"]) &&
+  requireValid(only(state,["uid","version","operations","legacy","unresolved","formatAssignments","revisionHighWater","publicationEnabled","markerCoverage"]) &&
     text(state.uid) && state.version === 1 && state.publicationEnabled === false && state.markerCoverage === "local-only" &&
-    Array.isArray(state.operations) && Array.isArray(state.legacy));
+    Array.isArray(state.operations) && Array.isArray(state.legacy) &&
+    (!Object.hasOwn(state,"unresolved") || Array.isArray(state.unresolved)));
+  if (Object.hasOwn(state,"formatAssignments")) requireValid(map(state.formatAssignments) &&
+    Object.entries(state.formatAssignments).every(([id,format])=>text(id) && text(format)));
   const ids = new Set(), ops = new Set();
+  const versions = new Set();
+  const version = ({base,...op})=>canonicalJSON(op);
   let high = 0, deletes = 0;
   for (const op of state.operations) {
     validateCinemaOperation(op,state.uid);
@@ -141,6 +146,7 @@ export function validateCinemaSnapshot(state) {
     }
     high = Math.max(high,op.rev);
     ids.add(op.id); ops.add(op.opId);
+    versions.add(version(op));
     if (op.kind === "delete") deletes++;
   }
   for (const row of state.legacy) {
@@ -148,8 +154,16 @@ export function validateCinemaSnapshot(state) {
     requireValid(!ids.has(row.id));
     ids.add(row.id);
   }
+  for (const remote of state.unresolved ?? []) {
+    validateCinemaOperation(remote,state.uid);
+    const key=version(remote);
+    requireValid(!versions.has(key));
+    versions.add(key);
+    high = Math.max(high,remote.rev);
+  }
   requireValid(high === state.revisionHighWater);
-  return {cinemaRecords:ids.size-deletes,cinemaDeletes:deletes,cinemaLegacy:state.legacy.length};
+  return {cinemaRecords:ids.size-deletes,cinemaDeletes:deletes,cinemaLegacy:state.legacy.length,
+    ...(state.unresolved ? {cinemaUnresolved:state.unresolved.length} : {})};
 }
 
 // Preserve every existing short address. Extended addresses use a disjoint

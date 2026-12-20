@@ -237,7 +237,8 @@ export function renderSettings(view) {
       link.remove();
       setTimeout(() => URL.revokeObjectURL(url), 2000);
       const cinema = manifest.counts.cinemaRecords == null ? "" :
-        " · " + manifest.counts.cinemaRecords + " Cinema records · " + manifest.counts.cinemaDeletes + " Cinema deletions";
+        " · " + manifest.counts.cinemaRecords + " Cinema records · " + manifest.counts.cinemaDeletes + " Cinema deletions" +
+        (manifest.counts.cinemaUnresolved ? " · " + manifest.counts.cinemaUnresolved + " unresolved Cinema versions" : "");
       status.textContent = "Exported " + manifest.counts.nodes + " nodes" + cinema + " · device scope · integrity checked · source unverified.";
       toast("Backup downloaded");
     } catch {
@@ -283,7 +284,9 @@ export function renderSettings(view) {
       if (preview.cinema) {
         const cinema = document.createElement("p");
         cinema.textContent = "Cinema review only · " + preview.cinema.records + " records including " +
-          preview.cinema.legacy + " legacy · " + preview.cinema.deletions + " deletions. No Cinema changes will be applied.";
+          preview.cinema.legacy + " legacy · " + preview.cinema.deletions + " deletions" +
+          (preview.cinema.unresolved ? " · " + preview.cinema.unresolved + " unresolved versions" : "") +
+          ". No Cinema changes will be applied.";
         panel.append(cinema);
       }
       const details = document.createElement("ul");

@@ -1943,6 +1943,7 @@ function currentCinemaRaw(key,raw) {
 // Hold the competing server operation separately. The local body stays
 // exclusively in its original scope with its original pending identity.
 const conflictKey=uid=>"sb:v1:cinema-conflicts:"+encodeURIComponent(uid);
+const unresolvedCinemaKey=uid=>"sb:v1:cinema-unresolved:"+encodeURIComponent(uid);
 export function cinemaConflicts(uid) {
   requireOpen();
   if (!hasLocalOwner(uid)) throw Error("Cinema owner unavailable");
@@ -1967,6 +1968,39 @@ export function retainCinemaConflict(op,remote) {
   writeChecked(conflictKey(uid),JSON.stringify([...conflicts.values(),{id:op.id,opId:op.opId,remote}]));
 }
 
+function unresolvedCinema(uid) {
+  requireOpen();
+  if (!hasLocalOwner(uid)) throw Error("Cinema owner unavailable");
+  const rows=JSON.parse(localStorage.getItem(unresolvedCinemaKey(uid)) ?? "[]");
+  if (!Array.isArray(rows)) throw Error("Invalid unresolved Cinema records");
+  const versions=new Map();
+  for (const row of rows) {
+    validateCinemaOperation(row,uid);
+    const key=canonicalJSON(row);
+    if (versions.has(key)) throw Error("Duplicate unresolved Cinema version");
+    versions.set(key,row);
+  }
+  return versions;
+}
+
+// These versions have no write or restoration authority. Preserve them even
+// if the server head changes before the next synchronization or export.
+export function retainUnresolvedCinema(uid, rows) {
+  if (!rows.length) return;
+  const versions=unresolvedCinema(uid);
+  if (updateRequired()) throw Error("Cinema owner unavailable");
+  const count=versions.size;
+  for (const row of rows) {
+    validateCinemaOperation(row,uid);
+    versions.set(canonicalJSON(row),row);
+  }
+  if (versions.size!==count) writeChecked(unresolvedCinemaKey(uid),JSON.stringify([...versions.values()]));
+}
+
+function retainedCinemaDeletes(uid) {
+  return new Set([...unresolvedCinema(uid).values()].filter(op=>op.kind==="delete").map(op=>op.id));
+}
+
 function prepareCinemaWrite(scope, before, after) {
   // An unresolved Cinema flight pins the original payload as well as its
   // operation ID. Editing it would coalesce a possibly dispatched operation.
@@ -1982,9 +2016,13 @@ function prepareCinemaWrite(scope, before, after) {
     pins.set(flight.localId,flight);
   }
   const sync = stageCinemaRecords(scope, before, after, high => nextRev({rev:high}, true), recordVersion);
+  const previous=new Map((before.cinemaSync?.pending ?? []).map(head=>[head.id,head.opId]));
+  const terminal=retainedCinemaDeletes(scope.uid);
   for (const head of sync?.pending ?? []) {
     if (pins.has(head.id) && pins.get(head.id).opId!==head.opId)
       throw Error("Cinema edit is awaiting settlement. Saved versions were preserved.");
+    if (head.kind==="upsert" && terminal.has(head.id) && previous.get(head.id)!==head.opId)
+      throw Error("Cinema deletion requires review. Saved versions were preserved.");
   }
   if (sync) after.cinemaSync = sync;
   return after;
@@ -2236,6 +2274,27 @@ export function captureCinemaSyncState(uid) {
     revisionHighWater, operations, legacy};
 }
 
+export function captureCinemaBackupState(uid) {
+  const state=captureCinemaSyncState(uid);
+  const assignments=settings.cinemaFormats?.assignments;
+  if (assignments != null && Object.keys(assignments).length) state.formatAssignments=structuredClone(assignments);
+  // The stored base of an acknowledged row names itself. Compare the body
+  // and operation independently of that local acknowledgement metadata.
+  const version=({base,...op})=>canonicalJSON(op);
+  const known=new Set(state.operations.map(version));
+  const unresolved=[];
+  const candidates=[...unresolvedCinema(uid).values(), ...[...cinemaConflicts(uid).values()].map(row=>row.remote)];
+  for (const remote of candidates) {
+    const key=version(remote);
+    if (known.has(key)) continue;
+    known.add(key);
+    unresolved.push(remote);
+    state.revisionHighWater=Math.max(state.revisionHighWater,remote.rev);
+  }
+  if (unresolved.length) state.unresolved=unresolved;
+  return state;
+}
+
 // Commit one detached scope in a single checked write. Settings scopes
 // share a container, so always build from the latest verified settings.
 export function applyCinemaScope(scope,operations) {
@@ -2243,6 +2302,8 @@ export function applyCinemaScope(scope,operations) {
   const {uid,store,titleId,titleCreatedAt}=scope;
   const current=captureLocalOwner(uid);
   if (!current() || updateRequired()) throw Error("Cinema owner unavailable");
+  const terminal=retainedCinemaDeletes(uid);
+  if (operations.some(op=>op.kind==="upsert" && terminal.has(op.id))) return false;
   const field=store==="library" ? "cinemaLibrary" : store==="formats" ? "cinemaFormats" : null;
   if (field) verifyLibrarySettings({writingLibrary:true});
   const key=field ? SETTINGS_KEY : store==="notebook" ? cinemaNotebookKey(uid) :
@@ -2709,7 +2770,8 @@ export function captureRecoveryDurableSnapshot(uid) {
   // The current recovery manifest cannot represent Cinema dependencies.
   const cinemaPresent = () => {
     const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}");
-    return cinemaKeys(uid).length > 0 || saved.cinemaLibrary != null || saved.cinemaFormats != null;
+    return cinemaKeys(uid).length > 0 || saved.cinemaLibrary != null || saved.cinemaFormats != null ||
+      localStorage.getItem(conflictKey(uid)) !== null || localStorage.getItem(unresolvedCinemaKey(uid)) !== null;
   };
   if (cinemaPresent()) throw Error("Cinema recovery coverage unavailable");
   if (state.storageError || state.stagedIds.length || state.failures.length ||
