@@ -520,9 +520,14 @@ export async function startSync(user, grant) {
   uid = user.uid;
   const owns = captureLocalOwner(uid);
   ownerLease = () => owns() && hasSyncPolicy(grant,uid);
+  let cinemaRestart=false;
   try {
-    if (settlement.suspended(uid)) { setStatus("error", token); return; }
-    if (settlement.hasEvidence(uid)) {
+    cinemaRestart=grant.cinema && settlement.hasCinemaFlight(uid);
+    if (!cinemaRestart && (settlement.suspended(uid) || settlement.hasCinemaEvidence(uid))) {
+      setStatus("error", token);
+      return;
+    }
+    if (!cinemaRestart && settlement.hasEvidence(uid)) {
       const authority = settlement.pause(uid, "startup-reconciliation");
       const result = await settlement.reconcile(uid, id => readPair(user.uid, id), authority);
       if (!isCurrentSession(token) || !result.settled || !result.released || result.remaining.length) {
@@ -548,7 +553,7 @@ export async function startSync(user, grant) {
     updateStatus(false, token);
   }, BARRIER_TIMEOUT_MS);
   try {
-    if (readOwner() !== uid) await firstMerge(uid, token);
+    if (!cinemaRestart && readOwner() !== uid) await firstMerge(uid, token);
   } catch {
     if (!isCurrentSession(token)) return;
     // Fresh listeners will establish authority; pending work remains local.
@@ -994,6 +999,24 @@ async function flushReady(sessionToken, valid, ownerToken) {
     return;
   }
   const owner = uid;
+  // Startup and reconnection must reacquire all four authoritative streams
+  // before inspecting a Cinema flight. Never send it to node reconciliation.
+  if (cinema && settlement.hasCinemaFlight(owner)) {
+    activeFlush=ownerToken;
+    const current=()=>isCurrentSession(sessionToken) && activeFlush===ownerToken && valid() && barrierOpen;
+    try {
+      const settled=await cinema.resume(current);
+      if (!current()) return;
+      activeFlush=null;
+      if (!settled) return setStatus("error",sessionToken);
+    } catch (error) {
+      if (!current()) return;
+      activeFlush=null;
+      recovery?.interrupt(error);
+      return;
+    }
+  }
+  if (settlement.suspended(owner) || settlement.hasCinemaEvidence(owner)) return setStatus("error",sessionToken);
   if (verifying.size) {
     const token = ownerToken;
     activeFlush = token;

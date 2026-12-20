@@ -1078,3 +1078,17 @@ The candidate provides no production transport or server restoration. Client-wri
 - Reused S2 durable heads, S3 transactions and V3 dispatch evidence. A transaction reads both documents, checks the exact predecessor and writes the operation ID atomically. The checked local acknowledgement retains the observed revision and operation ID for the next edit. Listener echoes cannot settle pending edits.
 - Applied incoming records by storage scope. Only a terminal marker naming the exact acknowledged predecessor can retire a local row. Preserved legacy data, unbased deletes and unsupported rows. Concurrent conflicts and interrupted dispatch reconciliation remain for S4B. No recovery publication or F1–F6 changes.
 - Passed 45/45 focused Cinema and M01 Node checks and 7/7 S4A browser/emulator checks (one parent and six subtests). Two synthetic origins exercised all 20 kinds, extended IDs, custom formats, restart, held acknowledgements, policy revocation, deletion receipt and unresolved local data. No production access, billing, activation, push or deployment.
+
+### Spark S4B · PAUSED at owner request · unfinished, unverified working tree
+
+- Resume on development from HEAD 35b641b (origin/development). Keep the unstaged edits and both new untracked S4B files. No S4B checkpoint or push.
+- Implemented local conflict retention and per-record edit pins, a fresh server read after a denied competing write, and Cinema-specific restart settlement under the V3 lock. Retry requires matching transaction images and the original operation ID. Unrelated suspensions remain protected.
+- Modified js/cinema/sync-transport.js, js/store.js, js/sync-settlement.js, js/sync.js, fixture-tests/sync-settlement.test.mjs, fixture-tests/v02-a13/m02-firebase.mjs, spark/verify-s4a.mjs and this log. New spark/s4-browser-fixture.mjs and spark/verify-s4b.mjs must be included together.
+- Completed runs included 28/28 focused Node checks, then 6/6 settlement checks including the new safeguard. The already-started S4B emulator run finished 5/5 (parent plus four subtests) after correcting snapshot serialization and pending-row ordering in the fixture. These are partial results only.
+- Next, review the denied-write conflict path and restart guards, including divergent server evidence. Unbound legacy pauses, mixed flights and unproven outcomes stay pending for review. The shared browser fixture extraction still needs an S4A regression run. When work resumes, finish focused checks on the final tree, check whitespace and intended files, then checkpoint locally if verified. No production, activation or deployment.
+
+### Spark S4B · Conflict retention and interrupted dispatch settlement
+
+- Verified that a fresh authorized read after a denied write can retain a competing head alongside the original local edit. The losing operation remains pinned across reload while independent records can synchronize.
+- Restricted automatic restart settlement to a single eligible Cinema flight and its own pause. Mixed journals and legacy or independent suspensions remain for review. A server head that has advanced past an armed operation leaves the original local edit and dispatch evidence intact.
+- Passed 61/61 focused Node checks covering Cinema, M01, M02, storage coordination and settlement. Passed 7/7 S4A and 6/6 S4B browser/emulator checks on synthetic origins, including the competing write, interrupted commit, lost acknowledgement, delete receipt and divergent restart cases.

@@ -1,7 +1,7 @@
 // One transport per authenticated V3 session. Listener observations never
 // acknowledge a pending edit. Only an exact transaction result may do so.
 import {auth,collection,db,doc,runTransaction} from "../firebase.js";
-import {applyCinemaScope,captureCinemaSyncState,get,inspectCinemaTransaction,
+import {applyCinemaScope,captureCinemaSyncState,cinemaConflicts,get,inspectCinemaTransaction,retainCinemaConflict,
   isPendingDelete,restorationIntent,subscribeCinema,updateRequired} from "../store.js";
 import {canonicalJSON} from "../sync-core.js";
 import {cinemaIdentity,cloudPair,planCinemaPair,readCinemaPair} from "./cloud-contract.js";
@@ -32,45 +32,90 @@ export function cinemaTransport(uid,settlement,current,wake) {
   }
   const unsubscribe=subscribeCinema(changed);
 
-  async function upload(op,scope,guard) {
-    if (!attached(scope,op) || (op.kind==="delete" && !op.base)) return false;
-    const pair=await cloudPair(op,uid);
-    const id=(pair[0]??pair[1]).id;
+  // Normal dispatch and restart use the same transaction. Never conclude
+  // success from absence. An exact before image permits only the identical
+  // CAS and single-use operation ID, even if the first commit arrives late.
+  async function transact(op,scope,id,guard,arm,matches) {
     const refs=streams.map(name=>doc(ref(name),id));
     guard();
     const pin=inspectCinemaTransaction(uid,op.id);
     if (!equal(pin.operation,op)) return false;
-    return settlement.dispatch(uid,{route:"cinema-v1",id,kind:op.kind,opId:op.opId},async arm=>{
-      const result=await runTransaction(db,async tx=>{
-        guard();
-        const snaps=await Promise.all(refs.map(r=>tx.get(r)));
-        if (snaps.some(s=>s.metadata.fromCache || s.metadata.hasPendingWrites))
-          throw Error("Unconfirmed Cinema pair");
-        const before=snaps.map(s=>s.exists()?s.data():null);
-        const remote=await readCinemaPair(uid,id,before);
-        const action=planCinemaPair(uid,op,remote);
-        if (action==="unchanged") return remote;
-        if (!["create","update","delete"].includes(action)) return null;
-        const proposed=await readCinemaPair(uid,id,pair);
-        guard();
-        await arm(...before,...pair);
-        guard();
-        if (!equal(inspectCinemaTransaction(uid,op.id).operation,op)) throw Error("Cinema edit changed");
-        tx.set(doc(ref("cinemaUsed"),op.opId),{id,rev:op.rev,kind:op.kind});
-        if (pair[0]) tx.set(refs[0],pair[0]);
-        else {
-          tx.delete(refs[0]);
-          tx.set(refs[1],pair[1]);
-        }
-        return proposed;
-      });
-      if (!result) return false;
+    async function attempt(tx,denial) {
       guard();
-      if (result.rev!==op.rev || result.opId!==op.opId ||
-          pin.assess({...result,fromCache:false,hasPendingWrites:false})!=="matches" ||
-          !applyCinemaScope(scope,[result])) throw Error("Unconfirmed Cinema acknowledgement");
-      return true;
+      const snaps=await Promise.all(refs.map(r=>tx.get(r)));
+      if (snaps.some(s=>s.metadata.fromCache || s.metadata.hasPendingWrites))
+        throw Error("Unconfirmed Cinema pair");
+      const before=snaps.map(s=>s.exists()?s.data():null);
+      const remote=await readCinemaPair(uid,id,before);
+      const action=planCinemaPair(uid,op,remote);
+      if (action==="unchanged") {
+        if (matches && !await matches(before)) return null;
+        return {result:remote};
+      }
+      // S3 may reject the losing write during rule evaluation before the
+      // SDK sees a retryable CAS failure. Only a new authorized read of an
+      // actual competing head can turn that denial into a local conflict.
+      if (denial && !(remote && remote.opId!==op.opId && action==="conflict")) throw denial;
+      if (observed(op) || !["create","update","delete"].includes(action))
+        return {conflict:remote};
+      const pair=await cloudPair(op,uid);
+      const proposed=await readCinemaPair(uid,id,pair);
+      guard();
+      if (matches) {
+        if (!await matches(pair,before)) return null;
+      } else await arm(...before,...pair);
+      guard();
+      if (!equal(inspectCinemaTransaction(uid,op.id).operation,op)) throw Error("Cinema edit changed");
+      tx.set(doc(ref("cinemaUsed"),op.opId),{id,rev:op.rev,kind:op.kind});
+      if (pair[0]) tx.set(refs[0],pair[0]);
+      else {
+        tx.delete(refs[0]);
+        tx.set(refs[1],pair[1]);
+      }
+      return {result:proposed};
+    }
+    let outcome;
+    try { outcome=await runTransaction(db,tx=>attempt(tx)); }
+    catch (error) {
+      if (error.code!=="permission-denied") throw error;
+      guard();
+      outcome=await runTransaction(db,tx=>attempt(tx,error));
+    }
+    guard();
+    if (!outcome?.result) {
+      if (!matches && outcome?.conflict && !observed(op) && !cinemaConflicts(uid).has(op.id))
+        retainCinemaConflict(op,outcome.conflict);
+      return false;
+    }
+    const {result}=outcome;
+    if (result.rev!==op.rev || result.opId!==op.opId ||
+        pin.assess({...result,fromCache:false,hasPendingWrites:false})!=="matches" ||
+        !applyCinemaScope(scope,[result])) throw Error("Unconfirmed Cinema acknowledgement");
+    return true;
+  }
+
+  async function resume(valid) {
+    const current=()=>owner() && valid();
+    return settlement.resumeCinema(uid,current,async (flight,guard,matches)=>{
+      const op=captureCinemaSyncState(uid).operations.find(o=>o.opId===flight.opId);
+      if (!op || op.kind!==flight.kind || (flight.localId && flight.localId!==op.id)) return false;
+      const {scope}=cinemaIdentity(op.id,uid);
+      if (!attached(scope,op)) return false;
+      const pair=await cloudPair(op,uid);
+      if ((pair[0]??pair[1]).id!==flight.id) return false;
+      const done=await transact(op,scope,flight.id,guard,null,matches);
+      if (done) dirty=true;
+      return done;
     });
+  }
+
+  async function upload(op,scope,guard) {
+    if (!attached(scope,op) || (op.kind==="delete" && !op.base)) return false;
+    const pair=await cloudPair(op,uid);
+    const id=(pair[0]??pair[1]).id;
+    guard();
+    return settlement.dispatch(uid,{route:"cinema-v1",id,localId:op.id,kind:op.kind,opId:op.opId},
+      arm=>transact(op,scope,id,guard,arm));
   }
 
   async function flush(valid) {
@@ -90,14 +135,22 @@ export function cinemaTransport(uid,settlement,current,wake) {
     guard();
     if (dirty) return;
     const {operations,legacy}=captureCinemaSyncState(uid);
-    if (legacy.length) attention=true;
+    const conflicts=cinemaConflicts(uid);
+    if (legacy.length || conflicts.size) attention=true;
     const local=new Map(operations.map(op=>[op.id,op]));
     const groups=new Map();
     for (const op of remote) {
+      if (conflicts.has(op.id)) continue;
       const prior=local.get(op.id);
       if (prior && (!observed(prior) || (prior.opId===op.opId && prior.rev===op.rev &&
           equal(prior.record,op.record) && equal(prior.marker,op.marker)))) continue;
       const {scope}=cinemaIdentity(op.id,uid);
+      // A skipped predecessor or a legacy row cannot establish ancestry.
+      // Keep it untouched without blocking independent rows in this scope.
+      if (legacy.some(row=>row.id===op.id) || (prior && planCinemaPair(uid,prior,op)==="conflict")) {
+        attention=true;
+        continue;
+      }
       if (!attached(scope,op) || (prior && !attached(scope,prior))) { attention=true; continue; }
       const key=canonicalJSON(scope);
       if (!groups.has(key)) groups.set(key,{scope,rows:[]});
@@ -109,7 +162,7 @@ export function cinemaTransport(uid,settlement,current,wake) {
       catch { attention=true; }
     }
     for (const op of operations) {
-      if (observed(op)) continue;
+      if (observed(op) || conflicts.has(op.id)) continue;
       guard();
       try {
         const {scope,sourceId}=cinemaIdentity(op.id,uid);
@@ -122,7 +175,7 @@ export function cinemaTransport(uid,settlement,current,wake) {
     }
   }
 
-  return {streams,ref,flush,
+  return {streams,ref,flush,resume,
     ready:name=>views.has(name),
     receive(name,snapshot) {
       if (!owner() || snapshot.metadata.fromCache!==false || snapshot.metadata.hasPendingWrites!==false) return;

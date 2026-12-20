@@ -66,6 +66,12 @@ export function createSettlement({storage, write, remove, owns, locks, fingerpri
       const flightId = uuid(), key = flightPrefix(uid) + flightId;
       const value = {version:1, uid, flightId, ...details, candidates:[]};
       if (route !== "nodes") value.route = route;
+      // Only a pinned Cinema dispatch may resume its own automatic pause
+      // across restart. Never adopt an independent suspension by reason.
+      if (value.route==="cinema-v1" && value.localId) {
+        value.pauseToken=uuid();
+        if (storage.getItem(pausePrefix(uid)+flightId)!==null) throw Error("Duplicate flight identity");
+      }
       durable(key, value);
       const arm = async (bn,bm,an,am) => {
         const [a,b,c,d] = await Promise.all([bn,bm,an,am].map(v => fingerprint(v ?? null)));
@@ -87,10 +93,67 @@ export function createSettlement({storage, write, remove, owns, locks, fingerpri
       } catch (error) {
         if (owns(uid)) {
           if (!value.candidates.length) remove(key);
-          else pause(uid, "ambiguous");
+          else if (value.pauseToken) {
+            const pauseKey=pausePrefix(uid)+flightId;
+            if (storage.getItem(pauseKey)===null)
+              durable(pauseKey,cinemaPause(value));
+          } else pause(uid, "ambiguous");
         }
         throw error;
       } finally { inFlight.delete(flightId); }
+    });
+  }
+  function cinemaPause(flight) {
+    return {version:1,uid:flight.uid,id:flight.flightId,token:flight.pauseToken,reason:"cinema-interrupted"};
+  }
+  // V3 serializes flushes. A mixed journal, an unbound pause or multiple
+  // flights requires review. A crash can also leave a flight without a pause.
+  function cinemaFlight(uid) {
+    const flights=entries(uid);
+    if (flights.length!==1) return null;
+    const {key,value}=flights[0];
+    if (value.route!=="cinema-v1" || !value.opId || key!==flightPrefix(uid)+value.flightId) return null;
+    const pauses=suspensions(uid);
+    const pauseKey=pausePrefix(uid)+value.flightId;
+    if (pauses.length && !(pauses.length===1 && pauses[0]===value.flightId && value.pauseToken &&
+        storage.getItem(pauseKey)===JSON.stringify(cinemaPause(value)))) return null;
+    return {key,value,pauseKey};
+  }
+  async function resumeCinema(uid,current,resolve) {
+    return locks.request(lockName(uid),{mode:"exclusive",ifAvailable:true},async lock=>{
+      if (!lock || !current()) return false;
+      const flight=cinemaFlight(uid);
+      if (!flight) return false;
+      const {key,value,pauseKey}=flight;
+      const original=JSON.stringify(value);
+      function guard() {
+        if (!current() || !cinemaFlight(uid) || storage.getItem(key)!==original)
+          throw Error("Cinema dispatch changed");
+      }
+      // No armed candidate means the SDK was never authorized to write.
+      // Otherwise both a confirmed result and any retry must be pinned.
+      if (value.candidates.length) {
+        let verified=false;
+        const digest=pair=>Promise.all(pair.map(v=>fingerprint(v??null)));
+        const same=(a,b)=>Array.isArray(a) && a.length===2 && a[0]===b[0] && a[1]===b[1];
+        const matches=async (after,before)=>{
+          const target=await digest(after);
+          const prior=before && await digest(before);
+          guard();
+          verified=value.candidates.every(c=>same(c.after,target) && !same(c.before,target)
+            && (!prior || same(c.before,prior)));
+          return verified;
+        };
+        if (!await resolve(value,guard,matches) || !verified) return false;
+      }
+      guard();
+      if (storage.getItem(pauseKey)!==null) {
+        remove(pauseKey);
+        if (storage.getItem(pauseKey)!==null) throw Error("Cinema pause not released");
+      }
+      guard();
+      remove(key);
+      return storage.getItem(key)===null && !suspended(uid);
     });
   }
   // Validation and release run under the same exclusive dispatch lock.
@@ -150,6 +213,8 @@ export function createSettlement({storage, write, remove, owns, locks, fingerpri
     });
   }
   return {dispatch, pause, suspended, suspensions, reconcile,
+    hasCinemaFlight:uid=>!!cinemaFlight(uid),
+    hasCinemaEvidence:uid=>entries(uid).some(({value})=>value.route==="cinema-v1"), resumeCinema,
     ownsSuspension(uid, authority) {
       owner(uid);
       if (!authority?.id || !authority?.token || authority.id === "legacy") return false;

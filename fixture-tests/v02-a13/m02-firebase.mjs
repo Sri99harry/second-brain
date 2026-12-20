@@ -2,15 +2,24 @@
 export * from "/adapter.mjs";
 import {onSnapshot as listen, runTransaction as sdkTransaction} from "/adapter.mjs";
 let loseAck = false, lost = false;
+let interruptBeforeCommit = false;
+export function interruptNextCommit() { interruptBeforeCommit=true; }
 export function loseNextWriteAck() { loseAck = true; lost = false; }
 export function ackLost() { return lost; }
 export async function runTransaction(db, callback) {
   let wrote = false;
-  const result = await sdkTransaction(db, tx => callback({
+  const result = await sdkTransaction(db, async tx => {
+    const value=await callback({
     get: (...args) => tx.get(...args),
     set: (...args) => { wrote = true; return tx.set(...args); },
     delete: (...args) => { wrote = true; return tx.delete(...args); }
-  }));
+    });
+    if (wrote && interruptBeforeCommit) {
+      interruptBeforeCommit=false;
+      throw Object.assign(Error("Synthetic interruption before commit"),{code:"unavailable"});
+    }
+    return value;
+  });
   if (wrote && loseAck) {
     loseAck = false; lost = true;
     throw Object.assign(Error("Synthetic lost acknowledgement"), {code:"unavailable"});

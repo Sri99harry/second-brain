@@ -1,6 +1,7 @@
 import { acquireWriter, generation, writerReleased } from "./storage-coordination.js";
 import { assessCinemaPair, checkCinemaScope, inspectCinemaRecords, stageCinemaRecords } from "./cinema/sync-records.js";
 import { mergeCinemaScope } from "./cinema/merge-candidate.js";
+import { validateCinemaOperation } from "./cinema/cloud-contract.js";
 import { extractLinks, extractTags, resolveLinks, TYPES } from "./parser.js";
 import { recordIssue } from "./version-check.js";
 import { linkedWithIn, progressIn } from "./para.js";
@@ -1939,17 +1940,52 @@ function currentCinemaRaw(key,raw) {
   return latest;
 }
 
+// Hold the competing server operation separately. The local body stays
+// exclusively in its original scope with its original pending identity.
+const conflictKey=uid=>"sb:v1:cinema-conflicts:"+encodeURIComponent(uid);
+export function cinemaConflicts(uid) {
+  requireOpen();
+  if (!hasLocalOwner(uid)) throw Error("Cinema owner unavailable");
+  const raw=localStorage.getItem(conflictKey(uid));
+  const rows=raw===null ? [] : JSON.parse(raw);
+  const conflicts=new Map();
+  if (!Array.isArray(rows)) throw Error("Invalid Cinema conflicts");
+  for (const row of rows) {
+    validateCinemaOperation(row.remote,uid);
+    if (row.id!==row.remote.id || !row.opId || conflicts.has(row.id)) throw Error("Invalid Cinema conflict");
+    conflicts.set(row.id,row);
+  }
+  return conflicts;
+}
+export function retainCinemaConflict(op,remote) {
+  const uid=op.ownerUid;
+  const conflicts=cinemaConflicts(uid);
+  validateCinemaOperation(remote,uid);
+  if (updateRequired() || op.id!==remote.id || conflicts.has(op.id) ||
+      canonicalJSON(inspectCinemaTransaction(uid,op.id).operation)!==canonicalJSON(op))
+    throw Error("Cinema conflict changed");
+  writeChecked(conflictKey(uid),JSON.stringify([...conflicts.values(),{id:op.id,opId:op.opId,remote}]));
+}
+
 function prepareCinemaWrite(scope, before, after) {
   // An unresolved Cinema flight pins the original payload as well as its
   // operation ID. Editing it would coalesce a possibly dispatched operation.
   const prefix = "sb:v1:sync-flight:" + encodeURIComponent(scope.uid) + ":";
+  const pins=cinemaConflicts(scope.uid);
   for (let i = 0; i < localStorage.length; i++) {
     const key = localStorage.key(i);
     if (!key) throw Error("Cannot verify pending Cinema operations");
-    if (key.startsWith(prefix) && JSON.parse(localStorage.getItem(key)).route === "cinema-v1")
-      throw Error("Cinema synchronization is awaiting settlement.");
+    if (!key.startsWith(prefix)) continue;
+    const flight=JSON.parse(localStorage.getItem(key));
+    if (flight.route!=="cinema-v1") continue;
+    if (!flight.localId || !flight.opId) throw Error("Cinema synchronization is awaiting settlement.");
+    pins.set(flight.localId,flight);
   }
   const sync = stageCinemaRecords(scope, before, after, high => nextRev({rev:high}, true), recordVersion);
+  for (const head of sync?.pending ?? []) {
+    if (pins.has(head.id) && pins.get(head.id).opId!==head.opId)
+      throw Error("Cinema edit is awaiting settlement. Saved versions were preserved.");
+  }
   if (sync) after.cinemaSync = sync;
   return after;
 }
