@@ -1,4 +1,4 @@
-// S1 Spark candidate. M01 record and marker protections stay intact.
+// S3 Spark candidate. M01 record and marker protections stay intact.
 // The owner pin is configured separately by an administrator after approval.
 rules_version = '2';
 service cloud.firestore {
@@ -338,6 +338,275 @@ service cloud.firestore {
           )
         );
     }
+
+    // Begin Spark Cinema
+    function cinemaPath(uid,id) {
+      return /databases/$(database)/documents/users/$(uid)/cinemaRecords/$(id);
+    }
+    function deletionPath(uid,id) {
+      return /databases/$(database)/documents/users/$(uid)/cinemaMarkers/$(id);
+    }
+    function usePath(uid,op) {
+      return /databases/$(database)/documents/users/$(uid)/cinemaUsed/$(op);
+    }
+    function freshUse(uid,id,op,kind,rev) {
+      let path = usePath(uid,op);
+      return op is string && op.matches('^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$')
+        && !exists(path) && getAfter(path).data == {'id':id,'kind':kind,'rev':rev};
+    }
+    // A single-use token prevents replay. A client-created token cannot
+    // establish independent outcome evidence for recovery.
+    // Check the payload on the mandatory companion write so each write
+    // fits the Firestore expression budget. Both sides require the other.
+    function usedUpsert(uid,id,op,rev) {
+      let d = getAfter(cinemaPath(uid,id)).data;
+      let m = d.meta;
+      return m.opId == op && d.rev == rev && cinemaValue(uid,d.type,m.scope,m.sourceId,m.value);
+    }
+    match /users/{uid}/cinemaUsed/{op} {
+      allow create: if isOwner(uid)
+        && request.resource.data.keys().hasOnly(['id','kind','rev'])
+        && isDocumentId(request.resource.data.id) && request.resource.data.rev is int
+        && (
+        (request.resource.data.kind == 'upsert'
+          && (!exists(cinemaPath(uid,request.resource.data.id))
+            || get(cinemaPath(uid,request.resource.data.id)).data.rev < request.resource.data.rev)
+          && !exists(deletionPath(uid,request.resource.data.id))
+          && usedUpsert(uid,request.resource.data.id,op,request.resource.data.rev))
+        || (request.resource.data.kind == 'delete'
+          && !exists(deletionPath(uid,request.resource.data.id))
+          && getAfter(deletionPath(uid,request.resource.data.id)).data.revisions[0].opId == op
+          && getAfter(deletionPath(uid,request.resource.data.id)).data.rev == request.resource.data.rev));
+    }
+    // Same canonical JSON as cinemaKey. Never accept a digest alias for
+    // a short key, including after the original has been deleted.
+    function quoted(x) {
+      return '"' + x.replace('\\\\','\\\\\\\\').replace('"','\\\\"') + '"';
+    }
+    function cinemaAddress(id,t,s,k,detail) {
+      let suffix = k.replace('%','%25').replace('/','%2F');
+      let shortKey = t + ':' + (detail ? s.titleId + ':' + s.titleCreatedAt + ':' : '') + suffix;
+      let compact = shortKey.size() <= 200 && (!detail ||
+        (s.titleId.matches('^[a-zA-Z0-9_-]+$') && s.titleCreatedAt.matches('.*[.][0-9]{3}Z$')));
+      return compact ? id == shortKey : id == extendedKey(t,s,k,detail);
+    }
+    function extendedKey(t,s,k,detail) {
+      let scope = '{"store":' + quoted(s.store)
+        + (detail ? ',"titleCreatedAt":' + quoted(s.titleCreatedAt) + ',"titleId":' + quoted(s.titleId) : '')
+        + ',"uid":' + quoted(s.uid) + '}';
+      return 's2-' + hashing.sha256('[' + quoted(t) + ',' + scope + ',' + quoted(k) + ']').toHexString().lower();
+    }
+    function cinemaIdentity(uid,id,t,s,k) {
+      let detail = s.store == 'details';
+      return isDocumentId(id) && k is string && k.size() > 0 && !k.matches('(?s).*[\\x00-\\x1f].*') && s.uid == uid
+        && (detail ? (s.keys().hasOnly(['uid','store','titleId','titleCreatedAt'])
+          && t in ['cinema_rating','cinema_episode_rating','cinema_season','cinema_season_rating',
+            'cinema_unfinished','cinema_viewing','cinema_relationship','cinema_rewatch','cinema_match','cinema_override']
+          && cinemaParent(uid,s.titleId,s.titleCreatedAt))
+        : (s.keys().hasOnly(['uid','store']) && (
+          (s.store == 'library' && t in ['cinema_preset','cinema_filters'])
+          || (s.store == 'formats' && t == 'cinema_format')
+          || (s.store == 'notebook' && t in ['cinema_journal','cinema_art_ref','cinema_technique',
+            'cinema_person_pref','cinema_assessment','cinema_character','cinema_upcoming']))))
+        && cinemaAddress(id,t,s,k,detail);
+    }
+    function cinemaParent(uid,id,at) {
+      let parent = getAfter(nodePath(uid,id)).data;
+      return isDocumentId(id) && parent.id == id && parent.type in ['movie','series']
+        && supportedRecord(parent) && parent.get('deleted',false) == false
+        && isTimestampString(at) && parent.createdAt == at && !markerActiveAfter(uid,id);
+    }
+    function nonempty(x) {
+      return x is string && x.size() > 0;
+    }
+    function optionalText(v,key) {
+      return v.get(key,null) == null || v[key] is string;
+    }
+    function optionalNumber(v,key) {
+      return v.get(key,null) == null || v[key] is number;
+    }
+    function portrayal(p) {
+      return p.keys().hasOnly(['key','titleId','titleCreatedAt','actorId','personKey','creditId','actor','character','castIndex'])
+        && nonempty(p.key) && optionalText(p,'personKey') && optionalText(p,'creditId')
+        && p.get('actor','') is string && p.get('character','') is string && optionalNumber(p,'actorId')
+        && p.get('castIndex',0) is int;
+    }
+    // Each title needs two after-state lookups. Reject overflow, never
+    // validate only a prefix or silently truncate a character profile.
+    function portrayals(uid,v) {
+      let p = v.portrayals;
+      let keys = p.size() == 1 ? [p[0].key] : (p.size() == 2 ?
+        [p[0].key,p[1].key] : [p[0].key,p[1].key,p[2].key]);
+      return p is list && p.size() > 0 && p.size() <= 3
+        && portrayal(p[0]) && (p.size() < 2 || portrayal(p[1]))
+        && (p.size() < 3 || (portrayal(p[2]) && cinemaParent(uid,p[2].titleId,p[2].titleCreatedAt)))
+        && keys.toSet().size() == p.size() && v.get('portrayalKeys',keys) == keys;
+    }
+    function filters(v) {
+      return v.keys().hasOnly(['q','tab','view','sort','groups','yearFrom','yearTo','decade','runtimeMin','runtimeMax','ratingMin','ratingMax','score75Min','score75Max','favorite','wantToRewatch','watchHistory','watchCountMin','watchCountMax','lastWatchedFrom','lastWatchedTo','addedFrom','addedTo','includeAllStatuses'])
+        && v.get('groups',{}) is map && v.get('favorite',false) is bool
+        && v.get('wantToRewatch',false) is bool && v.get('includeAllStatuses',false) is bool
+        && optionalText(v,'q') && optionalText(v,'tab') && optionalText(v,'view') && optionalText(v,'sort')
+        && optionalText(v,'watchHistory') && optionalText(v,'lastWatchedFrom') && optionalText(v,'lastWatchedTo') && optionalText(v,'addedFrom') && optionalText(v,'addedTo')
+        && optionalNumber(v,'yearFrom') && optionalNumber(v,'yearTo') && optionalNumber(v,'decade') && optionalNumber(v,'runtimeMin') && optionalNumber(v,'runtimeMax')
+        && optionalNumber(v,'ratingMin') && optionalNumber(v,'ratingMax') && optionalNumber(v,'score75Min') && optionalNumber(v,'score75Max') && optionalNumber(v,'watchCountMin') && optionalNumber(v,'watchCountMax');
+    }
+    function rating(v) {
+      return v.get('criteria',v.get('scores',null)) is map && v.get('scores',{}) is map
+        && optionalText(v,'viewingId') && optionalText(v,'watchedOn') && optionalText(v,'ratedAt') && optionalText(v,'updatedAt') && optionalText(v,'note') && optionalNumber(v,'watchedYear');
+    }
+    function correction(x) {
+      return x == null || x is string || x is number || x is list;
+    }
+    function cinemaValue(uid,t,s,k,v) {
+      return t == 'cinema_character' ? (v.id == k && v.keys().hasOnly(['id','name','favorite','portrayalKeys','portrayals','notes','personality','arc','quotes','scenes','journalIds','referenceIds'])
+              && v.get('favorite',false) is bool && optionalText(v,'name') && optionalText(v,'notes') && optionalText(v,'personality') && optionalText(v,'arc')
+              && v.get('quotes',[]) is list && v.get('scenes',[]) is list && v.get('journalIds',[]) is list
+              && v.get('referenceIds',[]) is list && portrayals(uid,v))
+        : (t == 'cinema_rewatch' && k == 'title' && v == true)
+        || (v is map
+        && ((t == 'cinema_match' && k == 'tmdb' && v.keys().hasOnly(['mediaType','tmdbId'])
+              && v.tmdbId is int && v.tmdbId > 0 && v.mediaType in ['movie','tv'])
+          || (t == 'cinema_override' && v.keys().hasOnly(['value','base'])
+              && k in ['originalTitle','overview','year','releaseDate','runTime','genres','subgenres','moods','originalLanguage','languages','productionCountries','regions','industries','directors','actors','creators','cinematographers','editors','producers','composers','sourceType','platforms']
+              && correction(v.value) && correction(v.base))
+          || (t == 'cinema_season' && v.keys().hasOnly(['seasonNumber','name','status'])
+              && k.matches('^[0-9]+$') && (!('seasonNumber' in v) || (v.seasonNumber is int && string(v.seasonNumber) == k))
+              && optionalText(v,'name') && optionalText(v,'status'))
+          || (t == 'cinema_season_rating' && v.keys().hasOnly(['season','entry'])
+              && v.season.matches('^[0-9]+$') && v.entry.keys().hasOnly(['id','viewingId','watchedOn','watchedYear','ratedAt','updatedAt','note','criteria','scores'])
+              && nonempty(v.entry.id) && rating(v.entry)
+              && k == '["' + v.season + '",' + quoted(v.entry.id) + ']')
+          || (t == 'cinema_unfinished' && v.keys().hasOnly(['active','note','at','watchedMinutes'])
+              && k == 'title' && v.active == true && optionalText(v,'note') && optionalText(v,'at') && optionalNumber(v,'watchedMinutes'))
+          || (t == 'cinema_filters' && filters(v))
+          || (v.get('id',null) == k && (
+            (t == 'cinema_rating' && v.keys().hasOnly(['id','viewingId','watchedOn','watchedYear','ratedAt','updatedAt','note','criteria','scores'])
+              && rating(v))
+            || (t == 'cinema_episode_rating' && v.keys().hasOnly(['id','viewingId','watchedOn','watchedYear','ratedAt','updatedAt','note','criteria','scores','seasonNumber','episodeNumber','title','status'])
+              && v.seasonNumber is int && v.seasonNumber >= 0
+              && v.episodeNumber is int && v.episodeNumber > 0 && optionalText(v,'title') && optionalText(v,'status') && rating(v))
+            || (t == 'cinema_viewing' && v.keys().hasOnly(['id','scope','completed','datePrecision','watchedOn','watchedYear','displayDate','durationMinutes','seasonNumber','episodeNumber','episodeNumbers','passNumber','bulkGroupId','isRewatch','note','createdAt','updatedAt'])
+              && v.get('note','') is string && v.get('completed',false) is bool && v.get('isRewatch',false) is bool
+              && (v.get('episodeNumbers',null) == null || v.episodeNumbers is list)
+              && optionalText(v,'scope') && optionalText(v,'datePrecision') && optionalText(v,'watchedOn') && optionalText(v,'displayDate')
+              && optionalText(v,'bulkGroupId') && optionalText(v,'createdAt') && optionalText(v,'updatedAt')
+              && optionalNumber(v,'watchedYear') && optionalNumber(v,'durationMinutes') && optionalNumber(v,'seasonNumber') && optionalNumber(v,'episodeNumber') && optionalNumber(v,'passNumber'))
+            || (t == 'cinema_relationship' && v.keys().hasOnly(['id','sourceId','targetId','type','sourceLabel','targetLabel'])
+              && v.sourceId == s.titleId && isDocumentId(v.targetId)
+              && nonempty(v.type) && optionalText(v,'sourceLabel') && optionalText(v,'targetLabel'))
+            || (t == 'cinema_journal' && v.keys().hasOnly(['id','titleId','titleCreatedAt','kind','sessionId','referenceId','writtenOn','text','quote','timestamp','context','emotion','favorite','prompts','createdAt','updatedAt','sourceEntryId','sourceField','title'])
+              && v.get('text','') is string && v.get('favorite',false) is bool && v.get('prompts',{}) is map
+              && optionalText(v,'kind') && optionalText(v,'sessionId') && optionalText(v,'referenceId') && optionalText(v,'writtenOn') && optionalText(v,'quote') && optionalText(v,'timestamp')
+              && optionalText(v,'context') && optionalText(v,'emotion') && optionalText(v,'createdAt') && optionalText(v,'updatedAt') && optionalText(v,'sourceEntryId') && optionalText(v,'sourceField') && optionalText(v,'title') && cinemaParent(uid,v.titleId,v.titleCreatedAt))
+            || (t == 'cinema_art_ref' && v.keys().hasOnly(['id','titleId','titleCreatedAt','title','techniqueIds','screenshots','timestamp','timestampSeconds','notes','observations','createdAt','updatedAt'])
+              && v.techniqueIds is list && v.screenshots is list
+              && optionalText(v,'title') && optionalText(v,'timestamp') && optionalText(v,'notes') && optionalText(v,'observations') && optionalText(v,'createdAt') && optionalText(v,'updatedAt') && optionalNumber(v,'timestampSeconds')
+              && (v.get('titleId',null) == null ? v.get('titleCreatedAt',null) == null : cinemaParent(uid,v.titleId,v.titleCreatedAt)))
+            || (t == 'cinema_technique' && v.keys().hasOnly(['id','name'])
+              && v.name is string && v.name.size() > 0)
+            || (t == 'cinema_person_pref' && v.keys().hasOnly(['id','notes','favorite'])
+              && v.favorite is bool && v.notes is string)
+            || (t == 'cinema_assessment' && v.keys().hasOnly(['id','key','personKey','titleId','titleCreatedAt','seasonNumber','role','contribution','value','note'])
+              && k == v.key && nonempty(v.personKey) && nonempty(v.value)
+              && optionalText(v,'role') && optionalText(v,'contribution') && optionalText(v,'note') && optionalNumber(v,'seasonNumber') && cinemaParent(uid,v.titleId,v.titleCreatedAt))
+            || (t == 'cinema_upcoming' && v.keys().hasOnly(['id','titleId','titleCreatedAt','region','enabledSince','deliveredKeys'])
+              && ((k == 'preferences' && v.keys().hasOnly(['id','region','enabledSince','deliveredKeys'])
+                && optionalText(v,'enabledSince') && v.region.matches('^[A-Z]{2}$') && v.deliveredKeys is list)
+              || (k != 'preferences' && v.keys().hasOnly(['id','titleId','titleCreatedAt']) && k == '[' + quoted(v.titleId) + ',' + quoted(v.titleCreatedAt) + ']'
+                && cinemaParent(uid,v.titleId,v.titleCreatedAt))))
+            || (t == 'cinema_format' && v.keys().hasOnly(['id','name','icon','episodic'])
+              && nonempty(v.name) && v.name.size() <= 48 && v.name.trim().size() > 0
+              && v.icon in ['Film','Screen','Comedy','Layers','Globe','Camera','Clapper','Play','Star','Music','Book','Ticket']
+              && v.episodic is bool)
+            || (t == 'cinema_preset' && v.keys().hasOnly(['id','name','formatId','filters'])
+              && v.name is string && v.name.size() > 0
+              && v.formatId is string && v.formatId.size() > 0 && filters(v.filters))
+          ))));
+    }
+    function clockMap(d,value,initial) {
+      return {'title':initial,'content':initial,'createdAt':initial,'type':initial,'tags':initial,'links':initial,
+        'schemaVersion':initial,'meta.schemaVersion':initial,'meta.scope':initial,'meta.sourceId':initial,
+        'meta.value':value,'meta.opId':value};
+    }
+    function characterParents(uid,p) {
+      return cinemaParent(uid,p[0].titleId,p[0].titleCreatedAt)
+        && (p.size() < 2 || cinemaParent(uid,p[1].titleId,p[1].titleCreatedAt));
+    }
+    function validCinema(uid,id,d) {
+      let m = d.meta;
+      return d.keys().hasOnly(['id','type','title','content','tags','links','schemaVersion','meta',
+          'rev','createdAt','updatedAt','fm','fr','baseRev','baseOpId'])
+        && d.id == id && d.schemaVersion == 1 && d.schemaVersion is int
+        && d.title == '' && d.content == '' && d.tags == [] && d.links == []
+        && m.keys().hasOnly(['schemaVersion','scope','sourceId','opId','value']) && m.schemaVersion is int && m.schemaVersion == 1
+        && d.rev is int && d.rev > 0 && d.rev <= 9007199254740991 && d.baseRev is int
+        && isTimestampString(d.createdAt) && isTimestampString(d.updatedAt)
+        && d.fr['meta.sourceId'] is int && d.fr['meta.sourceId'] > 0 && d.fr['meta.sourceId'] <= d.rev
+        && d.fr == clockMap(d,d.rev,d.fr['meta.sourceId']) && d.fm == clockMap(d,d.updatedAt,d.createdAt)
+        && !existsAfter(deletionPath(uid,id)) && freshUse(uid,id,m.opId,'upsert',d.rev);
+    }
+    function follows(d,old) {
+      return d.baseRev == old.rev && d.baseOpId == old.meta.opId && d.rev > old.rev;
+    }
+    function priorPortrayal(p,old) {
+      return p.key != old.key || (p.titleId == old.titleId && p.titleCreatedAt == old.titleCreatedAt);
+    }
+    function keepsPortrayal(p,old) {
+      return p in old || (priorPortrayal(p,old[0]) && (old.size()<2 || priorPortrayal(p,old[1]))
+        && (old.size()<3 || priorPortrayal(p,old[2])));
+    }
+    function keepsCreation(t,v,old) {
+      return t == 'cinema_rewatch' || (!v.diff(old).affectedKeys().hasAny(
+          ['createdAt','ratedAt','titleId','titleCreatedAt','personKey'])
+        && (t != 'cinema_season_rating' || v.entry.get('ratedAt',null) == old.entry.get('ratedAt',null))
+        && (t != 'cinema_character' || v.portrayals == old.portrayals || (keepsPortrayal(v.portrayals[0],old.portrayals)
+          && (v.portrayals.size()<2 || keepsPortrayal(v.portrayals[1],old.portrayals))
+          && (v.portrayals.size()<3 || keepsPortrayal(v.portrayals[2],old.portrayals)))));
+    }
+    // On updates the path and every address component are immutable.
+    // Revalidate parents against the post-commit state on every write.
+    function validAddress(uid,id,d,creating) {
+      let s = d.meta.scope;
+      return (creating ? cinemaIdentity(uid,id,d.type,s,d.meta.sourceId)
+        : (s.store != 'details' || cinemaParent(uid,s.titleId,s.titleCreatedAt)))
+        && (d.type != 'cinema_character' || characterParents(uid,d.meta.value.portrayals));
+    }
+    match /users/{uid}/cinemaRecords/{id} {
+      allow read: if isOwner(uid);
+      allow create: if isOwner(uid) && request.resource.data.baseRev == 0 && request.resource.data.baseOpId == null
+        && validAddress(uid,id,request.resource.data,true) && validCinema(uid,id,request.resource.data);
+      allow update: if isOwner(uid) && follows(request.resource.data,resource.data)
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.fr['meta.sourceId'] == resource.data.fr['meta.sourceId']
+        && request.resource.data.meta.scope == resource.data.meta.scope
+        && request.resource.data.meta.sourceId == resource.data.meta.sourceId
+        && request.resource.data.type == resource.data.type && validAddress(uid,id,request.resource.data,false)
+        && validCinema(uid,id,request.resource.data)
+        && keepsCreation(resource.data.type,request.resource.data.meta.value,resource.data.meta.value);
+      allow delete: if isOwner(uid) && !exists(deletionPath(uid,id))
+        && follows(getAfter(deletionPath(uid,id)).data,resource.data);
+    }
+    function validCinemaDelete(uid,id,d) {
+      let p = cinemaPath(uid,id);
+      return d.keys().hasOnly(['id','state','updatedAt','deletedAt','supersededAt','revisions',
+          'schemaVersion','type','scope','sourceId','rev','baseRev','baseOpId','createdAt','createdRev'])
+        && isTimestampString(d.createdAt) && d.createdRev is int && d.createdRev > 0 && d.createdRev <= d.rev
+        && d.schemaVersion is int && d.schemaVersion == 1 && d.id == id && d.state == 'deleted'
+        && d.rev is int && d.rev > 0 && d.rev <= 9007199254740991 && d.baseRev is int
+        && d.deletedAt == d.updatedAt && isTimestampString(d.updatedAt) && d.supersededAt == null
+        && d.revisions == [{'action':'deleted','at':d.updatedAt,'opId':d.revisions[0].opId}]
+        && cinemaIdentity(uid,id,d.type,d.scope,d.sourceId)
+        && exists(p) && !existsAfter(p) && follows(d,get(p).data)
+        && d.type == get(p).data.type && d.scope == get(p).data.meta.scope && d.sourceId == get(p).data.meta.sourceId
+        && d.createdAt == get(p).data.createdAt && d.createdRev == get(p).data.fr['meta.sourceId']
+        && freshUse(uid,id,d.revisions[0].opId,'delete',d.rev);
+    }
+    match /users/{uid}/cinemaMarkers/{id} {
+      allow read: if isOwner(uid);
+      allow create: if isOwner(uid) && validCinemaDelete(uid,id,request.resource.data);
+    }
+    // End Spark Cinema
 
     // Default deny for every path not matched above (including user profile
     // documents and unknown subcollections).

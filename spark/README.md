@@ -1,6 +1,14 @@
-# Spark S1 · Undeployed candidate
+# Spark S1 and S3 · Undeployed candidate
 
-[firestore.rules](firestore.rules) derives from the frozen M01 baseline. Only the approved UID with a verified Google sign-in in the default tenant can access its own V3 nodes and deletion markers or get the compatibility document. The UI email check is supplementary. These rules constrain database access, not account creation or access to a device's existing local cache. Cinema-specific collections and recovery paths remain denied.
+[firestore.rules](firestore.rules) derives from the frozen M01 baseline. Only the approved UID with a verified Google sign-in in the default tenant can access its own V3 nodes, Cinema records and deletion markers or get the compatibility document. The UI email check is supplementary. Recovery paths remain denied.
+
+## Cinema transaction contract
+
+Read both `cinemaRecords/{id}` and `cinemaMarkers/{id}` in a transaction under the same owner. Use the S2 document pair and one immutable `cinemaUsed/{opId}` containing exactly `{id,kind,rev}`. Each write requires the companion write. The rules divide envelope, payload and parent checks across these writes. Operation IDs cannot be read or reused and provide no independent recovery evidence.
+
+Creates require no marker and a zero base. Updates and deletes require the exact prior revision and operation ID. A delete removes the live document and creates a terminal marker atomically. No client can remove or supersede it. Keep unbased deletes and unsupported candidates pending for review. Never infer a successful write from absence.
+
+S2 short addresses remain canonical. Extended addresses are verified against SHA-256 of the full canonical identity. The rules reject source IDs containing control characters. Every referenced parent incarnation in details, linked notebook rows and character portrayals must match a live Cinema title after the commit. The candidate supports up to three portrayals per profile within the tested rules budget. Preserve larger profiles intact for review. Dynamic maps and lists such as scores and screenshots still require application-level content validation.
 
 ## Pending owner approval
 
@@ -13,7 +21,7 @@ No real owner configuration is supplied. The intended server-managed document at
 From this directory, with Node 24, Java and the cached Firebase CLI available, use the following command.
 
 ```sh
-firebase emulators:exec --config emulator.json --project demo-second-brain-s1 --only auth,firestore "node --test verify-s1.mjs"
+firebase emulators:exec --config emulator.json --project demo-second-brain-s1 --only auth,firestore "node --test --test-concurrency=1 verify-s1.mjs verify-s3.mjs"
 ```
 
 The tests use synthetic Google accounts and local claim variants. No real Google login, Functions, KMS or owner setup is involved. Keep this emulator configuration separate from the F1–F6 recovery candidate.
