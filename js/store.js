@@ -2,11 +2,11 @@ import { acquireWriter, generation, writerReleased } from "./storage-coordinatio
 import { assessCinemaPair, checkCinemaScope, inspectCinemaRecords, stageCinemaRecords } from "./cinema/sync-records.js";
 import { mergeCinemaScope } from "./cinema/merge-candidate.js";
 import { validateCinemaOperation } from "./cinema/cloud-contract.js";
-import { extractLinks, extractTags, resolveLinks, TYPES } from "./parser.js";
+import { extractLinks, extractTags, linkTitleIndex, resolveLinks, TYPES } from "./parser.js";
 import { recordIssue } from "./version-check.js";
 import { linkedWithIn, progressIn } from "./para.js";
 import { seedNodes } from "./seed.js";
-import { titleKey, relaxedKey } from "./util.js";
+import { titleKey } from "./util.js";
 import {
   activeDeletionOpId,
   activeDeletionRevision,
@@ -1172,45 +1172,11 @@ function cleanMeta(meta) {
   return Object.fromEntries(Object.entries(meta).filter(([, value]) => value !== undefined));
 }
 
-function titleMap(extra) {
-  const map = new Map();
-  for (const node of nodes) map.set(titleKey(node.title), node);
-  if (extra) map.set(titleKey(extra.title), extra);
-  return map;
-}
-
+// Hydration and reopening can see a partial set of titles. Keep stored link
+// bindings as data; only an explicit content edit can derive new ones.
 function reindexAll(records = nodes) {
-  const base = new Map();
-  const relaxed = new Map();
   for (const node of records) {
-    base.set(titleKey(node.title), node);
-    relaxed.set(relaxedKey(node.title), node);
-  }
-
-  // A relation exported by Notion arrives as the CSV cell text, so it can be
-  // "Health - Fitness" where the node is "Health & Fitness". Left alone the
-  // token dangles and the area box stays empty; rewriting it to the node's own
-  // title heals data imported before the importer learned to do this itself.
-  const repair = (content, map) =>
-    String(content ?? "").replace(/\[\[([^[\]\n]{1,140})\]\]/g, (full, raw) => {
-      const title = raw.trim();
-      if (!title || map.get(titleKey(title))) return full;
-      const node = relaxed.get(relaxedKey(title));
-      return node ? `[[${node.title}]]` : full;
-    });
-
-  for (const node of records) {
-    const key = titleKey(node.title);
-    const previous = base.get(key);
-    // The node's own title sits on top of the shared map while it resolves, so a
-    // self-link resolves to itself even when another page holds the same title
-    // (the old per-node map did exactly that, at O(N) instead of O(N²)).
-    base.set(key, node);
-    node.content = repair(node.content, base);
-    node.links = resolveLinks(extractLinks(node.content), base);
     node.tags = [...new Set([...node.tags, ...extractTags(node.content), ...extractTags(node.title)])];
-    if (previous === undefined) base.delete(key);
-    else base.set(key, previous);
   }
 }
 
@@ -1324,6 +1290,8 @@ function bootOwned(seedSamples) {
     nodes = stored.filter(raw => !recordIssue(raw, TYPES)).map(normalise);
   } else if (seedSamples && !updateRequired() && !localStorage.getItem(SEEDED_KEY)) {
     nodes = seedNodes().map(normalise);
+    const titles = linkTitleIndex(nodes);
+    for (const node of nodes) node.links = resolveLinks(extractLinks(node.content), node.links, titles);
     try {
       writeStorage(SEEDED_KEY, "1");
     } catch {
@@ -1442,8 +1410,10 @@ export function saveDetailed(input, { silent = false, draftId = null } = {}) {
     return { ok: false, id: clean.id, node: null, state: "failed", draftId: null, draftStored: false, error: "deletion-active" };
   }
 
-  const map = titleMap(clean);
-  clean.links = resolveLinks(extractLinks(clean.content), map);
+  if (!existing || clean.content !== existing.content) {
+    const titles = linkTitleIndex([...nodes.filter(node => node.id !== clean.id), clean]);
+    clean.links = resolveLinks(extractLinks(clean.content), clean.links, titles);
+  }
   clean.tags = [...new Set([...clean.tags, ...extractTags(clean.content), ...extractTags(clean.title)])];
   // Allocate before the retirement attempt: a failed save still consumes the
   // sequence number, so a retried save orders strictly above any earlier write.
@@ -1848,21 +1818,20 @@ export function applyRemote(list) {
 export function backlinksOf(node) {
   requireOpen();
   if (!node) return [];
-  const key = titleKey(node.title);
   return nodes.filter((other) => {
     if (other.id === node.id) return false;
-    return other.links.some(
-      (link) => link.id === node.id || (link.id === null && titleKey(link.title) === key),
-    );
+    return other.links.some(link => link.id === node.id);
   });
 }
 
 export function outgoingLinks(node) {
   requireOpen();
   if (!node) return [];
+  const titles = linkTitleIndex(nodes);
   return node.links.map((link) => ({
     ...link,
-    node: link.id ? get(link.id) : findByTitle(link.title),
+    node: link.id ? get(link.id) : null,
+    canCreate: link.id == null && !titles.has(titleKey(link.title)),
   }));
 }
 
@@ -1890,7 +1859,7 @@ export function danglingLinks() {
   const seen = new Map();
   for (const node of nodes) {
     for (const link of node.links) {
-      if (link.id) continue;
+      if (link.id && get(link.id)) continue;
       const key = titleKey(link.title);
       if (!seen.has(key)) seen.set(key, { title: link.title, from: [] });
       seen.get(key).from.push(node.id);
@@ -2473,7 +2442,7 @@ function commitRecords(payload, mode, savingIds = null, silent = false) {
   const clean = preparedBatch ? incoming : incoming.map(normalise);
   let nextNodes = clean;
   if (mode !== "replace" && !preparedBatch) {
-    // Reindexing mutates content, links and tags. Leave live records untouched.
+    // Reindexing mutates tags. Leave live records untouched.
     const byId = new Map(nodes.map(node => [node.id, savingIds ? node : { ...node }]));
     for (const node of clean) byId.set(node.id, node);
     nextNodes = [...byId.values()];

@@ -22,15 +22,10 @@ export function searchNodes(nodes,query="",type=""){
   return nodes.filter(n=>(!type||n.type===type)&&(!q||[n.title,n.content,...(n.tags||[])].map(norm).join(" ").includes(q)))
     .sort((a,b)=>String(a.title).localeCompare(String(b.title)) || String(a.id).localeCompare(String(b.id)));
 }
-// Read existing node links without modifying prose or guessing ambiguous titles.
+// Keep the saved target, including unresolved and currently unavailable links.
 export function relationshipsFromLinks(nodes){
-  const byId=new Map(nodes.map(n=>[String(n.id),n]));
-  const byTitle=new Map();
-  for(const n of nodes){const k=norm(n.title);byTitle.set(k,[...(byTitle.get(k)||[]),n]);}
   return nodes.flatMap(n=>(n.links||[]).map(link=>{
-    const matches=byTitle.get(norm(link.title))||[];
-    const target=link.id!=null ? byId.get(String(link.id)) : matches.length===1?matches[0]:null;
-    const targetId=target?.id??link.id??null;
+    const targetId=link.id??null;
     return {id:"node-link:"+JSON.stringify([n.id,targetId,link.title]),sourceId:n.id,targetId,
       targetLabel:link.title,type:"related",origin:"node-link"};
   }));

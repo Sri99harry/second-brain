@@ -4,7 +4,7 @@
 import { NOTE_TYPES } from "./catalog.js";
 import { TYPE_LABEL } from "./parser.js";
 import { dropRelation, linkedWithIn, setRelation } from "./para.js";
-import { relaxedKey, titleKey } from "./util.js";
+import { titleKey } from "./util.js";
 
 // Candidate types per host: a project collects notes and resources, an area
 // additionally hands out its projects, notebooks and topics file notes and
@@ -64,12 +64,12 @@ export function outgoingLinks(node) {
   for (const link of node?.links ?? []) {
     const title = String(link?.title ?? "").trim();
     if (!title) continue;
-    const key = relaxedKey(title);
+    const key = titleKey(title);
     if (key && !seen.has(key)) seen.set(key, { id: link.id ?? null, title });
   }
   for (const match of String(node?.content ?? "").matchAll(TOKEN)) {
     const title = match[1].trim();
-    const key = relaxedKey(title);
+    const key = titleKey(title);
     if (key && !seen.has(key)) seen.set(key, { id: null, title });
   }
   return [...seen.values()];
@@ -82,13 +82,8 @@ const GENERIC_TITLE = /^(contents?|welcome|introduction|intro|index|overview|sta
 // actually exists, trimmed to a hint.
 function contentsHint(source, nodes) {
   const byId = new Map((nodes ?? []).map((n) => [n.id, n]));
-  const byKey = new Map();
-  for (const n of nodes ?? []) {
-    const key = relaxedKey(n.title);
-    if (key && !byKey.has(key)) byKey.set(key, n);
-  }
   for (const link of outgoingLinks(source)) {
-    const target = (link.id && byId.get(link.id)) || byKey.get(relaxedKey(link.title));
+    const target = byId.get(link.id);
     if (!target || target.id === source.id) continue;
     if (!String(target.title ?? "").trim()) continue;
     return target.title;
@@ -131,22 +126,17 @@ export function contentsLabel(source, { hintLength = 42 } = {}) {
   return `${head} (${count} link${count === 1 ? "" : "s"})`;
 }
 
-// Which candidates a Contents page names: by id first, then by the relation's
-// relaxed title. Targets that are tasks, media or missing land in `missing`.
+// Which candidates a Contents page links. Missing and unsupported targets
+// stay in `missing` even when another candidate shares their title.
 export function contentsSelection(source, candidates, nodes = []) {
   const byId = new Map((candidates ?? []).map((item) => [item.node.id, item.node]));
-  const byKey = new Map();
-  for (const item of candidates ?? []) {
-    const key = relaxedKey(item.node.title);
-    if (key && !byKey.has(key)) byKey.set(key, item.node);
-  }
   const lookupId = new Map((nodes ?? []).map((n) => [n.id, n]));
   const ids = [];
   const seen = new Set();
   const missing = [];
   for (const link of outgoingLinks(source)) {
     const known = (link.id && lookupId.get(link.id)) || null;
-    const target = (link.id && byId.get(link.id)) || byKey.get(relaxedKey(known?.title ?? link.title));
+    const target = byId.get(link.id);
     if (!target) {
       const title = String(known?.title ?? link.title ?? "").trim();
       if (title) missing.push(title);
@@ -178,7 +168,7 @@ export function bulkLinkUpdates(host, selected, nodes) {
     let content = setRelation(other.content ?? "", host.title);
     if (host.type === "area" && other.type === "project") {
       const oldArea = (other.links ?? [])
-        .map((link) => nodes.find((n) => (link.id ? n.id === link.id : titleKey(n.title) === titleKey(link.title))))
+        .map(link => nodes.find(node => node.id === link.id))
         .find((n) => n && n.type === "area" && titleKey(n.title) !== areaKey);
       content = dropRelation(content, oldArea?.title ?? "");
     }

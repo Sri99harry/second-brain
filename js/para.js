@@ -7,18 +7,17 @@ import { titleKey } from "./util.js";
 // PARA boxes need the union or half of them would look empty.
 export function linkedWithIn(node, nodes, types = null) {
   if (!node || !Array.isArray(nodes)) return [];
-  const key = titleKey(node.title);
   const seen = new Map();
   const add = (other) => {
     if (other && other.id !== node.id) seen.set(other.id, other);
   };
 
   for (const link of node.links ?? []) {
-    add(nodes.find((other) => (link.id ? other.id === link.id : titleKey(other.title) === titleKey(link.title))));
+    if (link.id) add(nodes.find(other => other.id === link.id));
   }
   for (const other of nodes) {
     if (other.id === node.id) continue;
-    if ((other.links ?? []).some((link) => link.id === node.id || (link.id == null && titleKey(link.title) === key))) {
+    if ((other.links ?? []).some(link => link.id === node.id)) {
       add(other);
     }
   }

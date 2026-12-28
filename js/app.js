@@ -1,4 +1,4 @@
-import { all, boot, canReloadForUpdate, findByTitle, saveDetailed, subscribe } from "./store.js";
+import { all, boot, canReloadForUpdate, findByTitle, get, saveDetailed, subscribe } from "./store.js";
 import { parseRoute, go, setActive } from "./router.js";
 import { TYPES, TYPE_LABEL } from "./parser.js";
 import { setRelation } from "./para.js";
@@ -26,7 +26,7 @@ import { cinemaIsLive, leaveCinema, renderCinema, resetCinemaEntrance } from "./
 import { booksIsLive, leaveBooks, renderBooks } from "./views/books.js";
 import { renderSettings } from "./views/settings.js";
 import { isFillRunning } from "./tmdb-bulk.js";
-import { toast, hideToast, esc } from "./util.js";
+import { toast, hideToast, esc, titleKey } from "./util.js";
 import { installMediaDetail } from "./views/media-detail.js";
 
 const view = document.getElementById("view");
@@ -431,20 +431,26 @@ document.addEventListener("click", (event) => {
     event.preventDefault();
     const title = create.dataset.createLink.trim();
     if (!title) return;
-    const existing = findByTitle(title);
-    const result = existing ? null : saveDetailed(
+    const source = get(create.dataset.linkSource);
+    const link = source?.links.find(entry => titleKey(entry.title) === titleKey(title));
+    if (!link || link.id != null || findByTitle(title)) {
+      toast("This link is unresolved. No destination was selected.");
+      return;
+    }
+    const result = saveDetailed(
       { title, type: "thought", content: "", tags: [] },
       { draftId: create.dataset.retryDraft },
     );
-    if (result && !result.ok) {
+    if (!result.ok) {
       if (result.draftId) create.dataset.retryDraft = result.draftId;
       toast("Couldn't create the node. Check browser storage and retry.");
       return;
     }
     delete create.dataset.retryDraft;
-    const node = existing ?? result.node;
-    toast(existing ? "Already in the brain" : "Created node");
-    go(`/node/${node.id}`);
+    const links = source.links.map(entry => entry === link ? { ...entry, id: result.node.id } : entry);
+    const linked = saveDetailed({ id: source.id, links });
+    toast(linked.ok ? "Created node and saved the link" : "Created node. The link could not be saved.");
+    go(`/node/${result.node.id}`);
   }
 });
 

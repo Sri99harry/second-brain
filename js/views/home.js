@@ -174,9 +174,7 @@ export function renderHome(view) {
     nodes.filter(
       (other) =>
         other.id !== node.id &&
-        other.links.some(
-          (link) => link.id === node.id || (link.id === null && link.title.toLowerCase() === node.title.toLowerCase()),
-        ),
+        other.links.some(link => link.id === node.id),
     ).length;
 
   const filtered =

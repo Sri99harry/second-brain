@@ -64,12 +64,6 @@ import {
   tmdbDetail,
 } from "../media.js";
 
-function titleMap() {
-  const map = new Map();
-  for (const node of all()) map.set(node.title.trim().toLowerCase(), node);
-  return map;
-}
-
 function notFound(view, id) {
   view.innerHTML = `
     <div class="crumbs"><a href="#/home">Index</a> / Missing</div>
@@ -1045,7 +1039,7 @@ function renderReader(view, node) {
   const inbound = backlinksOf(node);
   const outbound = outgoingLinks(node);
   const done = Boolean(node.meta?.done);
-  const bodyHtml = renderBody(node.content, titleMap());
+  const bodyHtml = renderBody(node.content, outbound, node.id);
 
   view.innerHTML = `
     <article>
@@ -1123,7 +1117,9 @@ function renderReader(view, node) {
                 .map((link) =>
                   link.node
                     ? `<a class="backlink" href="#/node/${esc(link.node.id)}"><span>${esc(link.title)}</span><span class="arrow" aria-hidden="true">→</span></a>`
-                    : `<button class="backlink" type="button" data-create-link="${esc(link.title)}"><span>${esc(link.title)} <span class="meta-text">· not created</span></span><span class="arrow" aria-hidden="true">+</span></button>`,
+                    : link.canCreate
+                      ? `<button class="backlink" type="button" data-create-link="${esc(link.title)}" data-link-source="${esc(node.id)}"><span>${esc(link.title)} <span class="meta-text">· not created</span></span><span class="arrow" aria-hidden="true">+</span></button>`
+                      : `<div class="backlink"><span>${esc(link.title)} <span class="meta-text">· unresolved</span></span></div>`,
                 )
                 .join("")}</div>
             </section>`

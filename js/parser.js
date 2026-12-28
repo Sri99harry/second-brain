@@ -1,4 +1,4 @@
-import { esc } from "./util.js";
+import { esc, titleKey } from "./util.js";
 import { ALL_TYPES, BASE_LABEL, BASE_MARK, MEDIA_CATALOG } from "./catalog.js";
 
 export const TYPES = ALL_TYPES;
@@ -42,14 +42,28 @@ export function extractLinks(text) {
   return found;
 }
 
-export function resolveLinks(links, titleMap) {
+export function linkTitleIndex(nodes) {
+  const index = new Map();
+  for (const node of nodes) {
+    const key = titleKey(node.title);
+    index.set(key, index.has(key) ? null : node.id);
+  }
+  return index;
+}
+
+export function resolveLinks(links, savedLinks, titles) {
+  const saved = new Map(savedLinks.filter(link => typeof link?.title === "string")
+    .map(link => [titleKey(link.title), link]));
   return links.map((link) => {
-    const node = titleMap.get(link.title.toLowerCase());
-    return { title: link.title, id: node ? node.id : null };
+    const key = titleKey(link.title);
+    // Keep both explicit targets and unresolved entries. A missing target can
+    // arrive in a later snapshot, so absence must not reassign the saved ID.
+    if (saved.has(key)) return { ...saved.get(key), title: link.title };
+    return { title: link.title, id: titles.get(key) ?? null };
   });
 }
 
-function inline(source, titleMap) {
+function inline(source, links, sourceId) {
   const codes = [];
   let text = source.replace(/`([^`]+)`/g, (_, code) => {
     codes.push(code);
@@ -61,11 +75,14 @@ function inline(source, titleMap) {
   text = text.replace(combined, (full, linkTitle, lead, tag) => {
     if (linkTitle !== undefined) {
       const title = linkTitle.trim();
-      const node = titleMap.get(title.toLowerCase());
-      if (node) {
-        return `<a class="link-ref" href="#/node/${esc(node.id)}" data-node-link="${esc(node.id)}">${esc(title)}</a>`;
+      const link = links.get(titleKey(title));
+      if (link?.node) {
+        const id = esc(link.node.id);
+        return `<a class="link-ref" href="#/node/${id}" data-node-link="${id}">${title}</a>`;
       }
-      return `<button type="button" class="link-dangling" data-create-link="${esc(title)}" title="No node with this title yet — tap to create it">${esc(title)}</button>`;
+      return link?.canCreate
+        ? `<button type="button" class="link-dangling" data-create-link="${title}" data-link-source="${esc(sourceId)}" title="Create and link a new node">${title}</button>`
+        : `<span class="link-dangling" title="Unresolved link">${title}</span>`;
     }
     const name = tag.toLowerCase().replace(/[-/]+$/, "");
     return `${lead ?? ""}<button type="button" class="inline-tag" data-tag="${esc(name)}">#${esc(name)}</button>`;
@@ -80,7 +97,7 @@ function inline(source, titleMap) {
   return text;
 }
 
-export function renderBody(raw, titleMap) {
+export function renderBody(raw, outgoingLinks, sourceId) {
   const text = String(raw ?? "").replace(/\r\n/g, "\n");
   if (!text.trim()) return "";
 
@@ -88,16 +105,18 @@ export function renderBody(raw, titleMap) {
   const out = [];
   let paragraph = [];
   let list = null;
+  const links = new Map(outgoingLinks.map(link => [titleKey(esc(link.title)), link]));
+  const renderInline = text => inline(esc(text), links, sourceId);
 
   const flushParagraph = () => {
     if (!paragraph.length) return;
-    out.push(`<p>${inline(esc(paragraph.join("\n")), titleMap)}</p>`);
+    out.push(`<p>${renderInline(paragraph.join("\n"))}</p>`);
     paragraph = [];
   };
 
   const flushList = () => {
     if (!list) return;
-    out.push(`<ul>${list.map((item) => `<li>${inline(esc(item), titleMap)}</li>`).join("")}</ul>`);
+    out.push(`<ul>${list.map((item) => `<li>${renderInline(item)}</li>`).join("")}</ul>`);
     list = null;
   };
 
@@ -114,7 +133,7 @@ export function renderBody(raw, titleMap) {
     if (heading) {
       flushParagraph();
       flushList();
-      out.push(`<h3>${inline(esc(heading[2]), titleMap)}</h3>`);
+      out.push(`<h3>${renderInline(heading[2])}</h3>`);
       continue;
     }
 
@@ -130,7 +149,7 @@ export function renderBody(raw, titleMap) {
     if (quote) {
       flushParagraph();
       flushList();
-      out.push(`<blockquote>${inline(esc(quote[1]), titleMap)}</blockquote>`);
+      out.push(`<blockquote>${renderInline(quote[1])}</blockquote>`);
       continue;
     }
 
