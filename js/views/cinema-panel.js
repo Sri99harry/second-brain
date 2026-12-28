@@ -1,4 +1,4 @@
-import { all, findByTitle, save } from "../store.js";
+import { all, findByTitle, get, openCinemaDetails, save } from "../store.js";
 import {
   CINEMA_META_FIELDS,
   CINEMA_STATUS,
@@ -11,7 +11,8 @@ import {
 } from "../catalog.js";
 import { esc, fmtDay, toast } from "../util.js";
 import { MediaError, hasTmdbKey, searchTmdbAny, tmdbDetailFull } from "../media.js";
-import { patchFor, pickMatch } from "../tmdb-bulk.js";
+import { refreshMetadata, kindOf, metadataFor } from "../cinema/metadata.js";
+import { pickMatch } from "../tmdb-bulk.js";
 
 // Films and series carry the Notion "Pictures" properties. The reader and the
 // editor share one list of fields (CINEMA_META_FIELDS) and the same Status
@@ -51,8 +52,11 @@ function datalist(id, values) {
 }
 
 function statusSelect(id, current, extra = "") {
-  const chosen = CINEMA_STATUS.includes(current) ? current : CINEMA_STATUS_DEFAULT;
-  return `<select class="select" id="${id}"${extra}>${CINEMA_STATUS_GROUPS.map(
+  const chosen = text(current) || CINEMA_STATUS_DEFAULT;
+  const imported = CINEMA_STATUS.includes(chosen)
+    ? ""
+    : `<option value="${esc(chosen)}" selected>${esc(chosen)}</option>`;
+  return `<select class="select" id="${id}"${extra}>${imported}${CINEMA_STATUS_GROUPS.map(
     (group) =>
       `<optgroup label="${esc(group.label)}">${group.statuses
         .map((status) => `<option value="${esc(status)}"${status === chosen ? " selected" : ""}>${esc(status)}</option>`)
@@ -100,7 +104,7 @@ function tmdbState(meta) {
 }
 
 function tmdbMatchBlock(node) {
-  const meta = node.meta ?? {};
+  const {meta} = metadataFor(node,openCinemaDetails(node.id).metadata).node;
   return `<div class="tmdb-match" data-tmdb-match>
       <div class="panel-head">
         <h3>TMDB match</h3>
@@ -108,7 +112,7 @@ function tmdbMatchBlock(node) {
       </div>
       <p class="hint" data-tmdb-note>Fills only what is empty. A remake or a regional title needs the right pick by hand.</p>
       <div class="tmdb-actions">
-        <button class="btn btn-quiet btn-sm" type="button" data-tmdb-auto>Fetch / fix TMDB match</button>
+        <button class="btn btn-quiet btn-sm" type="button" data-tmdb-auto>Fetch / refresh TMDB match</button>
         <button class="btn btn-quiet btn-sm" type="button" data-tmdb-open aria-expanded="false">Search manually</button>
       </div>
       <div class="tmdb-search" data-tmdb-search hidden>
@@ -123,7 +127,7 @@ function tmdbMatchBlock(node) {
 export function cinemaPanel(node) {
   if (!isCinemaType(node.type)) return "";
   const meta = node.meta ?? {};
-  const status = CINEMA_STATUS.includes(meta.status) ? meta.status : CINEMA_STATUS_DEFAULT;
+  const status = text(meta.status) || CINEMA_STATUS_DEFAULT;
   const type = (meta.types ?? []).map((value) => text(value)).find(Boolean) ?? (node.type === "series" ? "Series" : "Movie");
   const rows = CINEMA_META_FIELDS.map((field) => {
     const html = renderValue(field, meta);
@@ -193,12 +197,16 @@ function wireTmdbMatch(view, node) {
     else delete noteEl.dataset.kind;
   };
 
-  const applyPick = async (pick, { replace }) => {
-    note(`Fetching ${pick.title}…`);
-    const details = await tmdbDetailFull(pick);
-    save(patchFor(node, details, { replace }));
-    // The node re-renders from the save; the reader shows the filled details.
-    toast(`TMDB: ${details.title}`);
+  // Manual and bulk refreshes share one request coordinator: a newer request
+  // for this title supersedes the earlier one, and the commit is refused if the
+  // record was deleted, changed identity, or storage refused the write.
+  const applyPick = async pick => {
+    note("Fetching details...");
+    try {
+      await refreshMetadata(node.id,pick);
+      stateEl.textContent = tmdbState(pick);
+      note("TMDB details saved on this device. Open the Cinema title to see them.");
+    } catch(error) { note(error.message, "error"); }
   };
 
   const run = async (fn) => {
@@ -223,14 +231,16 @@ function wireTmdbMatch(view, node) {
       autoButton.disabled = true;
       note(`Searching TMDB for “${node.title}”…`);
       try {
-        const found = await searchTmdbAny(node.title);
-        const match = pickMatch(found, node);
+        const {meta} = metadataFor(node,openCinemaDetails(node.id).metadata).node;
+        if (meta.tmdbId) return await applyPick({tmdbId:meta.tmdbId,mediaType:kindOf(node)});
+        const found = (await searchTmdbAny(node.title)).filter(item=>item.mediaType===kindOf(node) &&
+          (!meta.year || Number(meta.year)===item.year) && item.title.trim().toLowerCase()===node.title.trim().toLowerCase());
+        const match = found.length===1 ? found[0] : null;
         if (!match) {
           note("No confident match. Use Search manually and pick the exact title.", "error");
           return;
         }
-        // An existing match is a correction, so its TMDB fields are replaced.
-        await applyPick(match, { replace: Boolean(node.meta?.tmdbId) });
+        await applyPick(match);
       } finally {
         autoButton.disabled = false;
       }
@@ -270,7 +280,7 @@ function wireTmdbMatch(view, node) {
     const pick = results[Number(button.dataset.tmdbPick)];
     if (!pick) return;
     button.disabled = true;
-    run(() => applyPick(pick, { replace: true }));
+    run(() => applyPick(pick));
   });
 
   if (!hasTmdbKey() && stateEl) stateEl.textContent = `${tmdbState(node.meta ?? {})} · no key`;
@@ -281,7 +291,9 @@ export function wireCinemaPanel(view, node) {
   wireTmdbMatch(view, node);
   const status = view.querySelector("#cinema-status");
   status?.addEventListener("change", () => {
-    save({ id: node.id, meta: { ...node.meta, status: status.value } });
+    const latest = get(node.id);
+    if (!latest) return;
+    save({ id: node.id, meta: { ...latest.meta, status: status.value } });
     const badge = view.querySelector("[data-cinema-badge]");
     if (badge) {
       badge.textContent = status.value;
@@ -293,8 +305,9 @@ export function wireCinemaPanel(view, node) {
   const rating = view.querySelector("#cinema-rating");
   const commitRating = () => {
     const value = rating.value.trim();
-    if (value === text(node.meta?.ratingLabel)) return;
-    save({ id: node.id, meta: { ...node.meta, ratingLabel: value } });
+    const latest = get(node.id);
+    if (!latest || value === text(latest.meta?.ratingLabel)) return;
+    save({ id: node.id, meta: { ...latest.meta, ratingLabel: value } });
     toast(value ? `Rated ${value}` : "Rating cleared");
   };
   rating?.addEventListener("change", commitRating);
@@ -382,6 +395,10 @@ export function editorCinemaSection(node) {
           <input class="input" id="ed-c-series" type="text" value="${esc(meta.movieSeries ?? "")}" />
         </div>
         <div class="field">
+          <label class="label" for="ed-c-collections">Personal collections</label>
+          <input class="input" id="ed-c-collections" type="text" value="${esc(listValue("collections"))}" placeholder="Comma-separated collection names" />
+        </div>
+        <div class="field">
           <label class="label" for="ed-c-seasons">Seasons</label>
           <input class="input" id="ed-c-seasons" type="text" maxlength="20" inputmode="numeric" value="${esc(
             meta.seasons ?? "",
@@ -421,11 +438,15 @@ export function editorCinemaSection(node) {
     </div>`;
 }
 
-export function readCinemaMeta(view) {
+export function readCinemaMeta(view, node = null) {
   const field = (id) => view.querySelector(`#${id}`);
   const value = (id) => text(field(id)?.value);
+  const selected = value("ed-c-status");
+  const initial = text(node?.meta?.status) || CINEMA_STATUS_DEFAULT;
+  // A title-only edit must not undo a status change made since the form opened.
+  const unchanged = node && isCinemaType(node.type) && (!selected || selected === initial);
   const fields = {
-    status: value("ed-c-status") || CINEMA_STATUS_DEFAULT,
+    status: unchanged ? (get(node.id) ?? node).meta?.status ?? "" : selected || CINEMA_STATUS_DEFAULT,
     ratingLabel: value("ed-c-rating"),
     types: splitList(value("ed-c-types")),
     genres: splitList(value("ed-c-genres")),
@@ -434,6 +455,7 @@ export function readCinemaMeta(view) {
     languages: splitList(value("ed-c-lang")),
     whereToWatch: splitList(value("ed-c-where")),
     movieSeries: value("ed-c-series"),
+    collections: splitList(value("ed-c-collections")),
     seasons: value("ed-c-seasons"),
     runTime: value("ed-c-runtime"),
     rewatch: value("ed-c-rewatch"),
@@ -443,7 +465,8 @@ export function readCinemaMeta(view) {
     adaptedFrom: value("ed-c-adapted").replace(/^\[\[|\]\]$/g, "").trim(),
     link: value("ed-c-link"),
   };
-  return Object.fromEntries(Object.entries(fields).filter(([, item]) => item !== "" && item.length !== 0));
+  // An empty collection list is an explicit removal in the existing node editor.
+  return Object.fromEntries(Object.entries(fields).filter(([key, item]) => key === "collections" || (item !== "" && item.length !== 0)));
 }
 
 // The editor renders the section only for films and series; switching the type

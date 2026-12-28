@@ -1,6 +1,8 @@
-import { save } from "./store.js";
+import { save, captureLocalOwner } from "./store.js";
 import { go } from "./router.js";
-import { MEDIA_CATALOG, MEDIA_GROUPS } from "./catalog.js";
+import { cinemaRecords, existingMatch } from "./cinema/metadata.js";
+import { possibleCinemaMatches, saveNewCinemaTitle } from "./cinema/title-creation.js";
+import { MEDIA_CATALOG, MEDIA_GROUPS, CINEMA_STATUS, CINEMA_STATUS_DEFAULT } from "./catalog.js";
 import {
   MediaError,
   debounce,
@@ -11,8 +13,10 @@ import {
   searchBooks,
   searchTmdb,
   tmdbDetail,
+  tmdbDetailFull,
 } from "./media.js";
 import { esc, toast } from "./util.js";
+import { DEFAULT_FORMATS } from "./cinema-library-adapter.js";
 
 const layer = document.getElementById("media-layer");
 const kindsEl = document.getElementById("media-kinds");
@@ -106,6 +110,7 @@ function paint(groupKey) {
         <p class="media-key-title">A TMDB key is needed to search films and series.</p>
         <p class="hint">It is free to make one at themoviedb.org, then paste it into Settings. It stays in this browser.</p>
         <button class="btn btn-primary btn-sm" type="button" data-media-settings>Open Settings</button>
+        <button class="btn btn-quiet btn-sm" type="button" data-media-manual> Create manually </button>
       </div>`;
     return;
   }
@@ -122,10 +127,56 @@ function paint(groupKey) {
       placeholder="${esc(group.placeholder)}"
     />
     <p class="hint" id="media-hint">${esc(group.hint)}</p>
-    <div class="media-results-list" id="media-results" role="listbox" aria-label="Search results"></div>`;
+    ${group.key==="screen" ? cinemaStatus() : ""}
+    <div class="media-results-list" id="media-results" role="listbox" aria-label="Search results"></div>
+    ${group.key === "screen" ? '<button class="btn btn-quiet btn-sm" type="button" data-media-manual>Create manually</button>' : ""}`;
 
   bodyEl.querySelector("#media-q").addEventListener("input", onQuery);
   requestAnimationFrame(() => bodyEl.querySelector("#media-q")?.focus({ preventScroll: true }));
+}
+
+function cinemaStatus() {
+  return `<label class="label">Viewing status<select class="select" name="cinemaStatus">${CINEMA_STATUS.map(status=>
+    `<option ${status===CINEMA_STATUS_DEFAULT?"selected":""}>${esc(status)}</option>`).join("")}</select></label>`;
+}
+
+function paintManual() {
+  bodyEl.innerHTML = `<form id="media-manual-form">
+    <h3>Create Cinema title</h3>
+    <p class="hint">Add a title without TMDB. You can correct its metadata in the title editor later.</p>
+    <label class="label" for="media-manual-title">Title</label>
+    <input class="input" id="media-manual-title" name="title" required maxlength="200" />
+    <label class="label" for="media-manual-format">Format</label>
+    <select class="select" id="media-manual-format" name="format">${DEFAULT_FORMATS.map((format) => `<option value="${esc(format.id)}">${esc(format.name)}</option>`).join("")}</select>
+    <label class="label" for="media-manual-year">Release year (optional)</label>
+    <input class="input" id="media-manual-year" name="year" type="number" min="1870" max="2200" />
+    ${cinemaStatus()}
+    <p class="hint" id="media-manual-error" role="status"></p>
+    <button class="btn btn-primary" type="submit">Add title</button>
+  </form>`;
+  bodyEl.querySelector("#media-manual-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const title = form.elements.title.value.trim();
+    const formatId = form.elements.format.value;
+    const year = form.elements.year.value ? Number(form.elements.year.value) : null;
+    const format = DEFAULT_FORMATS.find((entry) => entry.id === formatId);
+    const error = form.querySelector("#media-manual-error");
+    if (!title || !format) { error.textContent = "Enter a title and format."; return; }
+    const type = format.episodic ? "series" : "movie";
+    const duplicate = cinemaRecords().find((node) => node.type === type &&
+      node.title.trim().toLocaleLowerCase() === title.toLocaleLowerCase() &&
+      (Number(node.meta?.year) || null) === year);
+    if (duplicate) { finish(duplicate, duplicate.title, true); return; }
+    try {
+      const { node, sourceWarning } = saveNewCinemaTitle(
+        { title, type, content: "", tags: [], meta: { formatId, year, status: form.elements.cinemaStatus.value } }, { year });
+      if (!node) throw Error("Save refused");
+      finish(node, title);
+      if (sourceWarning) toast(sourceWarning);
+    } catch { error.textContent = "Could not save the title. Check local storage and try again."; }
+  });
+  requestAnimationFrame(() => bodyEl.querySelector("#media-manual-title")?.focus());
 }
 
 const onQuery = debounce((event) => {
@@ -244,6 +295,8 @@ function paintLink(group) {
 }
 
 async function choose(index) {
+  const active = captureLocalOwner();
+  const request = requestId;
   const pick = results[Number(index)];
   if (!pick || !pick.type) return;
 
@@ -255,11 +308,52 @@ async function choose(index) {
     const group = groupOf(current);
     let full = pick;
     if (group.source === "tmdb") {
+      const deadline = AbortSignal.timeout(12000);
+      const signal = controller ? AbortSignal.any([controller.signal, deadline]) : deadline;
       try {
-        full = await tmdbDetail(pick, controller?.signal);
+        full = group.key === "screen"
+          ? await tmdbDetailFull(pick, signal, { includeEpisodes: false })
+          : await tmdbDetail(pick, signal);
       } catch (error) {
         if (error.name === "AbortError") return;
+        if (!(error instanceof MediaError)) throw error;
         full = pick;
+      }
+      if (!active() || request !== requestId) return;
+      const records = cinemaRecords();
+      const existing = existingMatch(records,full);
+      if (existing) return finish(existing, existing.title, true);
+      const manual = possibleCinemaMatches(records, full);
+      if (manual.length) {
+        if (rows) {
+          rows.classList.remove("is-busy");
+          rows.innerHTML = '<p class="hint">Possible existing title. Open it and use Metadata to link TMDB, or confirm a distinct work.</p>';
+          for (const record of manual) {
+            const open = document.createElement("button");
+            open.className = "btn btn-quiet";
+            open.textContent = record.title + " (" + (record.meta?.year || "year unknown") + ")";
+            open.onclick = () => finish(record,record.title,true);
+            rows.append(open);
+          }
+          const distinct = document.createElement("button");
+          distinct.className = "btn btn-quiet";
+          distinct.textContent = "Add as a distinct work";
+          distinct.onclick = () => addCinema(full);
+          rows.append(distinct);
+        }
+        return;
+      }
+      return addCinema(full);
+      function addCinema(details) {
+        if (!active() || request !== requestId) return;
+        const duplicate = existingMatch(cinemaRecords(), details);
+        if (duplicate) return finish(duplicate,duplicate.title,true);
+        const input = mediaNodeInput(details.type, details);
+        input.meta.status = bodyEl.querySelector("[name=cinemaStatus]")?.value || CINEMA_STATUS_DEFAULT;
+        const { node: created, sourceWarning } = saveNewCinemaTitle(input, { details });
+        if (!created) { if (rows) rows.textContent="Title could not be saved."; return; }
+        finish(created,created.title);
+        if (sourceWarning) toast(sourceWarning);
       }
     }
     const input = mediaNodeInput(full.type, full);
@@ -271,12 +365,13 @@ async function choose(index) {
   }
 }
 
-function finish(node, title) {
+function finish(node, title, alreadyExists = false) {
   closeMediaSheet();
-  // A new playlist opens on its own page, where the player, moods and notes are;
-  // everything else keeps the ordinary node reader.
-  go(node.type === "playlist" ? `/playlists/${node.id}` : `/node/${node.id}`);
-  toast(`Added ${title}`);
+  // A new playlist opens on its own page. Cinema titles use their dedicated
+  // detail route; other nodes keep the ordinary reader.
+  go(node.type === "playlist" ? `/playlists/${node.id}` :
+    node.type === "movie" || node.type === "series" ? `/cinema/title/${node.id}` : `/node/${node.id}`);
+  toast(alreadyExists ? `${title} is already in Cinema` : `Added ${title}`);
 }
 
 document.addEventListener("click", (event) => {
@@ -294,6 +389,11 @@ document.addEventListener("click", (event) => {
   if (event.target.closest("[data-media-settings]")) {
     closeMediaSheet();
     go("/settings");
+    return;
+  }
+
+  if (event.target.closest("[data-media-manual]") && layer.contains(event.target)) {
+    paintManual();
     return;
   }
 

@@ -1,0 +1,337 @@
+/* Scoped functional styles for Viewing History & Episodic Progress (`.sbr-vh`). */
+
+.sbr-vh {
+  --vh-surface: var(--surface, #10141c);
+  --vh-surface-2: var(--surface-2, #151b24);
+  --vh-surface-3: var(--surface-3, #1c232e);
+  --vh-text: var(--text, #dfe8f1);
+  --vh-heading: var(--heading, #eef4fa);
+  --vh-muted: var(--muted, #9aa8b8);
+  --vh-border: var(--border, rgba(223, 232, 241, 0.1));
+  --vh-border-strong: var(--border-strong, rgba(223, 232, 241, 0.2));
+  --vh-accent: var(--accent, #5eead4);
+  --vh-accent-ink: var(--accent-ink, #04231f);
+  --vh-ok: var(--ok, #4ade80);
+  --vh-danger: var(--danger, #fb7185);
+  --vh-font: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif);
+  --vh-mono: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+
+  box-sizing: border-box;
+  max-width: 1140px;
+  margin: 0 auto;
+  padding: 18px 16px 48px;
+  color: var(--vh-text);
+  font-family: var(--vh-font);
+  display: grid;
+  gap: 16px;
+}
+
+.sbr-vh *,
+.sbr-vh *::before,
+.sbr-vh *::after {
+  box-sizing: border-box;
+}
+
+.sbr-vh h1,
+.sbr-vh h2,
+.sbr-vh p {
+  margin: 0;
+}
+
+.sbr-vh-card {
+  background: var(--vh-surface);
+  border: 1px solid var(--vh-border);
+  border-radius: 14px;
+  padding: 16px;
+  display: grid;
+  gap: 14px;
+}
+
+.sbr-vh-eyebrow {
+  display: block;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--vh-accent);
+  margin-bottom: 4px;
+}
+
+.sbr-vh-title {
+  font-size: clamp(22px, 3vw, 28px);
+  color: var(--vh-heading);
+}
+
+.sbr-vh-sec-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+
+.sbr-vh-muted {
+  font-size: 13px;
+  color: var(--vh-muted);
+  line-height: 1.4;
+}
+
+.sbr-vh-mono {
+  font-family: var(--vh-mono);
+  font-size: 12px;
+  color: var(--vh-muted);
+}
+
+.sbr-vh-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+}
+
+.sbr-vh-metric {
+  background: var(--vh-surface-2);
+  border: 1px solid var(--vh-border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: grid;
+  gap: 4px;
+}
+
+.sbr-vh-metric span {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--vh-muted);
+}
+
+.sbr-vh-metric strong {
+  font-family: var(--vh-mono);
+  font-size: 18px;
+  color: var(--vh-heading);
+}
+
+.sbr-vh-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+  gap: 12px;
+}
+
+.sbr-vh-field {
+  display: grid;
+  gap: 5px;
+}
+
+.sbr-vh-field-wide {
+  grid-column: 1 / -1;
+}
+
+.sbr-vh-field span {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--vh-muted);
+}
+
+.sbr-vh-inline {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.sbr-vh-input,
+.sbr-vh-select {
+  width: 100%;
+  background: var(--vh-surface-2);
+  border: 1px solid var(--vh-border-strong);
+  border-radius: 9px;
+  color: var(--vh-text);
+  font: inherit;
+  font-size: 13px;
+  padding: 8px 10px;
+}
+
+.sbr-vh-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.sbr-vh-btn {
+  appearance: none;
+  border: 1px solid var(--vh-accent);
+  background: var(--vh-accent);
+  color: var(--vh-accent-ink);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 8px 14px;
+  border-radius: 9px;
+  cursor: pointer;
+}
+
+.sbr-vh-btn-quiet {
+  background: var(--vh-surface-2);
+  border-color: var(--vh-border-strong);
+  color: var(--vh-text);
+}
+
+.sbr-vh-btn-danger {
+  background: rgba(251, 113, 133, 0.14);
+  border-color: rgba(251, 113, 133, 0.45);
+  color: #fecdd3;
+}
+
+.sbr-vh-btn-sm {
+  font-size: 12px;
+  padding: 6px 10px;
+}
+
+.sbr-vh-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--vh-surface-3);
+  border: 1px solid var(--vh-border);
+  color: var(--vh-text);
+}
+
+.sbr-vh-pill-ok {
+  background: rgba(74, 222, 128, 0.14);
+  border-color: rgba(74, 222, 128, 0.45);
+  color: #bbf7d0;
+}
+
+.sbr-vh-pill-warn {
+  background: rgba(251, 146, 60, 0.14);
+  border-color: rgba(251, 146, 60, 0.45);
+  color: #fed7aa;
+}
+
+.sbr-vh-pill-accent {
+  background: rgba(94, 234, 212, 0.14);
+  border-color: rgba(94, 234, 212, 0.45);
+  color: var(--vh-accent);
+}
+
+.sbr-vh-seasons,
+.sbr-vh-episodes,
+.sbr-vh-sessions {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  gap: 10px;
+}
+
+.sbr-vh-season {
+  background: var(--vh-surface-2);
+  border: 1px solid var(--vh-border);
+  border-radius: 11px;
+  padding: 12px;
+  display: grid;
+  gap: 10px;
+}
+
+.sbr-vh-season-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+
+.sbr-vh-season-toggle {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--vh-heading);
+  font: inherit;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.sbr-vh-episode {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--vh-surface);
+  border: 1px solid var(--vh-border);
+  border-radius: 8px;
+}
+
+.sbr-vh-ep-main {
+  display: grid;
+  gap: 2px;
+}
+
+.sbr-vh-session {
+  background: var(--vh-surface-2);
+  border: 1px solid var(--vh-border);
+  border-radius: 10px;
+  padding: 12px;
+  display: grid;
+  gap: 6px;
+}
+
+.sbr-vh-session.is-editing {
+  border-color: var(--vh-accent);
+}
+
+.sbr-vh-session-top {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+
+.sbr-vh-session-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.sbr-vh-delete-prompt {
+  margin-top: 6px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(251, 113, 133, 0.1);
+  border: 1px solid rgba(251, 113, 133, 0.45);
+  display: grid;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.sbr-vh-feedback {
+  font-size: 13px;
+  font-weight: 600;
+  padding: 8px 12px;
+  border-radius: 8px;
+}
+
+.sbr-vh-feedback.is-error {
+  background: rgba(251, 113, 133, 0.14);
+  color: #fecdd3;
+}
+
+.sbr-vh-feedback.is-ok {
+  background: rgba(74, 222, 128, 0.14);
+  color: #bbf7d0;
+}
+
+@media (max-width: 640px) {
+  .sbr-vh {
+    padding: 14px 12px 36px;
+  }
+}

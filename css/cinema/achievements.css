@@ -1,0 +1,5 @@
+body{margin:0;background:#171923;color:#eee;font:16px system-ui}#notice{padding:8px 18px}
+.artist-contributions{padding:clamp(16px,4vw,56px);background:#1d202b;min-height:100vh}
+.artist-contributions article,.artist-contributions form{padding:16px;margin:12px 0;border:1px solid #ffffff30;border-radius:8px}
+.artist-contributions button,.artist-contributions select,.artist-contributions input,.artist-contributions textarea{font:inherit;color:inherit;background:#303547;padding:8px;border:1px solid #ffffff30;border-radius:5px}
+.artist-contributions label{display:block;margin:8px 0}

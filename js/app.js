@@ -1,4 +1,4 @@
-import { all, boot, findByTitle, save, subscribe } from "./store.js";
+import { all, boot, canReloadForUpdate, findByTitle, saveDetailed, subscribe } from "./store.js";
 import { parseRoute, go, setActive } from "./router.js";
 import { TYPES, TYPE_LABEL } from "./parser.js";
 import { setRelation } from "./para.js";
@@ -13,6 +13,7 @@ import {
 } from "./catalog.js";
 import { startGate } from "./auth-gate.js";
 import { closeMediaSheet, isMediaSheetOpen, openMediaSheet } from "./media-sheet.js";
+import { openCinemaAddTitle } from "./cinema/add-title.js";
 import { renderHome } from "./views/home.js";
 import { brainIsLive, leaveBrain, renderBrain } from "./views/brain.js";import { renderSearch } from "./views/search.js";
 import { renderProjects } from "./views/projects.js";
@@ -21,7 +22,7 @@ import { renderNode } from "./views/node.js";
 import { renderTriage } from "./views/triage.js";
 import { renderShelves } from "./views/shelves.js";
 import { renderPlaylists } from "./views/playlists.js";
-import { cinemaIsLive, leaveCinema, renderCinema } from "./views/cinema.js";
+import { cinemaIsLive, leaveCinema, renderCinema, resetCinemaEntrance } from "./views/cinema.js";
 import { booksIsLive, leaveBooks, renderBooks } from "./views/books.js";
 import { renderSettings } from "./views/settings.js";
 import { isFillRunning } from "./tmdb-bulk.js";
@@ -214,6 +215,7 @@ function paintCrumb(route) {
 }
 
 function render() {
+  if (!booted) return;
   const route = parseRoute();
   if (!routes[route.name]) {
     location.replace("#/home");
@@ -225,8 +227,7 @@ function render() {
   // stops as soon as any other route takes over.
   document.body.classList.toggle("on-brain", route.name === "home");
   if (route.name !== "home" && brainIsLive()) leaveBrain();
-  // The cinema portal gets the same treatment: its canvas stops when another
-  // route takes over, and the shell chrome stays but the FAB steps aside.
+  // The Cinema room keeps shell chrome and hides the floating add button.
   document.body.classList.toggle("on-cinema", route.name === "cinema");
   document.body.classList.toggle("on-books", route.name === "books");
   // v67: the four ordinary rooms wear the same void-and-glass palette as the
@@ -239,9 +240,12 @@ function render() {
       route.name === "triage",
   );
   document.body.classList.toggle("on-playlists", route.name === "playlists");
-  if (route.name !== "cinema" && cinemaIsLive()) leaveCinema();
-  // Both portal rooms run a render loop and a ResizeObserver: leaving the route
-  // has to stop them, or the book keeps painting behind another view.
+  if (route.name !== "cinema") {
+    if (cinemaIsLive()) leaveCinema();
+    // Reset the entrance preference when leaving the room.
+    resetCinemaEntrance();
+  }
+  // Release the book portal's renderer when leaving its room.
   if (route.name !== "books" && booksIsLive()) leaveBooks();
   // Cinema and Books are the two shelves that need the full width; every other
   // view keeps the reading column.
@@ -347,7 +351,17 @@ form.addEventListener("submit", (event) => {
   const title = first.trim();
   const body = rest.join("\n").trim();
   const content = captureRelation ? setRelation(body, captureRelation) : body;
-  const node = save({ title, type: captureType.value, content, tags: [], meta: readCaptureMeta(captureType.value) });
+  const result = saveDetailed({
+    title, type: captureType.value, content, tags: [], meta: readCaptureMeta(captureType.value),
+  }, { draftId: form.dataset.retryDraft });
+  if (!result.ok) {
+    if (result.draftId) form.dataset.retryDraft = result.draftId;
+    toast("Couldn't save. Check browser storage and retry.");
+    captureText.focus();
+    return;
+  }
+  delete form.dataset.retryDraft;
+  const node = result.node;
   const isMedia = isMediaType(node.type);
   closeSheet();
   resetSheet();
@@ -388,7 +402,8 @@ document.addEventListener("click", (event) => {
   if (media) {
     event.preventDefault();
     if (!layer.hidden) closeSheet();
-    openMediaSheet(media.dataset.openMediaGroup);
+    if (media.dataset.openMediaGroup === "screen") openCinemaAddTitle(media);
+    else openMediaSheet(media.dataset.openMediaGroup);
     return;
   }
 
@@ -417,7 +432,17 @@ document.addEventListener("click", (event) => {
     const title = create.dataset.createLink.trim();
     if (!title) return;
     const existing = findByTitle(title);
-    const node = existing ?? save({ title, type: "thought", content: "", tags: [] });
+    const result = existing ? null : saveDetailed(
+      { title, type: "thought", content: "", tags: [] },
+      { draftId: create.dataset.retryDraft },
+    );
+    if (result && !result.ok) {
+      if (result.draftId) create.dataset.retryDraft = result.draftId;
+      toast("Couldn't create the node. Check browser storage and retry.");
+      return;
+    }
+    delete create.dataset.retryDraft;
+    const node = existing ?? result.node;
     toast(existing ? "Already in the brain" : "Created node");
     go(`/node/${node.id}`);
   }
@@ -490,10 +515,19 @@ window.addEventListener("hashchange", () => {
 });
 
 booted = false;
+window.addEventListener("sb:account-locked", () => {
+  booted = false;
+  document.getElementById("view")?.replaceChildren();
+});
+
+window.addEventListener("sb:before-update", event => {
+  if (booted && (!canReloadForUpdate() || isFillRunning())) event.preventDefault();
+});
 
 startGate({
   onSignedIn: () => {
-    boot();
+    // A clean browser must start empty and wait for the owner's existing records.
+    boot({ seedSamples: false });
     installMediaDetail();
     if (layer.hidden === false && !sheetOpen) {
       layer.hidden = true;
@@ -504,28 +538,3 @@ startGate({
   },
 });
 
-if ("serviceWorker" in navigator && location.protocol === "https:") {
-  window.addEventListener("load", () => {
-    navigator.serviceWorker
-      .register("sw.js", { updateViaCache: "none" })
-      .then((reg) => reg.update().catch(() => {}))
-      .catch(() => {
-        /* offline caching is a bonus, not a requirement */
-      });
-  });
-
-  let reloading = false;
-  navigator.serviceWorker.addEventListener("controllerchange", () => {
-    if (reloading) return;
-    reloading = true;
-    if (sessionStorage.getItem("sb:sw-ready")) {
-      // A deploy that lands while the Brain home screen is live must not cut
-      // it down with a mid-session reload: the new worker already claims the
-      // page's fetches, so the next navigation serves the fresh build.
-      const onBrain = !location.hash || location.hash === "#/home";
-      if (!onBrain) location.reload();
-    } else {
-      sessionStorage.setItem("sb:sw-ready", "1");
-    }
-  });
-}

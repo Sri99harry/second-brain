@@ -10,6 +10,8 @@ import {
   projectProgress,
   remove,
   save,
+  saveDetailed,
+  storageStatus,
 } from "../store.js";
 import { renderBody, TYPES, TYPE_LABEL, TYPE_MARK } from "../parser.js";
 import {
@@ -1175,7 +1177,10 @@ function renderReader(view, node) {
 
   view.querySelector("[data-delete-node]")?.addEventListener("click", () => {
     if (!window.confirm(`Delete “${node.title}”? Links to it from other nodes will show as unlinked mentions.`)) return;
-    remove(node.id);
+    if (!remove(node.id)) {
+      toast("Couldn't delete. Check browser storage and retry.");
+      return;
+    }
     go("/home");
   });
 }
@@ -1433,7 +1438,68 @@ function openBulkSheet(view, node) {
   );
 }
 
+// Keep failure state only for the mounted form. Leaving the editor or
+// deleting the node discards that form and its draft.
+const failedEditors = new WeakMap();
+const SAVE_FAILED_MESSAGE =
+  "Couldn't save — storage is full or blocked. Your changes are kept; try again.";
+
+function captureEditorDraft(view) {
+  const form = view.querySelector("#node-editor");
+  if (!form) return null;
+  const values = [...form.querySelectorAll("input, select, textarea")]
+    .filter((element) => element.id)
+    .map((element) => ({
+      id: element.id,
+      type: element.type ?? "",
+      value: element.value,
+      checked: Boolean(element.checked),
+    }));
+  const doc = form.ownerDocument ?? (typeof document !== "undefined" ? document : null);
+  const active = doc?.activeElement ?? null;
+  const focus = active && active.id && form.contains?.(active) ? active.id : null;
+  const selection =
+    focus && typeof active.selectionStart === "number"
+      ? { start: active.selectionStart, end: active.selectionEnd }
+      : null;
+  return { values, focus, selection, draftId: failedEditors.get(form)?.draftId };
+}
+
+function applyEditorFailure(view, node, draft) {
+  const form = view.querySelector("#node-editor");
+  if (!form || !draft) return;
+  failedEditors.set(form, { id: node.id, draftId: draft.draftId });
+  for (const entry of draft.values) {
+    const element = view.querySelector(`#${entry.id}`);
+    if (!element) continue;
+    if (entry.type === "checkbox" || entry.type === "radio") {
+      element.checked = entry.checked;
+    } else if (element.value !== entry.value) {
+      element.value = entry.value;
+      if (entry.id === "ed-type") element.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+  }
+  const titleInput = view.querySelector("#ed-title");
+  const titleError = view.querySelector("#title-error");
+  titleInput?.removeAttribute("aria-invalid");
+  if (titleError) {
+    titleError.textContent = SAVE_FAILED_MESSAGE;
+    titleError.hidden = false;
+  }
+  const target = draft.focus ? view.querySelector(`#${draft.focus}`) : null;
+  if (target) {
+    if (draft.selection && typeof target.setSelectionRange === "function") {
+      target.setSelectionRange(draft.selection.start, draft.selection.end);
+    }
+    target.focus();
+  }
+}
+
 function renderEditor(view, node) {
+  // Read the live controls just before replacing them, including any typing
+  // or selection changes since the last failed submission.
+  const previousForm = view.querySelector("#node-editor");
+  const pendingDraft = failedEditors.get(previousForm)?.id === node.id ? captureEditorDraft(view) : null;
   const suggestions = all().filter((other) => other.id !== node.id);
 
   view.innerHTML = `
@@ -1599,13 +1665,14 @@ function renderEditor(view, node) {
       return;
     }
     titleInput.removeAttribute("aria-invalid");
+    const draft = captureEditorDraft(view);
     const tags = tagsInput.value
       .split(/[\s,]+/)
       .map((tag) => tag.replace(/^#/, "").trim().toLowerCase())
       .filter(Boolean);
     const nextType = typeSelect.value;
     const mediaMeta = MEDIA_TYPES.has(nextType) ? readMediaMeta() : {};
-    const saved = save({
+    const result = saveDetailed({
       id: node.id,
       title,
       type: nextType,
@@ -1614,17 +1681,34 @@ function renderEditor(view, node) {
       meta: {
         ...node.meta,
         ...mediaMeta,
-        ...(isCinemaType(nextType) ? readCinemaMeta(view) : {}),
+        ...(isCinemaType(nextType) ? readCinemaMeta(view, node) : {}),
         ...(nextType === "book" ? readBooksMeta(view) : {}),
         ...readParaMeta(view, nextType),
       },
-    });
-    go(`/node/${saved.id}`);
+    }, { draftId: draft?.draftId });
+    // Persistence first: saveDetailed refuses to mutate memory when storage
+    // rejects the write, so a failed save emits nothing and sync never sees
+    // it. The failed attempt's draft is kept; the next submission retries it
+    // without allocating a new record id.
+    if (!result.ok) {
+      // Storage refused the write: save() may have triggered a re-render, so
+      // re-apply the draft and error to the editor currently in the view.
+      if (draft && result.draftId) draft.draftId = result.draftId;
+      applyEditorFailure(view, node, draft);
+      return;
+    }
+    failedEditors.delete(view.querySelector("#node-editor"));
+    go(`/node/${result.node.id}`);
   });
 
   view.querySelector("[data-delete-node]").addEventListener("click", () => {
     if (!window.confirm(`Delete “${node.title}”? This cannot be undone.`)) return;
-    remove(node.id);
+    if (!remove(node.id)) {
+      toast("Couldn't delete. Check browser storage and retry.");
+      return;
+    }
     go("/home");
   });
+
+  if (pendingDraft) applyEditorFailure(view, node, pendingDraft);
 }

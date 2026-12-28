@@ -213,10 +213,11 @@ export function isCinemaType(type) {
   return CINEMA_TYPES.includes(type);
 }
 
-// The exact Status options of the Notion `Pictures` database, with the three
-// option groups Notion draws them in.
+// Keep the original Notion status available without rewriting existing records.
+export const CINEMA_STATUS_DEFAULT = "Yet to Watch";
+
 export const CINEMA_STATUS_GROUPS = [
-  { key: "todo", label: "To-do", statuses: ["Not Found", "Not started"] },
+  { key: "todo", label: "To-do", statuses: [CINEMA_STATUS_DEFAULT, "Not Found", "Not started"] },
   {
     key: "progress",
     label: "In progress",
@@ -226,8 +227,6 @@ export const CINEMA_STATUS_GROUPS = [
 ];
 
 export const CINEMA_STATUS = CINEMA_STATUS_GROUPS.flatMap((group) => group.statuses);
-
-export const CINEMA_STATUS_DEFAULT = "Not started";
 
 export function cinemaGroupFor(status) {
   return CINEMA_STATUS_GROUPS.find((group) => group.statuses.includes(status)) ?? null;
@@ -239,7 +238,7 @@ export function cinemaGroupFor(status) {
 export const CINEMA_STATUS_BUCKETS = [
   { key: "all", label: "All" },
   { key: "watching", label: "Watching", statuses: ["In progress", "Watching now", "Watching"] },
-  { key: "todo", label: "Yet to Watch", statuses: ["Not started", "Not Found", "Downloaded"] },
+  { key: "todo", label: "Yet to Watch", statuses: [CINEMA_STATUS_DEFAULT, "Not started", "Not Found", "Downloaded"] },
   { key: "completed", label: "Completed", statuses: ["Done", "Completed", "Finished"] },
   { key: "rewatch", label: "Rewatch", rewatch: true },
   {

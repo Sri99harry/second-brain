@@ -1,7 +1,13 @@
-import { all, save } from "./store.js";
+import { all, save, get, openCinemaDetails, captureLocalOwner, isPendingDelete, restorationIntent as storeRestorationIntent, storageStatus } from "./store.js";
 import { titleKey } from "./util.js";
 import { isCinemaType } from "./catalog.js";
 import { searchTmdbAny, tmdbDetailFull } from "./media.js";
+import {
+  applyManualTmdbPick,
+  tmdbCoordinator,
+  TMDB_FIELDS,
+  runSafeBulkFill,
+} from "./tmdb-refresh-guard.js";
 
 // Bulk TMDB auto-fill. Two rules hold the whole module together:
 //   1. The merge only writes what is missing, and never a field Notion or the
@@ -9,35 +15,13 @@ import { searchTmdbAny, tmdbDetailFull } from "./media.js";
 //   2. Every finished item is committed immediately, and every title TMDB could
 //      not match is stamped `tmdbChecked`, so a reload resumes where it stopped.
 
-const TMDB_FIELDS = ["poster", "year", "genres", "languages", "directors", "actors", "runTime", "overview"];
-
-// Owned by Notion, by the reader, or by another module: TMDB never touches these,
-// not even in a manual re-match.
-export const PROTECTED_META_KEYS = [
-  "status",
-  "ratingLabel",
-  "rating",
-  "types",
-  "rewatch",
-  "watchedOn",
-  "seen",
-  "review",
-  "notes",
-  "adaptedFrom",
-  "whereToWatch",
-  "awards",
-  "movieSeries",
-  "basedOn",
-  "link",
-  "notionId",
-  "done",
-];
-
-const listOf = (value) => (Array.isArray(value) ? value.map((item) => String(item ?? "").trim()).filter(Boolean) : []);
+export { PROTECTED_META_KEYS, mergeCinemaMeta, patchFor } from "./tmdb-refresh-guard.js";
+import { cinemaRecords, existingMatch, kindOf, providerUpdate } from "./cinema/metadata.js";
 
 function blank(value) {
   if (value === null || value === undefined) return true;
-  if (Array.isArray(value)) return listOf(value).length === 0;
+  if (Array.isArray(value)) return value.length === 0;
+  if (typeof value === "object") return Object.values(value).every(blank);
   return String(value).trim() === "";
 }
 
@@ -59,11 +43,16 @@ export function needsFill(node) {
   return !meta.tmdbId || missingFields(node).length > 0;
 }
 
-export function pendingFill(nodes = all()) {
+// Titles with device-local corrections use the per-title refresh path.
+function bulkCandidates(nodes = all()) {
+  return nodes.filter(n => isCinemaType(n.type) && !openCinemaDetails(n.id).metadata);
+}
+
+export function pendingFill(nodes = bulkCandidates()) {
   return nodes.filter(needsFill);
 }
 
-export function unmatchedNodes(nodes = all()) {
+export function unmatchedNodes(nodes = bulkCandidates()) {
   return nodes.filter((node) => isCinemaType(node.type) && node.meta?.tmdbChecked === true && !node.meta?.tmdbId);
 }
 
@@ -168,6 +157,10 @@ export function titleVariants(title) {
     out.push({ query: value, stage });
   };
 
+  const normalized = raw.normalize("NFKC")
+    .replace(/^\s*(?:\d{1,4}[.)]|\d{1,4}\s+[-–—:])\s+/, "")
+    .replace(/[\p{Cf}\p{So}\uFE0F]/gu, " ").replace(/\s+/g, " ").trim();
+  push(normalized, "normalized");
   push(raw, "exact");
 
   const cleaned = tidy(raw.replace(/\([^)]*\)/g, " "));
@@ -299,30 +292,6 @@ export async function matchTitle(node, search, options = {}) {
   return null;
 }
 
-// `replace` is for a manual pick only: the reader said this is the right title,
-// so the TMDB-owned fields are replaced — the protected ones still never are.
-export function mergeCinemaMeta(node, detail, { replace = false } = {}) {
-  const meta = { ...(node.meta ?? {}) };
-  for (const key of TMDB_FIELDS) {
-    if (PROTECTED_META_KEYS.includes(key)) continue;
-    const value = detail?.[key];
-    if (blank(value)) continue;
-    if (replace || blank(meta[key])) meta[key] = value;
-  }
-  if (detail?.tmdbId) meta.tmdbId = replace || !meta.tmdbId ? detail.tmdbId : meta.tmdbId;
-  if (detail?.mediaType) meta.mediaType = replace || !meta.mediaType ? detail.mediaType : meta.mediaType;
-  // The Notion Type property is only filled when it is empty; a saved value wins.
-  if (!listOf(meta.types).length && detail?.typeLabel) meta.types = [detail.typeLabel];
-  meta.tmdbChecked = true;
-  return meta;
-}
-
-export function patchFor(node, detail, options = {}) {
-  const meta = mergeCinemaMeta(node, detail, options);
-  const type = detail?.type && isCinemaType(detail.type) ? detail.type : node.type;
-  return { id: node.id, type, meta };
-}
-
 // ── The run ────────────────────────────────────────────────────────────────
 
 export const fill = {
@@ -334,6 +303,7 @@ export const fill = {
   matched: 0,
   failed: 0,
   unmatched: [],
+  skipped: [],
   current: "",
   error: "",
   retry: false,
@@ -358,7 +328,7 @@ function emit() {
 }
 
 export function fillSnapshot() {
-  return { ...fill, unmatched: [...fill.unmatched] };
+  return { ...fill, unmatched: [...fill.unmatched], skipped: [...(fill.skipped ?? [])] };
 }
 
 export function isFillRunning() {
@@ -397,6 +367,12 @@ function redraw() {
   }
 }
 
+// Shared request coordinator for bulk and manual TMDB refreshes. Both paths go
+// through these helpers (js/tmdb-refresh-guard.js), so a manual pick supersedes
+// an in-flight bulk request for the same title and vice versa.
+export {tmdbCoordinator};
+export { applyManualTmdbPick };
+
 // `search`, `detail`, `commit`, `nodes` and `sleep` are injectable so the test
 // harness runs the real loop against mock TMDB payloads.
 export async function startFill(options = {}) {
@@ -409,9 +385,15 @@ export async function startFill(options = {}) {
     pace = 300,
     sleep = wait,
     retry = false,
+    getNode = (id) => get(id) ?? null,
+    isDeleted = isPendingDelete,
+    isStorageOk = () => storageStatus() === "ok",
+    restorationIntent = (id) => storeRestorationIntent(id),
   } = options;
 
-  const queue = retry ? unmatchedNodes(nodes) : pendingFill(nodes);
+  const current = captureLocalOwner();
+  const candidates = commit === save ? bulkCandidates(nodes) : nodes;
+  const queue = retry ? unmatchedNodes(candidates) : pendingFill(candidates);
   Object.assign(fill, {
     running: true,
     paused: false,
@@ -421,6 +403,7 @@ export async function startFill(options = {}) {
     matched: 0,
     failed: 0,
     unmatched: [],
+    skipped: [],
     current: "",
     error: "",
     retry,
@@ -435,47 +418,69 @@ export async function startFill(options = {}) {
     return fillSnapshot();
   }
 
-  // A retry clears the mark on the titles it is about to try again.
-  if (retry) {
-    for (const node of queue) {
-      const meta = { ...(node.meta ?? {}) };
-      delete meta.tmdbChecked;
-      commit({ id: node.id, meta });
-    }
-  }
-
   controller = new AbortController();
   const { signal } = controller;
 
   try {
-    for (const node of queue) {
-      if (signal.aborted) break;
-      fill.current = node.title;
-      emit();
-      try {
-        const resolved = await matchTitle(node, (query, { year = null } = {}) => search(query, { year, signal }));
-        const match = resolved?.match ?? null;
-        if (!match) {
-          commit({ id: node.id, meta: { ...(node.meta ?? {}), tmdbChecked: true } });
-          fill.unmatched.push(node.title);
-        } else {
-          const details = await detail(match, signal);
-          commit(patchFor(node, details));
-          fill.matched += 1;
+    const result = await runSafeBulkFill({
+      queueIds: queue.map((n) => n.id),
+      getNode,
+      isDeleted,
+      isCinemaType,
+      matchTitle: (node, reqSignal) => {
+        fill.current = node.title;
+        emit();
+        const mediaType = kindOf(node);
+        if (node.meta?.tmdbId) return {match:{tmdbId:node.meta.tmdbId, mediaType}};
+        return matchTitle(node, async (query, { year = null } = {}) => {
+          const hits = await search(query, { year, signal: reqSignal ?? signal });
+          const matches = hits.filter(p=>p.mediaType===mediaType && (!node.meta?.year || !p.year || Number(node.meta.year)===Number(p.year)));
+          const exact = matches.filter(p=>titleKey(p.title)===titleKey(query));
+          return exact.length>1 ? [] : matches;
+        });
+      },
+      detail: (match, reqSignal) => detail(match, reqSignal ?? signal),
+      commit:patch => {
+        if (commit === save && (!current() || openCinemaDetails(patch.id).metadata ||
+            (patch.meta?.tmdbId && existingMatch(cinemaRecords(),patch.meta,patch.id)))) return null;
+        if (commit !== save || !patch.meta?.tmdbId) return commit(patch);
+        const original = get(patch.id);
+        // Record only fields actually filled by this request. An equal pre-existing
+        // value is not proof of provider ownership.
+        const added = {tmdbId:patch.meta.tmdbId, mediaType:patch.meta.mediaType};
+        for (const key of TMDB_FIELDS) {
+          if (blank(original.meta?.[key]) && !blank(patch.meta[key])) added[key]=patch.meta[key];
         }
-      } catch (error) {
-        if (error?.name === "AbortError") break;
-        if (error?.kind === "no-key" || error?.kind === "key") {
-          fill.error = error.message;
-          break;
+        const saved = commit(patch);
+        if (saved && Object.keys(added).length>2) {
+          openCinemaDetails(saved.id).save({metadata:providerUpdate(saved,undefined,added,true)});
         }
-        // A network or HTTP hiccup is not a "no match": leave it unmarked so the
-        // next run picks it up again.
-        fill.failed += 1;
-      }
-      fill.done += 1;
-      emit();
-      if (pace) await sleep(pace);
+        return saved;
+      },
+      isStorageOk,
+      restorationIntent,
+      coordinator: tmdbCoordinator,
+      retry,
+      signal,
+      pace,
+      sleep,
+      onProgress: (progress) => {
+        fill.done = progress.done;
+        fill.matched = progress.matched;
+        fill.failed = progress.failed + progress.refused;
+        fill.unmatched = [...progress.unmatched];
+        fill.skipped = [...(progress.skipped ?? [])];
+        emit();
+      },
+    });
+    fill.done = result.done;
+    fill.matched = result.matched;
+    fill.failed = result.failed + result.refused;
+    fill.unmatched = [...result.unmatched];
+    fill.skipped = [...(result.skipped ?? [])];
+    if (result.error) fill.error = result.error;
+    else if (result.refused > 0 && result.matched === 0) {
+      fill.error = "Could not save TMDB details — storage refused the write. Nothing was overwritten.";
     }
   } finally {
     const aborted = signal.aborted;

@@ -1,0 +1,9 @@
+.cinema-rel{background:#171923;color:#eeeaf1;min-height:100vh;padding:clamp(16px,4vw,56px);font:16px/1.55 system-ui,sans-serif;box-sizing:border-box}
+.cinema-rel *{box-sizing:border-box}
+.cinema-rel h1{font:600 clamp(32px,5vw,56px) Georgia,serif}
+.cinema-rel article,.cinema-rel form{background:#242633;border:1px solid #ffffff20;border-radius:9px;padding:16px;margin:12px 0}
+.cinema-rel form{display:grid;gap:14px;max-width:760px}
+.cinema-rel label{display:flex;flex-direction:column;gap:5px;margin:8px 0}
+.cinema-rel input,.cinema-rel select,.cinema-rel button{font:inherit;color:inherit;background:#303342;border:1px solid #ffffff30;border-radius:6px;padding:8px 12px}
+.cinema-rel button{cursor:pointer}
+.cinema-rel :focus-visible{outline:2px solid #c4a1e8;outline-offset:3px}
