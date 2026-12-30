@@ -1,11 +1,31 @@
 const SW_CLIENT_VERSION = 82;
-const SW_BUILD_ID = "cinema-refinements-e4865ff-v82";
-const CACHE = "second-brain-cinema-refinements-e4865ff-v82";
+const SW_BUILD_ID = "cinema-offline-artwork-6dc2be2-v82";
+const CACHE = "second-brain-cinema-offline-artwork-6dc2be2-v82";
 const FIREBASE_CACHE = "second-brain-firebase-13.4.0";
 const FIREBASE_CDN = /^https:\/\/www\.gstatic\.com\/firebasejs\/13\.4\.0\//;
 const SDK_MODULES = ["app", "auth", "firestore"].map(name =>
   "https://www.gstatic.com/firebasejs/13.4.0/firebase-" + name + ".js");
 const PRECACHE = [
+  // Bundled artwork must be available on the first offline Cinema visit.
+  "./assets/cinema-categories/actors-world.webp",
+  "./assets/cinema-categories/adaptations.webp",
+  "./assets/cinema-categories/analytics.webp",
+  "./assets/cinema-categories/best-of-cinema.webp",
+  "./assets/cinema-categories/characters-world.webp",
+  "./assets/cinema-categories/directors-world.webp",
+  "./assets/cinema-categories/formats.webp",
+  "./assets/cinema-categories/genres.webp",
+  "./assets/cinema-categories/languages.webp",
+  "./assets/cinema-categories/the-art-of-cinema.webp",
+  "./assets/cinema-categories/world-cinema.webp",
+  "./assets/cinema-categories/writers-world.webp",
+  "./assets/cinema-entrance-hall.webp",
+  "./assets/cinema-formats/documentaries.webp",
+  "./assets/cinema-formats/documentary-series.webp",
+  "./assets/cinema-formats/miniseries.webp",
+  "./assets/cinema-formats/movies.webp",
+  "./assets/cinema-formats/sitcoms.webp",
+  "./assets/cinema-formats/web-series.webp",
   "./assets/cinema-fonts/manrope.woff2",
   "./assets/cinema-fonts/spacegrotesk.woff2",
   "./assets/models/brain.glb",
