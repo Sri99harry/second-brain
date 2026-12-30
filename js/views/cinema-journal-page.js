@@ -51,10 +51,22 @@ export function renderCinemaJournalPage(view, query, scope = null) {
   const note = document.createElement("div");
   note.className = "cinema-readonly stage2-preview-note";
   note.textContent = "Journal entries sync when Cinema cloud sync is enabled.";
-  view.append(note, root);
   const book = openCinemaNotebook();
+  const titleId = query?.get?.("title");
+  const entryId = query?.get?.("entry");
+  if (titleId) {
+    const back = document.createElement("a");
+    back.className = "cinema-back";
+    back.href = "#/cinema/title/" + encodeURIComponent(titleId);
+    back.textContent = "← Back to title";
+    view.append(back);
+  }
+  view.append(note, root);
   const mount = mountCinemaJournal(root, {
     ...journalData(book, scope),
+    titleId,
+    entryId,
+    editEntry: query?.get?.("edit") === "1",
     onSave: entry => {
       if (scope && !scope.hasTitle(entry.titleId)) throw Error(`Choose a title in ${scope.name} for this entry.`);
       mount.setData(journalData(book.saveEntry(entry), scope));
@@ -67,14 +79,6 @@ export function renderCinemaJournalPage(view, query, scope = null) {
       if (refId) go(scope?.href(`art?reference=${encodeURIComponent(refId)}`) ?? `/cinema/art?reference=${encodeURIComponent(refId)}`);
     },
   });
-  const titleId = query?.get?.("title");
-  if (titleId) {
-    const select = root.querySelector('[data-filter="titleId"]');
-    if (select) {
-      select.value = titleId;
-      if (select.value === titleId) select.dispatchEvent(new Event("input", { bubbles: true }));
-    }
-  }
-  if (query?.get?.("add")) root.querySelector('[data-act="add"]')?.click();
+  if (!entryId && query?.get?.("add")) root.querySelector('[data-act="add"]')?.click();
   return mount;
 }

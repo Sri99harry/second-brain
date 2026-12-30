@@ -1,4 +1,5 @@
 import { cinemaRecords as all } from "../cinema/metadata.js";
+import { captureLocalOwner } from "../store.js";
 import { TYPE_MARK } from "../parser.js";
 import { CINEMA_SORTS, CINEMA_STATUS_DEFAULT, cinemaGroupFor } from "../catalog.js";
 import { renderCinemaTitlePage } from "./cinema-title-page.js";
@@ -390,9 +391,27 @@ function railHtml(rail) {
     </section>`;
 }
 
+const cinemaSearches = new Map();
+let currentCinemaSearcher = () => false;
+
+function cinemaSearchState(route) {
+  if (!currentCinemaSearcher()) {
+    cinemaSearches.clear();
+    currentCinemaSearcher = captureLocalOwner();
+  }
+  const state = readSubState(route.query);
+  const key = JSON.stringify(route.segments);
+  return {...state, q: cinemaSearches.get(key) ?? state.q};
+}
+
+function updateCinemaSearch(route, state, value) {
+  state.q = value.trim();
+  cinemaSearches.set(JSON.stringify(route.segments), state.q);
+}
+
 function renderHub(view, route) {
   const nodes = all().filter((node) => node.type === "movie" || node.type === "series");
-  const state = readSubState(route.query);
+  const state = cinemaSearchState(route);
   const expanded = {};
 
   view.innerHTML = `
@@ -443,8 +462,7 @@ function renderHub(view, route) {
   });
 
   input.addEventListener("input", () => {
-    state.q = input.value.trim();
-    history.replaceState(null, "", state.q ? `#/cinema?q=${encodeURIComponent(state.q)}` : "#/cinema");
+    updateCinemaSearch(route, state, input.value);
     draw();
   });
 
@@ -454,7 +472,7 @@ function renderHub(view, route) {
 function renderSubPage(view, route) {
   const nodes = all().filter((node) => node.type === "movie" || node.type === "series");
   const [kind, slug] = [route.segments[1], route.segments[2]];
-  const state = readSubState(route.query);
+  const state = cinemaSearchState(route);
   const page = subPage(nodes, kind, slug);
 
   if (!page) {
@@ -516,11 +534,10 @@ function renderSubPage(view, route) {
     });
   };
 
-  const sync = () => history.replaceState(null, "", subHref(page.kind, page.slug, state));
+  const sync = () => history.replaceState(history.state, "", subHref(page.kind, page.slug, {...state,q:""}));
 
   input.addEventListener("input", () => {
-    state.q = input.value.trim();
-    sync();
+    updateCinemaSearch(route, state, input.value);
     draw();
   });
 
@@ -555,6 +572,7 @@ export function leaveCinema() {
 
 export function resetCinemaEntrance() {
   lastLibrary = null;
+  cinemaSearches.clear();
 }
 
 function renderPortal(view) {
@@ -597,16 +615,13 @@ function directoryCardHtml(world, entry) {
 function renderDirectory(view, route) {
   const nodes = all().filter((node) => node.type === "movie" || node.type === "series");
   const world = DIRECTORY_KINDS[route.segments[1]];
-  const state = readSubState(route.query);
+  const state = cinemaSearchState(route);
   if (!world) {
     renderHub(view, route);
     return;
   }
-  let cards = hubCards(nodes, world.kind).filter((card) => card.count > 0 || world.kind === "status");
-  if (state.q) {
-    const q = state.q.toLowerCase();
-    cards = cards.filter((entry) => entry.name.toLowerCase().includes(q));
-  }
+  const cards = hubCards(nodes, world.kind).filter((card) => card.count > 0 || world.kind === "status");
+  const matching = () => cards.filter(entry => entry.name.toLowerCase().includes(state.q.toLowerCase()));
   view.innerHTML = `
     <header class="cinema-head">
       <a class="cinema-back" href="#/cinema"><span aria-hidden="true">←</span> Cinema</a>
@@ -615,23 +630,19 @@ function renderDirectory(view, route) {
     </header>
     ${searchField(state, `Search ${world.label.toLowerCase()}`, `Search ${world.label}`)}
     <div class="hub-grid" data-layout="compact" id="directory-grid">
-      ${cards.map((entry) => directoryCardHtml(world, entry)).join("")}
+      ${matching().map((entry) => directoryCardHtml(world, entry)).join("")}
     </div>`;
   const input = view.querySelector("#cinema-q");
   input.addEventListener("input", () => {
-    state.q = input.value.trim();
-    const url = state.q ? `#/cinema/${route.segments[1]}?q=${encodeURIComponent(state.q)}` : `#/cinema/${route.segments[1]}`;
-    history.replaceState(null, "", url);
-    const q = state.q.toLowerCase();
+    updateCinemaSearch(route, state, input.value);
     const grid = view.querySelector("#directory-grid");
-    const shown = cards.filter((entry) => entry.name.toLowerCase().includes(q));
-    grid.innerHTML = shown.map((entry) => directoryCardHtml(world, entry)).join("");
+    grid.innerHTML = matching().map((entry) => directoryCardHtml(world, entry)).join("");
   });
 }
 
 function renderAllTitles(view, route) {
   const nodes = all().filter((node) => node.type === "movie" || node.type === "series");
-  const state = readSubState(route.query);
+  const state = cinemaSearchState(route);
   view.innerHTML = `
     <header class="cinema-head">
       <a class="cinema-back" href="#/cinema"><span aria-hidden="true">←</span> Cinema</a>
@@ -653,9 +664,7 @@ function renderAllTitles(view, route) {
         });
   };
   input.addEventListener("input", () => {
-    state.q = input.value.trim();
-    history.replaceState(null, "", state.q ? `#/cinema/all?q=${encodeURIComponent(state.q)}` : "#/cinema/all");
-    lastLibrary = location.hash;
+    updateCinemaSearch(route, state, input.value);
     draw();
   });
   draw();
@@ -711,7 +720,7 @@ export function renderCinema(view, route) {
   }
   if (section === "journal" || section === "art") {
     const title = route.query?.get("title");
-    if (title || section === "journal") {
+    if ((section === "art" && title) || (section === "journal" && !title)) {
       const back = document.createElement("a");
       back.className = "cinema-back";
       back.href = title ? "#/cinema/title/" + encodeURIComponent(title) : "#/cinema";

@@ -422,9 +422,9 @@
         return clean(JSON.parse(raw))
       } catch (error) { if (backend?.strict) throw error; return clone(memory) }
     }
-    function persist() {
+    function persist(change) {
       try {
-        if (backend && typeof backend.setItem === 'function') backend.setItem(STORE_KEY, JSON.stringify(data))
+        if (backend && typeof backend.setItem === 'function') backend.setItem(STORE_KEY, JSON.stringify(data), change)
         else throw Error('no backend')
       } catch (error) {
         if (backend?.strict) { data = load(); throw error }
@@ -440,7 +440,7 @@
     }
     return {
       getState(formatId) { requireCurrent(); return clone(data.prefs[formatId] || defaultFilters()) },
-      setState(formatId, state) { data.prefs[formatId] = normalizeFilters(state); persist() },
+      setState(formatId, state) { data.prefs[formatId] = normalizeFilters(state); persist({formatId}) },
       presets(formatId) { requireCurrent(); return clone(data.saved.filter(p => p.formatId === formatId)) },
       savePreset(formatId, name, state) {
         requireCurrent()
@@ -450,12 +450,12 @@
         if (data.saved.some(p => p.formatId === formatId && norm(p.name) === norm(name))) throw Error('A saved combination with that name already exists.')
         const preset = { id: newId(), name, formatId, filters: normalizeFilters(state) }
         data.saved.push(preset)
-        persist()
+        persist({savedPresetId:preset.id})
         return clone(preset)
       },
       deletePreset(id) {
         data.saved = data.saved.filter(p => p.id !== id)
-        persist()
+        persist({deletedPresetId:id})
       },
       applyPreset(id) {
         requireCurrent()

@@ -9,7 +9,8 @@ import { mountCinemaDetail } from "../cinema/cinema-detail.js";
 import { episodesPending, finishCinemaEpisodes, pendingCinemaEpisodes } from "../cinema/title-creation.js";
 import { hasTmdbKey } from "../media.js";
 import { mountViewingHistory } from "../cinema/ratings/viewing-history-view.js";
-import { getPreviewArtState, getPreviewJournalEntries, previewOverlay, withPreviewOverlay } from "../cinema/ratings/preview-store.js";
+import { getPreviewArtState, previewOverlay, withPreviewOverlay } from "../cinema/ratings/preview-store.js";
+import { searchEntries } from "../cinema/journal/model.js";
 import { summarizeTitleRating } from "../cinema/ratings/rating-engine.js";
 import { summarizeViewingHistory } from "../cinema/ratings/viewing-engine.js";
 import { ratingEditorConfigFor } from "./cinema-rating-page.js";
@@ -182,19 +183,6 @@ function extendedFor(node) {
   if (typeof meta.review === "string" && meta.review.trim()) legacyJournal.push({ text: `Review (read-only): ${meta.review.trim()}` });
   if (typeof meta.notes === "string" && meta.notes.trim()) legacyJournal.push({ text: `Notes (read-only): ${meta.notes.trim()}` });
   if (typeof node.content === "string" && node.content.trim()) legacyJournal.push({ text: `Page body (read-only): ${node.content.trim().slice(0, 1500)}` });
-  for (const entry of getPreviewJournalEntries()) {
-    if (String(entry.titleId) !== String(node.id)) continue;
-    const parts = [
-      entry.quote ? `“${entry.quote}”` : "",
-      entry.text || "",
-      entry.emotion ? `Emotional impact: ${entry.emotion}` : "",
-      entry.context ? `Context: ${entry.context}` : "",
-      ...Object.entries(entry.prompts || {}).map(([k, v]) => `${k}: ${v}`),
-    ]
-      .filter(Boolean)
-      .join(" · ");
-    if (parts) legacyJournal.push({ text: `${entry.kind}: ${parts}` });
-  }
   if (legacyJournal.length) extended.journal = [...(Array.isArray(meta.journal) ? meta.journal : []), ...legacyJournal];
 
   // TMDB facts, format, tags, industries/regions, awards, franchise, creators' facts.
@@ -385,9 +373,30 @@ export function renderCinemaTitlePage(view, titleId, scope = null, { metadata = 
         const path = `art?title=${encodeURIComponent(id || node.id)}&add=1`;
         return void go(scope?.href(path) ?? `/cinema/${path}`);
       }
-      if (action === "journal") {
-        const path = `journal?title=${encodeURIComponent(id || node.id)}&add=1`;
+      if (action === "journal" || action === "journal-open" || action === "journal-edit") {
+        const query = new URLSearchParams({title: id || node.id});
+        if (action === "journal") query.set("add", "1");
+        else {
+          query.set("entry", value);
+          if (action === "journal-edit") query.set("edit", "1");
+        }
+        const path = `journal?${query}`;
         return void go(scope?.href(path) ?? `/cinema/${path}`);
+      }
+      if (action === "journal-delete") {
+        try {
+          const book = openCinemaNotebook();
+          if (!book.entries.some(entry => entry.id === value && entry.titleId === node.id)) {
+            throw Error("This journal entry is no longer available for this title.");
+          }
+          if (!window.confirm("Delete this journal entry?")) return;
+          book.deleteEntry(value);
+          refreshDetail();
+          notice(view, "Journal entry deleted.");
+        } catch (error) {
+          notice(view, error.message);
+        }
+        return;
       }
       if (action === "entity") {
         const label = typeof value === "string" ? value : String(value?.name || "").trim();
@@ -422,6 +431,7 @@ export function renderCinemaTitlePage(view, titleId, scope = null, { metadata = 
     disposeDetail?.();
     disposeDetail = mountCinemaDetail(host, {
       ...detailConfig, node, extended: extendedFor(node), ratingSummary: ratingSummaryOf(node),
+      journalEntries: searchEntries(openCinemaNotebook().entries, {titleId: node.id}),
     });
     markStage2(view, host);
   }

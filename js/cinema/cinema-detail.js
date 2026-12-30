@@ -39,7 +39,7 @@ export function adaptCinemaTitle(node = {}, extended = {}) {
   };
 }
 
-export function mountCinemaDetail(container, { node, extended, ratingSummary, onRateTitle, onAction } = {}) {
+export function mountCinemaDetail(container, { node, extended, ratingSummary, journalEntries = [], onRateTitle, onAction } = {}) {
   const t = adaptCinemaTitle(node, extended);
   const entities = [];
   const entity = (value, kind) => {
@@ -61,6 +61,14 @@ export function mountCinemaDetail(container, { node, extended, ratingSummary, on
     return items.length ? `<div class="cd-fact"><strong>${label}</strong><span>${items.map(esc).join(", ")}</span></div>` : "";
   };
   const textItems = items => items.map(item => `<article class="cd-item">${esc(typeof item === "string" ? item : item?.text || item?.title || item?.date || "")}${typeof item === "object" && item?.date && item?.text ? `<small>${esc(item.date)}</small>` : ""}</article>`).join("");
+  const journal = journalEntries.map(entry => `<article class="cd-item">
+      <strong>${esc(entry.title || entry.kind || "Journal entry")}</strong>
+      <small>${esc(entry.writtenOn || entry.createdAt?.slice(0, 10))}</small>
+      <p>${esc(entry.text || entry.quote || entry.context || entry.emotion || Object.values(entry.prompts || {})[0] || "")}</p>
+      ${action("Open", "journal-open", "", entry.id)}
+      ${action("Edit", "journal-edit", "", entry.id)}
+      ${action("Delete", "journal-delete", "", entry.id)}
+    </article>`).join("");
   function writing(writers) {
     const jobs = new Map();
     const buckets = writers && typeof writers === "object" && !Array.isArray(writers) ? Object.entries(writers) : [["other", writers]];
@@ -132,7 +140,7 @@ export function mountCinemaDetail(container, { node, extended, ratingSummary, on
           image(src, "cd-shot", "", true)).join("")}</details>`) : ""}
       ${section("Seasons & episodes", seasons)}
       ${section("Trailers", trailers)}${section("Watch providers", providers + '<p><a class="cd-link" href="#/cinema/upcoming">Upcoming releases and regional availability</a></p>')}
-      ${section("Personal journal", textItems(t.journal) + action("Add journal entry","journal"))}
+      ${section("Personal journal", journal + textItems(t.journal) + action("Add journal entry","journal"))}
       ${section("Scenes & quotes", textItems(t.scenes) + textItems(t.quotes) + screenshots + action("Add scene or quote","scene"))}
       ${section("Adaptations & related titles", related.map((r,i) => `<article class="cd-item">${esc(name(r) || r.title)} <small>${esc(r.relation || "")}</small>${action("Open","related",i)}</article>`).join(""))}
       ${section("Awards", textItems(t.awards))}

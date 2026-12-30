@@ -2321,7 +2321,7 @@ export function inspectCinemaTransaction(uid, id) {
 
 // Library queries stay in device settings. Legacy untagged queries belong to
 // the verified owner of this store. Never reuse a handle across grants.
-export function openCinemaLibrarySettings() {
+export function openCinemaLibrarySettings({devicePreferences = false} = {}) {
   requireOpen();
   const uid = ownerGrant.uid;
   const current = captureLocalOwner(uid);
@@ -2342,9 +2342,12 @@ export function openCinemaLibrarySettings() {
     current,
     getItem() {
       check();
-      return expected == null ? null : JSON.stringify(expected);
+      if (expected == null || !devicePreferences) return expected == null ? null : JSON.stringify(expected);
+      const prefs = Object.fromEntries(Object.entries({...expected.prefs, ...expected.devicePrefs})
+        .map(([id, {q, ...preferences}]) => [id, preferences]));
+      return JSON.stringify({prefs, saved:expected.saved});
     },
-    setItem(_key, value) {
+    setItem(_key, value, {formatId, savedPresetId, deletedPresetId, pruneFormat} = {}) {
       check();
       if (updateRequired()) throw Error("Update required before saving library preferences.");
       const queries = JSON.parse(value);
@@ -2352,15 +2355,42 @@ export function openCinemaLibrarySettings() {
       if (!Array.isArray(queries?.saved) || !queries.prefs || typeof queries.prefs !== "object") {
         throw Error("Invalid library preferences.");
       }
-      const library = {...expected, prefs:queries.prefs, saved:queries.saved, ownerUid:uid};
+      const library = {...expected, ownerUid:uid};
+      if (devicePreferences) {
+        // Main library actions preserve raw cloud rows that they did not edit.
+        library.prefs = expected?.prefs ?? {};
+        library.saved = expected?.saved ?? [];
+        if (formatId) {
+          library.devicePrefs = {...expected?.devicePrefs};
+          if (Object.hasOwn(queries.prefs, formatId)) {
+            const {q, ...preferences} = queries.prefs[formatId];
+            library.devicePrefs[formatId] = preferences;
+          } else {
+            delete library.devicePrefs[formatId];
+          }
+        }
+        if (savedPresetId) {
+          const preset = queries.saved.find(row => row.id === savedPresetId);
+          if (!preset || library.saved.some(row => row.id === savedPresetId)) throw Error("Invalid new saved filter.");
+          library.saved = [...library.saved, preset];
+        } else if (deletedPresetId) {
+          library.saved = library.saved.filter(row => row.id !== deletedPresetId);
+        } else if (pruneFormat) {
+          library.saved = library.saved.filter(row => row.formatId !== formatId);
+        }
+      } else {
+        library.prefs = queries.prefs;
+        library.saved = queries.saved;
+      }
       prepareCinemaWrite(scope, expected ?? {prefs:{}, saved:[]}, library);
+      const syncChanged = library.cinemaSync !== expected?.cinemaSync;
       check();
       verifyLibrarySettings({writingLibrary:true});
       const next = {...settings, cinemaLibrary:library};
       writeChecked(SETTINGS_KEY, JSON.stringify(next));
       settings = next;
       expected = next.cinemaLibrary;
-      cinemaEdited();
+      if (syncChanged) cinemaEdited();
     },
   };
 }

@@ -45,7 +45,7 @@ const advancedGroups = () =>
 // Persisted in the store's existing device-local settings (`sb:v1:settings`):
 // `cinemaFormats` = { formats, assignments } — `assignments` is only the legacy
 // fallback for explicit title assignments — and `cinemaLibrary` =
-// { prefs, saved }. A title's format assignment lives on its synced node as
+// { prefs, devicePrefs, saved }. A title's format assignment lives on its synced node as
 // `meta.formatId`; an empty value means the inferred format.
 const FORMAT_SETTING = "cinemaFormats";
 
@@ -415,20 +415,26 @@ export function createLibraryView() {
       transient.sortOpen = false;
       transient.activeTitleId = "";
     }
+    const q = format?.id === f.id ? state.q : "";
     format = f;
-    state = store().getState(f.id);
+    state = {...store().getState(f.id), q};
   }
 
-  function persist() {
-    store().setState(format.id, state);
+  function persist(previous) {
+    const {q, ...preferences} = state;
+    const {q: previousQuery, ...previousPreferences} = previous;
+    if (JSON.stringify(preferences) !== JSON.stringify(previousPreferences)) {
+      store().setState(format.id, preferences);
+    }
   }
 
   function mutate(next, focusSel) {
     if (isThemedFormatLibrary(format) && Object.keys(next).some(key => key !== "view" && key !== "includeAllStatuses")) {
       transient.resultPage = 0;
     }
+    const previous = state;
     state = L.normalizeFilters(Object.assign({}, state, next));
-    try { persist(); transient.notice = ""; } catch (error) { transient.notice = error.message; }
+    try { persist(previous); transient.notice = ""; } catch (error) { transient.notice = error.message; }
     transient.pickId = null;
     if (focusSel) transient.focusSel = focusSel;
     repaint();
@@ -1122,8 +1128,9 @@ export function createLibraryView() {
       }
       if (a === "apply-preset") {
         try {
+          const previous = state;
           state = L.normalizeFilters(store().applyPreset(action.dataset.id));
-          persist();
+          persist(previous);
           transient.pickId = null;
           transient.resultPage = 0;
           transient.notice = "";
@@ -1146,7 +1153,8 @@ export function createLibraryView() {
     if (!format || !e.target.closest("[data-lib-preset-form]")) return;
     e.preventDefault();
     try {
-      const p = store().savePreset(format.id, transient.presetName, state);
+      const {q, ...filters} = state;
+      const p = store().savePreset(format.id, transient.presetName, filters);
       transient.presetName = "";
       transient.presetsOpen = true;
       transient.notice = 'Saved "' + p.name + '".';
@@ -1586,12 +1594,12 @@ function openIndustryDialog(nodeId, onSaved, onClosed, theme) {
 }
 
 function pruneLibraryForFormat(id) {
-  const backend = openCinemaLibrarySettings();
+  const backend = openCinemaLibrarySettings({devicePreferences: true});
   const data = JSON.parse(backend.getItem());
   if (!data) return;
   const prefs = {...data.prefs};
   delete prefs[id];
-  backend.setItem(null, JSON.stringify({prefs, saved:(data.saved || []).filter(item => item.formatId !== id)}));
+  backend.setItem(null, JSON.stringify({prefs, saved:data.saved}), {formatId:id,pruneFormat:true});
 }
 
 function removeManagedFormat(id, targetId) {
@@ -1751,7 +1759,7 @@ const libraryView = createLibraryView();
 
 function prepareLibrary(view, format) {
   if (!librarySession?.current()) libraryView.reset();
-  librarySession = openCinemaLibrarySettings();
+  librarySession = openCinemaLibrarySettings({devicePreferences: true});
   libStore = L.createLibraryStore(librarySession);
   if (!view.dataset.libBound) {
     libraryView.bind(view);

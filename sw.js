@@ -1,6 +1,6 @@
 const SW_CLIENT_VERSION = 82;
-const SW_BUILD_ID = "cinema-cloud-3ab18f0-v82";
-const CACHE = "second-brain-cinema-cloud-3ab18f0-v82";
+const SW_BUILD_ID = "cinema-refinements-e4865ff-v82";
+const CACHE = "second-brain-cinema-refinements-e4865ff-v82";
 const FIREBASE_CACHE = "second-brain-firebase-13.4.0";
 const FIREBASE_CDN = /^https:\/\/www\.gstatic\.com\/firebasejs\/13\.4\.0\//;
 const SDK_MODULES = ["app", "auth", "firestore"].map(name =>
