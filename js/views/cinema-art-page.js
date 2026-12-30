@@ -16,7 +16,7 @@ export function renderCinemaArtPage(view, query, scope = null) {
   note.className = "cinema-readonly stage2-preview-note";
   note.setAttribute("role", "note");
   note.textContent =
-    "References and custom techniques save on this device for this account.";
+    "References and custom techniques sync when Cinema cloud sync is enabled.";
   const host = document.createElement("div");
   host.className = "stage3-art";
   view.append(note, host);

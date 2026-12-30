@@ -131,7 +131,7 @@ export function relationshipsSectionHtml() {
         <h2 id="relationships-heading">Relationships</h2>
         <span class="chip">Account-local</span>
       </div>
-      <p class="hint">Connect this title with Literature, Music, Notes and Projects records: adaptations, original source material, soundtracks, composers and related projects. Existing [[links]] are read from the notes and preserved as they are; typed Cinema relationships save on this device for this account.</p>
+      <p class="hint">Connect this title with Literature, Music, Notes and Projects records: adaptations, original source material, soundtracks, composers and related projects. Existing [[links]] are read from the notes and preserved as they are; typed Cinema relationships sync when Cinema cloud sync is enabled.</p>
       <div id="relationships-host"></div>
     </section>`;
 }
@@ -158,7 +158,7 @@ export function renderCinemaRecordPage(view, recordId) {
       <div class="section-head"><h2>${esc(record.title || "Untitled")}</h2><span class="chip chip-type">${esc(label)}</span></div>
       <a class="btn btn-quiet" href="#/node/${encodeURIComponent(record.id)}">Open record</a>
     </header>
-    <div class="cinema-readonly" role="note">This record is read-only here. Typed relationships save on this device for this account. Notes, links and backlinks are preserved.</div>
+    <div class="cinema-readonly" role="note">This record is read-only here. Typed relationships sync when Cinema cloud sync is enabled. Notes, links and backlinks are preserved.</div>
     <section class="panel" aria-labelledby="record-excerpt-heading">
       <div class="panel-head"><h3 id="record-excerpt-heading">Record notes</h3></div>
       <p>${shortened ? esc(shortened) : "No notes on this record yet."}</p>

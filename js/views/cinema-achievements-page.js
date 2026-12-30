@@ -152,7 +152,7 @@ export function renderCinemaAchievementsPage(view, route = { segments: [] }, sco
         <span class="count">${people.length} people indexed</span>
       </div>
     </header>
-    <div class="cinema-readonly" role="note">Favorites, notes and assessments save on this device. Work averages are shown separately by scale. Final scores and tiers await approval.</div>
+    <div class="cinema-readonly" role="note">Favorites, notes and assessments sync when Cinema cloud sync is enabled. Work averages are shown separately by scale. Final scores and tiers await approval.</div>
     <div id="achievements-host"></div>`;
   const host = view.querySelector("#achievements-host");
   const config = {

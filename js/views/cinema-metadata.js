@@ -42,7 +42,7 @@ export function mountMetadata(root, id, redraw) {
   const other = Object.keys(sources).filter(k=>!(k in editable) && sources[k]!=="Unknown")
     .map(k=>esc(k+" · "+source(k))).join(" / ");
   root.innerHTML = `<div class="panel-head"><h2>Title metadata</h2></div>
-    <p class="hint">Saved on this device for this account. Existing values and manual corrections are protected. Empty provider responses keep previous details.</p>
+    <p class="hint">Manual corrections sync when Cinema cloud sync is enabled. Provider results are cached on this device. Empty provider responses keep previous details.</p>
     <p class="hint">${linked ? esc("TMDB "+kind+" #"+linked) : "No TMDB match linked"}${data?.checkedAt ? " · Checked "+esc(data.checkedAt.slice(0,10)) : ""}</p>
     ${available ? `<form data-lookup>
       <label class="label">Availability country (two-letter code)<input name="region" class="input" required pattern="[A-Za-z]{2}" maxlength="2" value="${esc(openCinemaNotebook().upcoming.find(r=>r.id==="preferences")?.region || meta.watchProviders?.region || "IN")}"></label>

@@ -474,6 +474,10 @@ export function syncStatus() {
   return status;
 }
 
+export function cinemaSyncActive() {
+  return Boolean(cinema && barrierOpen && !listenerBlocked);
+}
+
 export function syncEmail() {
   return email;
 }
@@ -626,13 +630,17 @@ export async function startSync(user, grant) {
   if (restoreSyncConnectionPause(user)) return;
   if (!compatible(all())) return;
   if (uid === user.uid && ownerLease?.()) return;
-  // Policy reauthorization can replace a sync session. Charge its restart to
-  // the same writer's budget instead of treating it as a fresh connection.
+  // Keep failures in the same writer's budget across policy changes. A
+  // deliberate policy change after all streams were authoritative is not a
+  // failed reconnect, and still does not reset previous failures.
   if (reconnectBudget?.owner === user.uid && reconnectBudget.current()) {
+    const wasReady = reconnectBudget.readySince !== null;
     resetBudgetIfStable(reconnectBudget);
-    if (reconnectBudget.reconnects >= MAX_RECONNECTS)
-      return pauseSyncConnection(user.uid, "reconnect-paused");
-    reconnectBudget.reconnects++;
+    if (!wasReady) {
+      if (reconnectBudget.reconnects >= MAX_RECONNECTS)
+        return pauseSyncConnection(user.uid, "reconnect-paused");
+      reconnectBudget.reconnects++;
+    }
   } else {
     reconnectBudget = {owner: user.uid, current: captureLocalOwner(user.uid),
       reconnects: 0, readySince: null};

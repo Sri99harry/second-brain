@@ -293,7 +293,7 @@ function markStage2(view, host) {
   banner.className = "cinema-readonly";
   banner.setAttribute("role", "note");
   banner.textContent =
-    "Ratings, viewing history, journal entries and art references save on this device for this account.";
+    "Ratings, viewing history, journal entries and art references sync when Cinema cloud sync is enabled.";
   view.prepend(banner);
 }
 

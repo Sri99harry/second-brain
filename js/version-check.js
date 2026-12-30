@@ -1,7 +1,7 @@
 // M01 compatibility policy. Server rules independently protect stored data.
 export const CLIENT_VERSION = 82;
-export const CLIENT_BUILD_ID = "cinema-release-90b3280-v82";
-export const CLIENT_CACHE_NAME = "second-brain-cinema-release-90b3280-v82";
+export const CLIENT_BUILD_ID = "cinema-cloud-3ab18f0-v82";
+export const CLIENT_CACHE_NAME = "second-brain-cinema-cloud-3ab18f0-v82";
 export const PROTOCOL_VERSION = 2;
 export const SUPPORTED_NODE_SCHEMA_VERSION = 1;
 export const RETIRED_MAX_CLIENT_VERSION = 77;

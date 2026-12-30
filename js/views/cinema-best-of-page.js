@@ -27,7 +27,7 @@ export function renderCinemaBestOfPage(view, scope = null) {
   note.className = "cinema-readonly stage2-preview-note";
   note.setAttribute("role", "note");
   note.textContent =
-    "Rankings include 75-point ratings saved on this device.";
+    "Rankings use the 75-point ratings available in this library.";
   const host = document.createElement("div");
   host.className = "stage2-best-of";
   view.append(note, host);

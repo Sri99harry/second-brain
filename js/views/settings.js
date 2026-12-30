@@ -5,7 +5,7 @@ import { wireNotionCard } from "./notion-card.js";
 import { fillCardHtml, resetTmdbConnection, wireFillCard } from "./tmdb-fill.js";
 import { bookFillCardHtml, wireBookFillCard } from "./books-fill.js";
 import { hasFirebaseKey } from "../firebase-config.js";
-import { syncEmail, syncStatus } from "../sync.js";
+import { cinemaSyncActive, syncEmail, syncStatus } from "../sync.js";
 import { auth, signOut } from "../firebase.js";
 
 const SYNC_LABEL = {
@@ -20,6 +20,9 @@ const SYNC_LABEL = {
   error: "Sync needs attention",
 };
 const syncCanRetry = state => state === "quota-paused" || state === "reconnect-paused";
+const cinemaSyncLabel = () => cinemaSyncActive()
+  ? "Cinema cloud sync is connected. Saved personal Cinema changes use this connection."
+  : "Cinema cloud sync is disconnected or disabled. Personal Cinema changes stay on this device until it is available.";
 import { errorBanner } from "../rows.js";
 import { esc, toast } from "../util.js";
 
@@ -140,6 +143,7 @@ export function renderSettings(view) {
           and the laptop read the same index. Local edits queue for synchronization when the connection is ready.
         </p>
         <p class="hint" id="sync-quota-hint"${syncStatus() === "quota-paused" ? "" : " hidden"}>Retry after Firestore's daily quota resets and reads are available again.</p>
+        <p class="hint" id="cinema-sync-hint">${esc(cinemaSyncLabel())}</p>
         <hr class="divider" />
         <p class="hint">
           Firebase key on this device: <code>${hasFirebaseKey ? "saved" : "missing"}</code>. The Gemini, TMDB and
@@ -366,6 +370,8 @@ window.addEventListener("sb:sync", () => {
   const state = syncStatus();
   pill.dataset.state = state;
   pill.textContent = SYNC_LABEL[state] ?? "Not syncing";
+  const cinemaHint = document.getElementById("cinema-sync-hint");
+  if (cinemaHint) cinemaHint.textContent = cinemaSyncLabel();
   document.getElementById("retry-sync-connection")?.toggleAttribute("hidden", !syncCanRetry(state));
   document.getElementById("sync-quota-hint")?.toggleAttribute("hidden", state !== "quota-paused");
 });

@@ -207,7 +207,7 @@ export function renderCinemaPeoplePage(view, route, scope = null) {
   const banner = document.createElement("div");
   banner.className = "cinema-readonly";
   banner.setAttribute("role", "note");
-  banner.textContent = "Favorites, notes and contribution assessments save on this device for this account.";
+  banner.textContent = "Favorites, notes and contribution assessments sync when Cinema cloud sync is enabled.";
   view.insertBefore(banner,host);
   const book=openCinemaNotebook();
   let info=book.people;

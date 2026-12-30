@@ -16,7 +16,7 @@ export function renderCinemaAnalyticsPage(view, scope = null) {
   note.className = "cinema-readonly stage2-preview-note";
   note.setAttribute("role", "note");
   note.textContent =
-    "Analytics includes ratings and viewing history saved on this device.";
+    "Analytics uses the ratings and viewing history available in this library.";
   const host = document.createElement("div");
   host.className = "stage3-analytics";
   view.append(note, host);

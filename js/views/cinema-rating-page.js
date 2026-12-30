@@ -78,7 +78,7 @@ export function renderCinemaRatingPage(view, titleId, options = {}) {
   banner.className = "cinema-readonly stage2-preview-note";
   banner.setAttribute("role", "note");
   banner.textContent =
-    "Advanced ratings save on this device for this account. Your basic rating is preserved.";
+    "Advanced ratings sync when Cinema cloud sync is enabled. Your basic rating is preserved.";
   const host = document.createElement("div");
   host.className = "stage2-rating-editor";
   view.append(banner, host);

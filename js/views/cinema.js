@@ -91,7 +91,7 @@ function renderCategoryPage(view, route, formatScope = null) {
       kind === "characters-world"
         ? `<section class="cat-section" id="personal-characters" data-category-section="personal">
             <div class="section-head"><h3>Personal characters</h3><span class="count">Account-local</span></div>
-            <p class="cat-note">Group portrayals across titles into one character profile. Favorites, notes, arcs and links save on this device for this account.</p>
+            <p class="cat-note">Group portrayals across titles into one character profile. Favorites, notes, arcs and links sync when Cinema cloud sync is enabled.</p>
             <div id="personal-characters-host"></div>
           </section>`
         : ""

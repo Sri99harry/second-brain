@@ -50,7 +50,7 @@ export function renderCinemaJournalPage(view, query, scope = null) {
   const root = document.createElement("div");
   const note = document.createElement("div");
   note.className = "cinema-readonly stage2-preview-note";
-  note.textContent = "Journal entries save on this device for this account.";
+  note.textContent = "Journal entries sync when Cinema cloud sync is enabled.";
   view.append(note, root);
   const book = openCinemaNotebook();
   const mount = mountCinemaJournal(root, {
